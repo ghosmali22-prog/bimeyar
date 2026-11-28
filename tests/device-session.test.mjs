@@ -112,14 +112,34 @@ eq(sessions()[a.sid], undefined, 'and the session is deleted');
 acl['ed@example.com'] = 'editor'; props.ACL = JSON.stringify(acl);
 eq(post({ dev: a, action: 'me' }).error, 'auth', 'added back: the old session stays ended (Google again)');
 
-/* 7. older than 30 days: rejected */
+/* 7. not used for 30 days: rejected (v4.8: the expiry slides with every use, at most 180 days after creation) */
 const old = post({ token: 'gt:ed@example.com', action: 'createDeviceSession', name: 'Old' }).data;
 now += 29 * 86400000;
 eq(post({ dev: old, action: 'me' }).ok, true, 'day 29: still works');
-now += 2 * 86400000;
+now += 31 * 86400000;
 r = post({ dev: old, action: 'me' });
-eq([r.error, r.session], ['auth', 'gone'], 'day 31: expired');
+eq([r.error, r.session], ['auth', 'gone'], '31 days without use: expired');
 eq(sessions()[old.sid], undefined, 'expired session removed');
+
+const sl = post({ token: 'gt:ed@example.com', action: 'createDeviceSession', name: 'Sliding' }).data;
+const c0 = sessions()[sl.sid].c;
+now += 20 * 86400000;
+r = post({ dev: sl, action: 'me' });
+eq([r.ok, sessions()[sl.sid].x - now], [true, 30 * 86400000], 'a use moves the expiry to 30 days after it');
+eq(r.data.devExp, new Date(now + 30 * 86400000).toISOString(), 'me returns the new expiry (devExp)');
+now += 25 * 86400000;
+eq(post({ dev: sl, action: 'me' }).ok, true, 'day 45: works (past the first 30 days, thanks to the renewal)');
+const xBefore = sessions()[sl.sid].x;
+now += 5 * 60000;
+post({ dev: sl, action: 'me' });
+eq(sessions()[sl.sid].x, xBefore, 'no extra write within 10 minutes');
+for (let d = 0; d < 6; d++) { now += 20 * 86400000; post({ dev: sl, action: 'me' }); }
+eq(sessions()[sl.sid].x, c0 + 180 * 86400000, 'used every 20 days: never past 180 days after creation');
+eq(post({ dev: sl, action: 'me' }).data.devExp, new Date(c0 + 180 * 86400000).toISOString(), 'devExp shows the 180-day limit');
+now = c0 + 180 * 86400000 + 1000;
+r = post({ dev: sl, action: 'me' });
+eq([r.error, r.session], ['auth', 'gone'], 'after 180 days: Google sign-in again');
+eq(post({ token: 'gt:ed@example.com', action: 'me' }).data.devExp, '', 'Google token: no devExp');
 
 /* 8. at most 5 devices per person; "Forgot password" replaces this device's old session */
 const many = [];

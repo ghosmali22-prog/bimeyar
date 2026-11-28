@@ -5,11 +5,21 @@
 // AES-CTR has no check value, so a wrong password gives a wrong key WITHOUT this device noticing: only the server can
 // tell, and it counts wrong attempts (5 = session deleted). A copied blob therefore cannot be guessed offline.
 // localStorage keeps only { sid, salt, iv, ct } plus the email and device name for the unlock screen.
-// The password is never stored or sent. The decrypted key lives only in memory (lost on close / auto-lock).
+// The password is never stored or sent.
+//
+// v4.8 "stay unlocked": after the SERVER has accepted the key (or just created it), the key is also kept in IndexedDB,
+// encrypted with AES-GCM under a NON-EXTRACTABLE WebCrypto key that is stored next to it (a CryptoKey object, its raw
+// bytes can never be read by any script). Reloads, app updates and switching apps reopen the device without the password
+// for the chosen time (1 / 7 / 30 days, default 30, or until "Lock"). "Lock", the optional 15-minute auto-lock, a wrong
+// key, signing out and an ended session delete that record, so the next start needs the password again (checked by the
+// server, which still counts wrong attempts). The password blob in localStorage is unchanged.
 
 const KEY = 'by_dev', SKIP = 'by_dev_skip', OLD = 'by_dev_old';
 const ROUNDS = 250000;
 export const LOCK_MS = 15 * 60 * 1000;
+const STAY = 'by_dev_stay', IDLE = 'by_dev_idle', DAY = 86400000;
+export const STAY_CHOICES = [1, 7, 30, 0];   // days; 0 = until "Lock"
+const UDB = 'bimeyar-unlock', UST = 'k', UREC = 'cur';
 
 let cred = null;          // { sid, key } while unlocked
 let lastUse = Date.now(), onLock = null;
@@ -63,10 +73,75 @@ export async function open(pin) {
   return cred;
 }
 
-/** Forget the key in memory (wrong password, or auto-lock). The blob stays. */
-export function lock() { cred = null; }
+/** Lock: forget the key in memory and the "stay unlocked" record (wrong password, "Lock", auto-lock). The blob stays.
+ *  keepStay = true only forgets the memory copy (e.g. no network at start), so the next start still opens by itself. */
+export function lock(keepStay = false) { cred = null; return keepStay ? Promise.resolve() : clearStay(); }
 /** Remove everything from this device (sign out, 5 wrong passwords, session ended on the server). */
-export function forget() { cred = null; try { localStorage.removeItem(KEY); } catch { } }
+export function forget() { cred = null; clearStay(); try { localStorage.removeItem(KEY); } catch { } }
+
+/* ---------- v4.8: stay unlocked ---------- */
+const getLS = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const setLS = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
+/** Days this device stays unlocked after the password (default 30; 0 = until "Lock"). */
+export function stayDays() { const v = getLS(STAY); return v !== null && STAY_CHOICES.includes(+v) ? +v : 30; }
+export function setStayDays(n) { if (STAY_CHOICES.includes(+n)) setLS(STAY, String(+n)); }
+/** Optional auto-lock after 15 minutes without use (default off). */
+export const idleLock = () => getLS(IDLE) === '1';
+export function setIdleLock(on) { setLS(IDLE, on ? '1' : '0'); if (on) touch(); }
+
+function udb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(UDB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(UST);
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function udo(mode, fn) {
+  const db = await udb();
+  try {
+    return await new Promise((res, rej) => {
+      const tx = db.transaction(UST, mode), q = fn(tx.objectStore(UST));
+      tx.oncomplete = () => res(q && q.result); tx.onerror = tx.onabort = () => rej(tx.error);
+    });
+  } finally { db.close(); }
+}
+const getStay = () => udo('readonly', st => st.get(UREC));
+function clearStay() { try { return udo('readwrite', st => st.delete(UREC)).catch(() => { }); } catch { return Promise.resolve(); } }
+const stayValid = r => !!r && (stayDays() === 0 || Date.now() - r.at < stayDays() * DAY) && r.at <= Date.now();
+
+/** Keeps the key that the server accepted (encrypted, non-extractable key). A still-valid record of the same session stays as it is. */
+export async function remember() {
+  const c = cred, b = read();
+  if (!c || !b || b.sid !== c.sid || typeof indexedDB === 'undefined') return false;
+  try {
+    const old = await getStay();
+    if (old && old.sid === c.sid && stayValid(old)) return true;
+    const k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, unb64u(c.key));
+    if (cred !== c) return false;   // locked meanwhile
+    await udo('readwrite', st => st.put({ v: 1, sid: c.sid, k, iv, ct, at: Date.now() }, UREC));
+    return true;
+  } catch { return false; }
+}
+/** Start of the app: reopens the device without the password while the record is valid. */
+export async function restore() {
+  const b = info();
+  if (!b || typeof indexedDB === 'undefined') return false;
+  try {
+    const r = await getStay();
+    if (!r || r.v !== 1 || r.sid !== b.sid || !stayValid(r)) { if (r) await clearStay(); return false; }
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, r.k, r.ct);
+    cred = { sid: b.sid, key: b64u(pt) };
+    touch();
+    return true;
+  } catch { await clearStay(); return false; }
+}
+/** The server's new expiry (sliding renewal) for the local blob, so it is not dropped after the first 30 days. */
+export function setExp(iso) {
+  const b = read(); if (!b || !iso || !(Date.parse(iso) > Date.parse(b.exp || 0))) return;
+  b.exp = iso; setLS(KEY, JSON.stringify(b));
+}
 
 /** "Forgot password": remove the blob but remember its session id, so the new session replaces it on the server. */
 export function forgetForReset() { const b = read(); if (b) { try { localStorage.setItem(OLD, b.sid); } catch { } } forget(); }
@@ -85,10 +160,10 @@ export function guessName() {
   return (br ? `${os} · ${br}` : os) + app;
 }
 
-/* ---------- auto-lock after 15 minutes without use ---------- */
+/* ---------- optional auto-lock after 15 minutes without use (v4.8: off unless turned on in Settings) ---------- */
 export function touch() { lastUse = Date.now(); }
 function check() {
-  if (cred && Date.now() - lastUse >= LOCK_MS) { cred = null; onLock?.(); }
+  if (cred && idleLock() && Date.now() - lastUse >= LOCK_MS) { lock(); onLock?.(); }
 }
 /** `fn` runs when the device locks itself. */
 export function watchIdle(fn) {

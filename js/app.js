@@ -70,7 +70,12 @@ async function connect() {
   }
   if (!cloudReady()) return showGate('config');
   // Device password (v3.3): this device signed in with Google before -> only the password, no Google
-  if (device.has()) return device.unlocked() ? enterCloud() : showGate('unlock');
+  // v4.8: a device that was unlocked before stays open (reload, app update, switching apps) for the chosen time
+  if (device.has()) {
+    if (device.unlocked()) return enterCloud();
+    showGate('loading');
+    return (await device.restore()) ? enterCloud() : showGate('unlock');
+  }
   showGate('loading');
   let has;
   try { has = await auth.init(lang); }
@@ -91,6 +96,8 @@ async function enterCloud() {
     S.store = st; S.me = me; S.role = me.role; S.sel = null;
     applyRole();
     S.pinLeft = null; S.pinMsg = '';
+    // v4.8: the server accepted this device's key: keep it for "stay unlocked" and take the renewed expiry
+    if (me.dev) { device.setExp(me.devExp); await device.remember(); }
     // Right after "Sign in with Google": offer a device password (once; "Skip" keeps the old behaviour)
     if (!me.dev && !device.has() && !device.skipped()) return showGate('setpin');
     await reload(true);
@@ -178,7 +185,7 @@ function handleError(e) {
   toast(msgKey ? t(msgKey) : e?.message || t('err.generic'), 'err');
   if (code === 'not_found' && S.store) reload().catch(() => { });
   if (!S.store && S.mode === 'cloud' && S.gate === 'loading') {
-    if (device.has()) { device.lock(); showGate('unlock'); } else showGate('signin');
+    if (device.has()) { device.lock(true); showGate('unlock'); } else showGate('signin');   // v4.8: no network is not a lock
   }
 }
 
@@ -313,6 +320,7 @@ function syncChrome() {
   const cloud = S.mode === 'cloud';
   $('#storeLbl').textContent = cloud ? (S.gate || !S.me ? t('store.off') : S.me.email.split('@')[0]) : t('store.local');
   $('#storeDot').className = 'dot ' + (cloud ? (S.gate ? 'warn' : 'ok') : '');
+  const lb = $('#lockBtn'); if (lb) lb.hidden = !(cloud && !S.gate && device.has() && device.unlocked());   // v4.8
 }
 
 function gateHtml() {
@@ -2334,7 +2342,12 @@ function settingsSheet() {
           ? `${isAdmin() ? `<button class="btn primary" data-act="team">${icon('team', 18)}<span>${t('set.team')}</span></button>` : ''}${S.me.root ? `<button class="btn ghost" data-act="open-root">${icon('external', 17)}<span>${t('set.folder')}</span></button>` : ''}<span class="sp"></span><button class="btn danger-ghost" data-act="sign-out">${icon('logout', 17)}<span>${t('set.signout')}</span></button>`
           : `<span class="sp"></span><button class="btn primary" data-act="mode-cloud">${icon('cloud', 18)}<span>${t('set.signin')}</span></button>`}</div>
       </div>` : ''}
-      ${signedIn ? card('lock', t('dv.title'), device.unlocked() ? t('dv.subOn') : t('dv.subOff'), `<span class="sp"></span>${!device.has() ? `<button class="btn primary" data-act="dv-set">${icon('lock', 17)}<span>${t('dv.setBtn')}</span></button>` : ''}<button class="btn ghost" data-act="devices">${icon('phone', 17)}<span>${t('dv.open')}</span></button>`) : ''}
+      ${signedIn ? card('lock', t('dv.title'), device.unlocked() ? t('dv.subOn') : t('dv.subOff'), `<span class="sp"></span>${!device.has() ? `<button class="btn primary" data-act="dv-set">${icon('lock', 17)}<span>${t('dv.setBtn')}</span></button>` : `<button class="btn ghost" data-act="dv-lock">${icon('lock', 17)}<span>${t('dv.lock')}</span></button>`}<button class="btn ghost" data-act="devices">${icon('phone', 17)}<span>${t('dv.open')}</span></button>`) : ''}
+      ${signedIn && device.has() ? `<div class="set-card"><span class="lbl">${t('dv.stay')}</span>
+        <div class="seg dv-seg" role="group" aria-label="${esc(t('dv.stay'))}">${device.STAY_CHOICES.map(n => `<button class="${n === device.stayDays() ? 'on' : ''}" data-act="dv-stay" data-v="${n}" aria-pressed="${n === device.stayDays()}">${t('dv.stay' + n)}</button>`).join('')}</div>
+        <span class="set-note">${t('dv.stayNote')}</span>
+        <span class="lbl">${t('dv.idle')}</span>
+        <div class="seg dv-seg" role="group" aria-label="${esc(t('dv.idle'))}">${[0, 1].map(n => `<button class="${+device.idleLock() === n ? 'on' : ''}" data-act="dv-idle" data-v="${n}" aria-pressed="${+device.idleLock() === n}">${t(n ? 'dv.on' : 'dv.off')}</button>`).join('')}</div></div>` : ''}
       ${S.store ? card('invoice', t('co.title'), isAdmin() ? t('co.sub') : t('co.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="company">${icon('edit', 17)}<span>${t('co.title')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('move', t('mv.title'), t('mv.sub'), `<span class="sp"></span><button class="btn ghost" data-act="move-tool">${icon('move', 17)}<span>${t('mv.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('wand', t('ae.list'), t('ae.listSub'), `<span class="sp"></span><button class="btn ghost" data-act="ae-list">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
@@ -3088,6 +3101,10 @@ const ACT = {
   async 'switch-account'() { device.forget(); auth.signOut(); googleGate('signin'); },
   devices: devicesSheet,
   'dv-set'() { closeSheet(); showGate('setpin'); },
+  // v4.8: "Lock" (top bar and Settings): the password is needed on the next start; stay-unlocked time; optional auto-lock
+  async 'dv-lock'() { if (!device.has()) return; closeSheet(); await device.lock(); lockNow(); toast(t('dv.locked')); },
+  'dv-stay'(el) { device.setStayDays(+el.dataset.v); settingsSheet(); },
+  'dv-idle'(el) { device.setIdleLock(el.dataset.v === '1'); settingsSheet(); },
   async 'dv-skip'() { device.skip(); if (S.store) await reload(true); else googleGate('signin'); },
   async 'dv-forgot'() {
     if (!await confirmBox(t('dv.forgotQ'), t('dv.forgotOk'), false)) return;
@@ -3147,6 +3164,7 @@ document.addEventListener('submit', e => {
         const name = form.name.value.trim() || device.guessName();
         const sess = await S.store.createDeviceSession(name, device.oldSid());
         await device.seal(sess, pin, { email: S.me.email, name });
+        await device.remember();   // v4.8: stays unlocked on this device for the chosen time
         auth.drop();   // from now on this device uses its own session; the Google token is not kept
         toast(t('dv.saved'));
         await reload(true);

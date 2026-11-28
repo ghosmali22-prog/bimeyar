@@ -1059,3 +1059,14 @@ img.fadein { animation: fade .5s ease both; }
 /* v4.7.2: payments-due bars use the full card width in every language (number above, bars below) */
 .pay-body { grid-template-columns: minmax(0, 1fr); }
 .pay-body .due-bars { width: 100%; }
+/* v4.8.0: "Lock" button next to the store chip (only while a device-password device is unlocked); stay-unlocked choices */
+#lockBtn[hidden] { display: none; }
+.dv-seg { flex-wrap: wrap; }
+@media (max-width: 820px) { .tools #lockBtn:not([hidden]) { display: inline-flex; width: 44px; } }
+@media (max-width: 420px) {
+  .top:has(#lockBtn:not([hidden])) { gap: 6px; }
+  .top:has(#lockBtn:not([hidden])) .tools { gap: 4px; }
+  .top:has(#lockBtn:not([hidden])) .brand b { font-size: 15px; }
+  .top:has(#lockBtn:not([hidden])) .brand .logo { width: 36px; height: 36px; }
+}
+@media (max-width: 820px) { .dv-seg button { min-height: 44px; white-space: nowrap; padding-inline: 6px; } }

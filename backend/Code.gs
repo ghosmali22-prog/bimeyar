@@ -40,6 +40,7 @@
  * The v3 sub-folders (01_… 04_) and v2 files directly in the customer folder keep working as before.
  *   DEVICE_SESSIONS device sign-ins (v3.3): { sid: { h: SHA-256 of the secret, e: email, n: device name,
  *                   c: created, u: last used, x: expires (ms), f: wrong attempts } }. The secret itself is never stored.
+ *                   v4.8: x slides to 30 days after the last use, never past c + 180 days (DS_MAX_DAYS).
  */
 
 // Web OAuth Client ID used by the frontend's "Sign in with Google" (public, not a secret).
@@ -50,9 +51,11 @@ const FIELDS = 'id,name,mimeType,size,createdTime,parents,appProperties,descript
 const MAX_BYTES = 25 * 1024 * 1024;
 const ROLES = ['admin', 'editor', 'viewer'];
 const RANK = { viewer: 1, editor: 2, admin: 3 };
-/** Device sessions (v3.3): 30 days, 5 devices per person, 5 wrong passwords, "last used" written at most every 10 min. */
+/** Device sessions (v3.3): 30 days, 5 devices per person, 5 wrong passwords, "last used" written at most every 10 min.
+ *  v4.8: sliding renewal: every use moves the expiry to 30 days after that use, at most 180 days after creation. */
 const DS_KEY = 'DEVICE_SESSIONS';
 const DS_DAYS = 30;
+const DS_MAX_DAYS = 180;
 const DS_PER_USER = 5;
 const DS_MAX_FAILS = 5;
 const DS_TOUCH_MS = 10 * 60 * 1000;
@@ -225,7 +228,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, dev: !!user.sid }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -971,8 +974,10 @@ function sessionAuth(dev) {
     if (!left) throw sessionGone();
     const e = new Error('Wrong password'); e.code = 'bad_pin'; e.extra = { left: left }; throw e;
   }
-  if (s.f || now - (s.u || 0) > DS_TOUCH_MS) dsEdit(a => { const t = a[sid]; if (t) { t.u = now; t.f = 0; } });
-  return { email: s.e, name: '', picture: '', sid: sid };
+  // v4.8 sliding renewal (written together with "last used", at most every 10 min); never shortens, never past c + 180 days
+  const x = Math.max(s.x, Math.min((s.c || now) + DS_MAX_DAYS * 86400000, now + DS_DAYS * 86400000));
+  if (s.f || now - (s.u || 0) > DS_TOUCH_MS) dsEdit(a => { const t = a[sid]; if (t) { t.u = now; t.f = 0; t.x = Math.max(t.x, x); } });
+  return { email: s.e, name: '', picture: '', sid: sid, x: x };
 }
 function sessionGone() { const e = new Error('Device session ended'); e.code = 'auth'; e.extra = { session: 'gone' }; return e; }
 function dsGet() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(DS_KEY) || '{}') || {}; } catch (e) { return {}; } }
