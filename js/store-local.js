@@ -276,6 +276,17 @@ export class LocalStore {
   }
   async aiEditList() { return this.aiLog(); }
   async quota() { return null; }
+  // v4.10 appearance (this device only): photos as data URLs, display settings in localStorage
+  _av() { try { return JSON.parse(localStorage.getItem('by_av_demo') || '{}'); } catch { return {}; } }
+  async avatarList() { const a = this._av(); return Object.fromEntries(Object.keys(a).map(k => [k, { id: k, v: a[k].v }])); }
+  async avatarGet(cids = []) { const a = this._av(); return Object.fromEntries(cids.filter(k => a[k]).map(k => [k, a[k]])); }
+  async avatarSet(customerId, data, mime = 'image/jpeg') {
+    const a = this._av(); a[customerId] = { v: new Date().toISOString(), data: `data:${mime};base64,${data}` };
+    localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId, v: a[customerId].v };
+  }
+  async avatarRemove(customerId) { const a = this._av(); delete a[customerId]; localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId }; }
+  async prefsGet() { try { return JSON.parse(localStorage.getItem('by_prefs') || '{}'); } catch { return {}; } }
+  async prefsSave(prefs) { return prefs; }
 
   // Company settings are kept in this browser in demo mode
   async getSettings() { try { return { name: 'RICH INSURANS', prefix: 'DEMO', ...JSON.parse(localStorage.getItem('by_company') || '{}') }; } catch { return { name: 'RICH INSURANS', prefix: 'DEMO' }; } }

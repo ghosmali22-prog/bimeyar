@@ -99,6 +99,7 @@ const VFIELDS = {
   plate: 40, province: 60, brand: 40, model: 60, year: 4, color: 30, body: 60, vin: 40, engineNo: 40, carValue: 20,   // carValue: v4.4.1
   insurer: 80, policyNo: 60, policyType: 60, coverage: 20, premium: 20,
   contractDate: 'date', policyStart: 'date', policyExpiry: 'date', note: 500,
+  vtype: 12, vcolor: 2,   // v4.10 card icon (car / pickup / van / suv / moto / truck) and card colour (palette index); optional
 };
 
 /**
@@ -391,7 +392,12 @@ const ACTIONS = {
 
   deleteCustomer: {
     need: 'editor',
-    run: req => { assertCustomer(req.id); Drive.Files.update({ trashed: true }, req.id); return true; },
+    run: req => {
+      assertCustomer(req.id);
+      Drive.Files.update({ trashed: true }, req.id);
+      avatarTrash(String(req.id));   // v4.10: the profile photo goes to the trash too (it is outside the customer folder)
+      return true;
+    },
   },
 
   upload: {
@@ -924,10 +930,148 @@ const ACTIONS = {
       const email = String(req.email || '').trim().toLowerCase();
       if (email === ownerEmail()) throw err('bad_request', 'The owner cannot be removed');
       withLock(() => { const acl = aclGet(); delete acl[email]; aclPut(acl); });
+      PropertiesService.getScriptProperties().deleteProperty(prefsKey(email));   // v4.10 their display settings
       return aclView();
     },
   },
+
+  /* ---------- v4.10 appearance: customer profile photos + per-user display settings (purely visual) ---------- */
+  // Photos live ONLY in root -> "_app" (bimeyar='app') -> "avatars" (bimeyar='avatars'), one file per customer
+  // (bimeyar='avatar', cid). Never inside a customer folder; a replaced or removed photo goes to the trash.
+  avatarList: { need: 'viewer', run: () => avatarIndex() },
+  avatarGet: {
+    need: 'viewer',
+    run: req => {
+      const idx = avatarIndex(), out = {};
+      let budget = AV_BATCH_BYTES;
+      (Array.isArray(req.cids) ? req.cids : []).slice(0, 40).forEach(cid => {
+        cid = String(cid);
+        if (!AV_ID.test(cid) || !Object.prototype.hasOwnProperty.call(idx, cid) || budget <= 0) return;
+        try {
+          const blob = DriveApp.getFileById(idx[cid].id).getBlob(), bytes = blob.getBytes();
+          if (bytes.length > AV_MAX) return;
+          budget -= bytes.length;
+          out[cid] = { v: idx[cid].v, data: 'data:' + (avatarMime(bytes) || 'image/jpeg') + ';base64,' + Utilities.base64Encode(bytes) };
+        } catch (e) { /* trashed or unreadable meanwhile: skip this one */ }
+      });
+      return out;
+    },
+  },
+  avatarSet: {
+    need: 'editor',
+    run: (req, user) => {
+      const c = assertCustomer(req.customerId);
+      const data = String(req.data || '');
+      if (!data) throw err('bad_request', 'Missing photo');
+      if (data.length > Math.ceil(AV_MAX / 3) * 4 + 4) throw err('too_big', 'Photo too big');   // before decoding
+      const bytes = Utilities.base64Decode(data);
+      if (!bytes.length) throw err('bad_request', 'Missing photo');
+      if (bytes.length > AV_MAX) throw err('too_big', 'Photo too big');
+      const mime = avatarMime(bytes);   // the bytes decide, not the label sent by the app
+      if (!mime) throw err('bad_request', 'Only JPEG, PNG or WebP photos');
+      const root = rootId();   // resolved before the lock (rootId may take the lock itself)
+      return withLock(() => {
+        const dir = avatarsDir(true, root);
+        const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+        // new photo first, then the older ones to the trash: a failed upload never loses the current photo
+        const f = Drive.Files.create({ name: c.id + ext, mimeType: mime, parents: [dir], appProperties: { bimeyar: 'avatar', cid: c.id, by: user.email.slice(0, 100) } },
+          Utilities.newBlob(bytes, mime, c.id + ext), { fields: FIELDS });
+        avatarFiles(dir).filter(x => tagOf(x, 'cid') === c.id && x.id !== f.id).forEach(x => Drive.Files.update({ trashed: true }, x.id));
+        return { cid: c.id, v: f.createdTime || String(Date.now()) };
+      });
+    },
+  },
+  avatarRemove: {
+    need: 'editor',
+    run: req => {
+      const cid = String(req.customerId || '');
+      if (!AV_ID.test(cid)) throw err('bad_request', 'Missing id');
+      avatarTrash(cid);   // works also after the customer was deleted; touches only photo files of that id
+      return { cid: cid };
+    },
+  },
+  // Display settings per signed-in person (never customer data): Script property PREFS_<hash of the email>
+  prefsGet: { need: 'viewer', run: (req, user) => prefsRead(user.email) },
+  prefsSave: {
+    need: 'viewer',
+    run: (req, user) => {
+      const p = prefsClean(req.prefs || {}), key = prefsKey(user.email), json = JSON.stringify(p);
+      const props = PropertiesService.getScriptProperties();
+      if (props.getProperty(key) === json) return p;
+      const cache = CacheService.getScriptCache(), ck = 'pw_' + key, n = +(cache.get(ck) || 0);
+      if (n >= 30) throw err('busy', 'Too many changes, try again later');
+      cache.put(ck, String(n + 1), 3600);
+      props.setProperty(key, json);
+      return p;
+    },
+  },
 };
+
+/* ---------- v4.10 appearance helpers ---------- */
+const AV_MAX = 64 * 1024;              // the app sends 320 px JPEGs (about 20-40 KB)
+const AV_BATCH_BYTES = 2 * 1024 * 1024; // per avatarGet answer
+const AV_ID = /^[\w-]{10,80}$/;
+/** image type from the first bytes (JPEG / PNG / WebP), or '' */
+function avatarMime(b) {
+  const u = i => (b[i] + 256) % 256;
+  if (b.length > 3 && u(0) === 0xFF && u(1) === 0xD8 && u(2) === 0xFF) return 'image/jpeg';
+  if (b.length > 8 && u(0) === 0x89 && u(1) === 0x50 && u(2) === 0x4E && u(3) === 0x47) return 'image/png';
+  if (b.length > 12 && u(0) === 0x52 && u(1) === 0x49 && u(2) === 0x46 && u(3) === 0x46 && u(8) === 0x57 && u(9) === 0x45 && u(10) === 0x42 && u(11) === 0x50) return 'image/webp';
+  return '';
+}
+/** Moves every photo of one customer id to the trash (never deletes). */
+function avatarTrash(cid) {
+  withLock(() => {
+    const dir = avatarsDir(false);
+    if (dir) avatarFiles(dir).filter(f => tagOf(f, 'cid') === cid).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+  });
+}
+/** Same lists as PREF_LISTS in js/appearance.js (tests/appearance.test.mjs checks they match); first value = default except fs. */
+const PREF_LISTS = {
+  preset: ['violet', 'rich', 'ocean', 'emerald', 'rose'],
+  accent: ['', 'violet', 'blue', 'teal', 'green', 'gold', 'orange', 'rose'],
+  card: ['glass', 'tint', 'solid'],
+  fs: ['m', 's', 'l', 'xl'],
+  density: ['comfortable', 'compact'],
+};
+function prefsClean(p) {
+  const out = {};
+  Object.keys(PREF_LISTS).forEach(k => { const v = String(p[k] == null ? '' : p[k]); out[k] = PREF_LISTS[k].indexOf(v) >= 0 ? v : PREF_LISTS[k][0]; });
+  return out;
+}
+function prefsKey(email) { return 'PREFS_' + dsHash('prefs:' + String(email || '').toLowerCase()).slice(0, 32); }
+function prefsRead(email) {
+  try { const v = PropertiesService.getScriptProperties().getProperty(prefsKey(email)); return v ? prefsClean(JSON.parse(v)) : prefsClean({}); }
+  catch (e) { return prefsClean({}); }
+}
+/** A child folder of `parent` with tag `kind`; created (named `name`) only when create=true. Never adopts another folder. */
+function appChild(parent, kind, name, create) {
+  const found = listAll("'" + parent + "' in parents and " + tagQuery(kind)).filter(f => f.mimeType === FOLDER)
+    .sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)) || String(a.id).localeCompare(String(b.id)));
+  if (found.length) return found[0].id;   // duplicates (e.g. restored from the trash): always the oldest one
+  if (!create) return '';
+  return Drive.Files.create({ name: name, mimeType: FOLDER, parents: [parent], appProperties: { bimeyar: kind } }, null, { fields: 'id' }).id;
+}
+/** root -> "_app" -> "avatars". Read paths (create=false) never create anything. */
+function avatarsDir(create, rootGiven) {
+  const root = rootGiven || prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'avatars', 'avatars', create) : '';
+}
+function avatarFiles(dir) { return listAll("'" + dir + "' in parents and " + tagQuery('avatar')).filter(f => f.mimeType !== FOLDER); }
+/** { customerId: { id, v } } of the current photos (newest file wins). */
+function avatarIndex() {
+  const dir = avatarsDir(false), out = {};
+  if (!dir) return out;
+  const root = prbAppRoot(), live = {};
+  listAll("'" + root + "' in parents and mimeType='" + FOLDER + "' and " + tagQuery('item')).forEach(c => { live[c.id] = 1; });
+  avatarFiles(dir).forEach(f => {
+    const cid = tagOf(f, 'cid'), v = f.createdTime || '';
+    if (cid && live[cid] === 1 && Object.prototype.hasOwnProperty.call(live, cid) && (!out[cid] || v > out[cid].v)) out[cid] = { id: f.id, v: v };
+  });
+  return out;
+}
 
 /* ============================ auth ============================ */
 
@@ -1064,6 +1208,8 @@ function assertCustomer(id) {
   const f = meta(id);
   // PRB folders are never customer records, even when directly inside the app root.
   if (/^prb/.test(tagOf(f, 'bimeyar'))) throw err('not_found', 'Customer not found');
+  // v4.10: only folders tagged as customers ('item'); "_app", "avatars" and untagged folders in the root are not customers
+  if (tagOf(f, 'bimeyar') !== 'item') throw err('not_found', 'Customer not found');
   if (f.trashed || f.mimeType !== FOLDER || (f.parents || []).indexOf(rootId()) < 0) throw err('not_found', 'Customer not found');
   return f;
 }
@@ -1162,6 +1308,9 @@ function vehicleFields(v) {
     if (!Object.prototype.hasOwnProperty.call(v, k)) return;
     out[k] = VFIELDS[k] === 'date' ? ceDate(date(v[k])) : k === 'plate' ? fileName(clean(v[k], 40)) : clean(v[k], VFIELDS[k]);
   });
+  // v4.10 card icon / colour: only known values (else empty = automatic)
+  if ('vtype' in out && ['car', 'pickup', 'suv', 'van', 'truck', 'moto'].indexOf(out.vtype) < 0) out.vtype = '';
+  if ('vcolor' in out && !/^[0-7]$/.test(out.vcolor)) out.vcolor = '';
   return out;
 }
 /** MERGE: old keys stay (also unknown ones), sent fields replace them, an empty sent field is removed. */

@@ -1,5 +1,6 @@
 // A small in-memory fake of Google Drive + Apps Script services, and a loader for backend/Code.gs (tests only).
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 export const FOLDER = 'application/vnd.google-apps.folder';
 export function fakeDrive() {
@@ -67,6 +68,9 @@ export function loadBackend(extra = 'ACTIONS, descSplit') {
     base64Encode: b => Buffer.from(b).toString('base64'),
     newBlob: (b, mime, name) => ({ b, mime, name, getBytes: () => b, getContentType: () => mime }),
     formatDate: (d, tz, f) => f === 'yyyy-MM' ? '2026-11' : '2026-11-21',
+    DigestAlgorithm: { SHA_256: 'sha256' },
+    computeDigest: (alg, s) => [...createHash('sha256').update(String(s), 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),
+    base64EncodeWebSafe: bytes => Buffer.from(bytes.map(b => b & 255)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
   };
   const Session = { getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) };
   const Drive = fakeDrive();

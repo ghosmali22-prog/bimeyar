@@ -153,6 +153,13 @@ export class ApiStore {
 
   // Company settings and invoices
   getSettings() { return call('getSettings'); }
+  // v4.10 appearance: profile photos (root/_app/avatars only) and per-user display settings
+  avatarList() { return call('avatarList'); }
+  avatarGet(cids) { return call('avatarGet', { cids }); }
+  avatarSet(customerId, data, mime = 'image/jpeg') { return call('avatarSet', { customerId, data, mime }); }
+  avatarRemove(customerId) { return call('avatarRemove', { customerId }); }
+  prefsGet() { return call('prefsGet'); }
+  prefsSave(prefs) { return call('prefsSave', { prefs }); }
   saveSettings(s) { return call('saveSettings', { settings: s }); }
   async createInvoice(inv, dateFmt) { return call('createInvoice', { invoice: inv, dateFmt }); }
   async updateInvoice(id, inv, dateFmt) { const r = await call('updateInvoice', { id, invoice: inv, dateFmt }); this.blobCache.delete(id); this.thumbCache.delete(id); return r; }

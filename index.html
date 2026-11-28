@@ -20,6 +20,18 @@
   apply();
   if (m) { if (m.addEventListener) m.addEventListener('change', apply); else if (m.addListener) m.addListener(apply); }
   window.byTheme = apply;
+  /* v4.10 display settings of this person (cached by js/appearance.js applyLook): same attributes, before the first paint */
+  try {
+    var l = JSON.parse(localStorage.getItem('by_look') || 'null');
+    if (l) {
+      if (l.a) d.setAttribute('data-accent', '1');
+      if (l.a && l.od) d.setAttribute('data-ondark', '1');
+      d.style.setProperty('--ah', String(+l.ah || 250)); d.style.setProperty('--nh', String(+l.nh || 250)); d.style.setProperty('--ald', (+l.ald || 0) + '%');
+      if (l.card === 'tint' || l.card === 'solid') d.setAttribute('data-card', l.card);
+      if (l.fs === 's' || l.fs === 'l' || l.fs === 'xl') d.setAttribute('data-fs', l.fs);
+      if (l.density === 'compact') d.setAttribute('data-density', 'compact');
+    }
+  } catch (e) { }
 })();
 </script>
 <style>html[data-theme=dark] { background: #0e0c19; color-scheme: dark; } html[data-theme=light] { background: #e9e6f7; color-scheme: light; }</style>
