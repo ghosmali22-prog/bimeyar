@@ -129,12 +129,54 @@ await d.seal({ ...session, sid: 'T'.repeat(22), expires: new Date(now + 30 * 864
 stores.get('bimeyar-unlock').set('cur', { ...r0 });   // old record of session S
 d = await fresh();
 eq(await d.restore(), false, 'a record of another session is ignored');
+await new Promise(r => setTimeout(r, 5));
 eq(rec(), undefined, 'and deleted');
 
-/* 9. optional auto-lock setting */
+/* 9. review fixes: no new record without the password; tag; auto-lock across restarts; IndexedDB hang */
+d = await fresh();
+await d.seal({ ...session, expires: new Date(now + 30 * 86400000).toISOString() }, '123456', { email: 'ed@example.com', name: 'Test' });
+await d.remember();
+d.setStayDays(30);
+eq(await d.remember(), false, 'a second remember() without a new password writes nothing');
+now += 31 * 86400000; d.setExp(new Date(now + 30 * 86400000).toISOString());
+d = await fresh();
+eq(await d.restore(), false, 'stay time over');
+eq(await d.remember(), false, 'an app that is still open cannot write a new record after the time is over');
+await d.open('123456'); eq(await d.remember(), true, 'only a typed password starts a new period');
+const tag = ls.get('by_dev_unl');
+ls.delete('by_dev_unl');                              // "Lock" in another tab removes the tag first
+d = await fresh();
+eq(await d.restore(), false, 'tag removed (Lock elsewhere / delete did not finish): the record is not used');
+await d.open('123456'); await d.remember();
+eq(ls.get('by_dev_unl') !== tag && rec().n === ls.get('by_dev_unl'), true, 'a new tag for every new record');
+ls.set('by_dev_unl', 'x'.repeat(22));
+d = await fresh();
+eq(await d.restore(), false, 'a tag that does not match the record: not used');
+await d.open('123456'); await d.remember();
+d.setIdleLock(true);
+now += 16 * 60000;                                    // app closed for 16 minutes, auto-lock on
+d = await fresh();
+eq(await d.restore(), false, 'auto-lock on: 16 minutes closed = password (also after a restart)');
+await d.open('123456'); await d.remember();
+now += 5 * 60000;
+d = await fresh();
+eq(await d.restore(), true, 'auto-lock on: 5 minutes closed = still open');
+d.setIdleLock(false);
+const realOpen = indexedDB.open;
+indexedDB.open = () => ({});                          // a browser whose IndexedDB never answers
+d = await fresh();
+const t0 = RealNow();
+eq(await d.restore(), false, 'IndexedDB hangs: the start goes on (password screen) instead of waiting forever');
+eq(RealNow() - t0 < 5000, true, 'within the 3-second limit');
+indexedDB.open = realOpen;
+eq(!!rec(), true, 'a slow IndexedDB does not delete the record');
+d = await fresh();
+eq(await d.restore(), true, 'next start with a working IndexedDB opens again');
+
+/* 10. optional auto-lock setting */
 d.setIdleLock(true); eq(d.idleLock(), true, 'auto-lock can be turned on');
 d.setIdleLock(false); eq(d.idleLock(), false, 'and off');
-d.setStayDays(5); eq(d.stayDays(), 0, 'an unknown choice is ignored');
+d.setStayDays(5); eq(d.stayDays(), 30, 'an unknown choice is ignored (keeps 30)');
 
 Date.now = RealNow;
 console.log(fail ? `\n${fail} FAILED, ${pass} passed` : `All ${pass} device-stay tests passed.`);

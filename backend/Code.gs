@@ -975,7 +975,7 @@ function sessionAuth(dev) {
     const e = new Error('Wrong password'); e.code = 'bad_pin'; e.extra = { left: left }; throw e;
   }
   // v4.8 sliding renewal (written together with "last used", at most every 10 min); never shortens, never past c + 180 days
-  const x = Math.max(s.x, Math.min((s.c || now) + DS_MAX_DAYS * 86400000, now + DS_DAYS * 86400000));
+  const x = Math.max(s.x, Math.min((s.c || s.x - DS_DAYS * 86400000) + DS_MAX_DAYS * 86400000, now + DS_DAYS * 86400000));
   if (s.f || now - (s.u || 0) > DS_TOUCH_MS) dsEdit(a => { const t = a[sid]; if (t) { t.u = now; t.f = 0; t.x = Math.max(t.x, x); } });
   return { email: s.e, name: '', picture: '', sid: sid, x: x };
 }

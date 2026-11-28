@@ -39,7 +39,7 @@ async function call(action, params = {}, onProgress, timeout) {
   device.touch();
   try { return await post({ dev: { sid: c.sid, key: c.key }, action, ...params }, onProgress, timeout); }
   catch (e) {
-    if (e.code === 'bad_pin') device.lock();
+    if (e.code === 'bad_pin') { if (device.current() === c) device.lock(); }   // v4.8: a late answer never locks a newer key
     else if ((e.code === 'auth' && e.session === 'gone') || e.code === 'forbidden') device.forget();
     throw e;
   }

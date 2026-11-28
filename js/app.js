@@ -97,7 +97,7 @@ async function enterCloud() {
     applyRole();
     S.pinLeft = null; S.pinMsg = '';
     // v4.8: the server accepted this device's key: keep it for "stay unlocked" and take the renewed expiry
-    if (me.dev) { device.setExp(me.devExp); await device.remember(); }
+    if (me.dev) { device.setExp(me.devExp); device.remember(); }   // not awaited: a slow IndexedDB never blocks the start
     // Right after "Sign in with Google": offer a device password (once; "Skip" keeps the old behaviour)
     if (!me.dev && !device.has() && !device.skipped()) return showGate('setpin');
     await reload(true);
@@ -3102,7 +3102,7 @@ const ACT = {
   devices: devicesSheet,
   'dv-set'() { closeSheet(); showGate('setpin'); },
   // v4.8: "Lock" (top bar and Settings): the password is needed on the next start; stay-unlocked time; optional auto-lock
-  async 'dv-lock'() { if (!device.has()) return; closeSheet(); await device.lock(); lockNow(); toast(t('dv.locked')); },
+  'dv-lock'() { if (!device.has()) return; closeSheet(); lockNow(); toast(t('dv.locked')); },   // lockNow → device.lock(): tag removed at once
   'dv-stay'(el) { device.setStayDays(+el.dataset.v); settingsSheet(); },
   'dv-idle'(el) { device.setIdleLock(el.dataset.v === '1'); settingsSheet(); },
   async 'dv-skip'() { device.skip(); if (S.store) await reload(true); else googleGate('signin'); },

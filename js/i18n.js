@@ -875,7 +875,7 @@ const DASH_TEXT = {
   'dv.stay7': ['7 days', '7 วัน', '۷ روز'],
   'dv.stay30': ['30 days', '30 วัน', '۳۰ روز'],
   'dv.stay0': ['Until I lock', 'จนกว่าจะล็อก', 'تا قفل کردن'],
-  'dv.stayNote': ['During this time a reload, an app update or switching apps does not ask for the password.', 'ในช่วงนี้ การรีโหลด อัปเดตแอป หรือสลับแอปจะไม่ถามรหัสผ่าน', 'در این مدت، بارگذاری دوباره، آپدیت اپ یا رفتن به اپ دیگر رمز نمی‌خواهد.'],
+  'dv.stayNote': ['During this time a reload, an app update or switching apps does not ask for the password. Sign in with Google again after 30 days without use, and at the latest after 180 days.', 'ในช่วงนี้ การรีโหลด อัปเดตแอป หรือสลับแอปจะไม่ถามรหัสผ่าน ต้องลงชื่อเข้าใช้ด้วย Google อีกครั้งเมื่อไม่ได้ใช้งาน 30 วัน และอย่างช้าทุก 180 วัน', 'در این مدت، بارگذاری دوباره، آپدیت اپ یا رفتن به اپ دیگر رمز نمی‌خواهد. بعد از ۳۰ روز بی‌استفادگی، و حداکثر هر ۱۸۰ روز، دوباره ورود با گوگل لازم است.'],
   'dv.idle': ['Lock after 15 minutes without use', 'ล็อกเมื่อไม่ได้ใช้งาน 15 นาที', 'قفل بعد از ۱۵ دقیقه بی‌استفادگی'],
   'dv.on': ['On', 'เปิด', 'روشن'],
   'dv.off': ['Off', 'ปิด', 'خاموش'],
