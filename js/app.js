@@ -14,6 +14,7 @@ import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, mo
 import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, batchHint, searchVehicles, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
+import * as look from './appearance.js';
 import { payDue, paymentItems, paymentBuckets, prbExpiring } from './dash.js';
 
 /*
@@ -98,6 +99,7 @@ async function enterCloud() {
     S.pinLeft = null; S.pinMsg = '';
     // v4.8: the server accepted this device's key: keep it for "stay unlocked" and take the renewed expiry
     if (me.dev) { device.setExp(me.devExp); device.remember(); }   // not awaited: a slow IndexedDB never blocks the start
+    syncPrefs(st);   // v4.10 display settings saved with the account (not awaited)
     // Right after "Sign in with Google": offer a device password (once; "Skip" keeps the old behaviour)
     if (!me.dev && !device.has() && !device.skipped()) return showGate('setpin');
     await reload(true);
@@ -140,6 +142,7 @@ async function reload(remount = false) {
   if (!cust(S.sel)) S.sel = S.customers[0]?.id || null;
   if (S.filters.customer && !cust(S.filters.customer)) S.filters.customer = '';
   S.quota = await S.store.quota().catch(() => null);
+  loadAvatars();   // v4.10 profile photos, in the background
   if (!S.company) S.store.getSettings().then(c => { S.company = c; }).catch(() => { });
   if (remount) mount(); else drawAll(false);
   loadPrbDash();
@@ -323,6 +326,98 @@ function syncChrome() {
   const lb = $('#lockBtn'); if (lb) lb.hidden = !(cloud && !S.gate && device.has() && device.unlocked());   // v4.8
 }
 
+/* ---------- v4.10 appearance: profile photos, vehicle cards, display settings ---------- */
+const AV = new Map(), AVV = new Map();   // customer id -> data URL / version (memory only: photos are never kept on the device)
+const avaHtml = c => { const src = c && AV.get(c.id); return `<span class="ava${src ? ' has-img' : ''}" style="--h:${hue(c?.id)}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async">` : esc(initial(c?.name))}</span>`; };
+let avLoading = null;
+function loadAvatars() {
+  const store = S.store;
+  if (!store?.avatarList || avLoading) return avLoading;
+  avLoading = (async () => {
+    try {
+      const idx = await store.avatarList();
+      if (store !== S.store) return;
+      let changed = false;
+      for (const id of [...AV.keys()]) if (!idx[id]) { AV.delete(id); AVV.delete(id); changed = true; }
+      const need = Object.keys(idx).filter(id => AVV.get(id) !== idx[id].v && cust(id));
+      for (let i = 0; i < need.length; i += 40) {
+        const got = await store.avatarGet(need.slice(i, i + 40));
+        if (store !== S.store) return;
+        for (const [id, a] of Object.entries(got || {})) { AV.set(id, a.data); AVV.set(id, a.v); changed = true; }
+      }
+      if (changed && !S.gate) drawAll(false);
+    } catch (e) { console.warn('avatars', e?.code || e); }
+    finally { avLoading = null; }
+  })();
+  return avLoading;
+}
+function avatarEditor(id, c) {
+  const can = canEdit();
+  return `<div class="av-edit">${avaHtml({ ...c, id })}<div class="av-edit-txt"><b>${t('av.photo')}</b><small>${t('av.note')}</small>
+    ${can ? `<div class="av-btns"><label class="btn ghost sm">${icon('camera', 15)}<span>${t('av.choose')}</span><input type="file" accept="image/*" data-av-file data-id="${esc(id)}" hidden></label>
+    ${AV.has(id) ? `<button type="button" class="btn danger-ghost sm" data-act="av-remove" data-id="${esc(id)}">${icon('trash', 15)}<span>${t('av.remove')}</span></button>` : ''}</div>` : ''}</div></div>`;
+}
+async function avatarUpload(id, file) {
+  if (!canEdit() || !cust(id)) return;
+  const url = await makeThumb(file, 320);
+  if (!url) return toast(t('av.bad'), 'err');
+  const r = await S.store.avatarSet(id, url.split(',')[1], 'image/jpeg');
+  AV.set(id, url); AVV.set(id, r?.v || '');
+  toast(t('av.saved'));
+  if (CF?.id === id) drawCustomerSheet();
+  drawAll(false);
+}
+async function avatarRemove(id) {
+  if (!canEdit()) return;
+  if (!await confirmBox(t('av.removeQ'), t('av.remove'))) return;
+  await S.store.avatarRemove(id);
+  AV.delete(id); AVV.delete(id);
+  toast(t('av.removed'));
+  if (CF?.id === id) drawCustomerSheet();
+  drawAll(false);
+}
+function vehCardFields(v) {
+  const auto = look.guessType({ ...v, vtype: '' }), cur = look.VTYPES.includes(v.vtype) ? v.vtype : '';
+  const colors = look.vehicleColors(vehOf(cust(VF.cid)).filter(x => x.id !== VF.id).concat([{ ...v, id: VF.id || '_new' }]));
+  const autoC = look.VEH_COLORS[colors[VF.id || '_new'] ?? 0];
+  const sel = v.vcolor === undefined || v.vcolor === '' ? '' : String(v.vcolor);
+  return `<fieldset class="fgroup"><legend>${t('vc.card')}</legend><div class="fgrid">
+    <label class="fld"><span class="fl">${t('vc.type')}</span><select name="vtype"><option value="">${t('vc.t.auto')} · ${t('vc.t.' + auto)}</option>${look.VTYPES.map(k => `<option value="${k}" ${cur === k ? 'selected' : ''}>${t('vc.t.' + k)}</option>`).join('')}</select></label>
+    <div class="fld"><span class="fl">${t('vc.color')}</span><div class="vc-pick" role="radiogroup" aria-label="${esc(t('vc.color'))}">
+      <label class="${sel === '' ? 'on' : ''}" title="${esc(t('vc.c.auto'))}" style="--sw:${autoC}"><input type="radio" name="vcolor" value="" ${sel === '' ? 'checked' : ''}><span class="sw auto">A</span></label>
+      ${look.VEH_COLORS.map((c, i) => `<label class="${sel === String(i) ? 'on' : ''}" style="--sw:${c}"><input type="radio" name="vcolor" value="${i}" ${sel === String(i) ? 'checked' : ''} aria-label="${esc(t('vc.color'))} ${i + 1}"><span class="sw"></span></label>`).join('')}
+    </div></div></div></fieldset>`;
+}
+/* display settings */
+S.look = look.cachedPrefs();
+look.apply(S.look);   // refresh the cached attributes (older caches may miss newer fields)
+function lookControls() {
+  const p = S.look, seg = (k, vals, label) => `<span class="lbl">${t(label)}</span><div class="seg look-seg" role="group" aria-label="${esc(t(label))}">${vals.map(v => `<button class="${p[k] === v ? 'on' : ''}" data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${p[k] === v}">${t(`look.${k}.${v}`)}</button>`).join('')}</div>`;
+  return `<span class="lbl">${t('look.preset')}</span><div class="look-presets" role="group" aria-label="${esc(t('look.preset'))}">${look.PREF_LISTS.preset.map(k => `<button class="look-preset ${p.preset === k ? 'on' : ''}" data-act="look" data-k="preset" data-v="${k}" aria-pressed="${p.preset === k}" style="--s1:${look.PRESETS[k].swatch[0]};--s2:${look.PRESETS[k].swatch[1]}"><i></i><span>${t('look.preset.' + k)}</span></button>`).join('')}</div>
+    <span class="lbl">${t('look.accent')}</span><div class="look-accents" role="group" aria-label="${esc(t('look.accent'))}">${look.PREF_LISTS.accent.map(k => `<button class="look-dot ${p.accent === k ? 'on' : ''}" data-act="look" data-k="accent" data-v="${k}" aria-pressed="${p.accent === k}" title="${esc(t('look.accent.' + (k || 'auto')))}" aria-label="${esc(t('look.accent.' + (k || 'auto')))}" style="--dot:${k ? `hsl(${look.ACCENT_HUE[k]} 80% 58%)` : 'conic-gradient(#6a4df5, #c9a043, #16a873, #1f8fd6, #e0457b, #6a4df5)'}">${k ? '' : 'A'}</button>`).join('')}</div>
+    ${seg('card', look.PREF_LISTS.card, 'look.card')}
+    ${seg('fs', ['s', 'm', 'l', 'xl'], 'look.fs')}
+    ${seg('density', look.PREF_LISTS.density, 'look.density')}
+    <div class="sh-actions"><span class="set-note">${t(S.mode === 'cloud' ? 'look.noteCloud' : 'look.noteLocal')}</span><span class="sp"></span><button class="btn ghost sm" data-act="look-reset">${icon('history', 15)}<span>${t('look.reset')}</span></button></div>`;
+}
+let lookTimer = 0;
+function setLook(p) {
+  S.look = look.cleanPrefs(p);
+  look.apply(S.look);
+  settingsSheet();
+  clearTimeout(lookTimer);
+  const store = S.store;
+  if (store?.prefsSave && S.mode === 'cloud' && !S.gate) lookTimer = setTimeout(() => store.prefsSave(S.look).then(() => toast(t('look.saved'))).catch(handleError), 700);
+}
+function syncPrefs(store) {
+  store.prefsGet?.().then(p => {
+    if (store !== S.store) return;
+    const c = look.cleanPrefs(p);
+    if (JSON.stringify(c) === JSON.stringify(S.look)) return;
+    S.look = c; look.apply(c);
+    if ($('.sheet [data-act="look"]')) settingsSheet();
+  }).catch(() => { });
+}
 const themePref = () => { let v = 'auto'; try { v = localStorage.getItem('by_theme') || 'auto'; } catch { } return ['light', 'dark', 'auto'].includes(v) ? v : 'auto'; };
 function gateHtml() {
   const g = S.gate;
@@ -501,12 +596,12 @@ function drawStats(anim) {
     <div class="big">${big(soon)}<small>${t('s1.unit')}</small></div>
     <p class="delta ${expired ? 'bad' : 'good'}">${expired ? t('s1.expired', { n: expired }) : t('s1.none')}</p>
     <div class="car-art" aria-hidden="true">
-      <svg viewBox="0 0 204 96"><defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a493ff"/><stop offset="1" stop-color="#5a3fe0"/></linearGradient><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#d9d2ff" stop-opacity=".7"/></linearGradient></defs>
-      <ellipse cx="102" cy="86" rx="86" ry="6" fill="#3a2a9a" opacity=".16"/>
+      <svg viewBox="0 0 204 96"><defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--car-1, #a493ff)"/><stop offset="1" style="stop-color:var(--car-2, #5a3fe0)"/></linearGradient><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" style="stop-color:var(--car-w, #d9d2ff)" stop-opacity=".7"/></linearGradient></defs>
+      <ellipse cx="102" cy="86" rx="86" ry="6" style="fill:var(--car-s, #3a2a9a)" opacity=".16"/>
       <path d="M10 62Q10 48 26 46L52 42Q70 20 96 20L128 20Q150 20 164 42L182 46Q194 49 194 62L194 66Q194 71 189 71L15 71Q10 71 10 66Z" fill="url(#cg)"/>
       <path d="M60 42Q74 27 96 27L107 27L107 42Z M114 27L128 27Q144 27 155 42L114 42Z" fill="url(#wg)"/>
       <path d="M14 56Q60 50 190 56" stroke="#fff" stroke-opacity=".35" stroke-width="2" fill="none"/>
-      <g fill="#1b192c"><circle cx="54" cy="71" r="14"/><circle cx="150" cy="71" r="14"/></g><g fill="#cfc8ff"><circle cx="54" cy="71" r="6"/><circle cx="150" cy="71" r="6"/></g></svg>
+      <g fill="#1b192c"><circle cx="54" cy="71" r="14"/><circle cx="150" cy="71" r="14"/></g><g style="fill:var(--car-h, #cfc8ff)"><circle cx="54" cy="71" r="6"/><circle cx="150" cy="71" r="6"/></g></svg>
     </div>
   </article>
 
@@ -516,7 +611,7 @@ function drawStats(anim) {
     <header><span>${t('s3.title')}</span><i class="badge-ico">${icon('users', 15)}</i></header>
     <div class="big">${big(S.customers.length)}<small>${t('s3.unit')}</small></div>
     <p class="delta good">${newC ? t('s3.new', { n: newC }) : canEdit() ? t('s3.tap') : ''}</p>
-    <svg class="spark" viewBox="0 0 200 70"><defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6a4df5" stop-opacity=".28"/><stop offset="1" stop-color="#6a4df5" stop-opacity="0"/></linearGradient></defs>
+    <svg class="spark" viewBox="0 0 200 70"><defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent)" stop-opacity=".28"/><stop offset="1" style="stop-color:var(--accent)" stop-opacity="0"/></linearGradient></defs>
       <path class="area" d="${line} L192 70 L8 70 Z" fill="url(#sg)"/><path class="ln" d="${line}" pathLength="1"/>
       ${xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === 7 ? 4 : 2.6}" style="--i:${i}"/>`).join('')}</svg>
   </article>
@@ -647,7 +742,7 @@ function drawPanel(anim) {
     const sub = v ? `<bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${ymText(v.ym)}` : esc([x.nick, nv > 1 ? t('vh.count', { n: nv }) : vehOf(x)[0]?.plate || x.car || x.phone].filter(Boolean).join(' · ') || t('p.noinfo'));
     const on = x.id === S.sel && (!v || v.id === S.openVeh);
     return `<li><button class="citem ${on ? 'on' : ''}" data-act="select" data-id="${esc(x.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} style="--i:${Math.min(i, 12)}">
-        <span class="ava" style="--h:${hue(x.id)}">${esc(initial(x.name))}</span>
+        ${avaHtml(x)}
         <span class="cmain"><b>${esc(x.name)}</b><small>${sub}</small></span>
         ${pill}<em class="pill">${t('p.nfiles', { n })}</em></button></li>`;
   }).join('');
@@ -695,9 +790,10 @@ function vehicleCard(c, v, mine, i) {
         <button class="btn white sm" data-act="add-file" data-veh="${esc(v.id)}" data-slot="${FILE_SLOTS.includes(slot) ? slot : ''}">${icon('plus', 15)}<span>${t('btn.upload')}</span></button></div>
     </div>`;
   }
-  return `<article class="vcard ${open ? 'open' : ''}" data-veh="${esc(v.id)}" style="--i:${Math.min(i, 12)}">
+  const vc = look.VEH_COLORS[look.vehicleColors(vehOf(c))[v.id] ?? 0];   // v4.10 distinct colour per card + type icon
+  return `<article class="vcard vc ${open ? 'open' : ''}" data-veh="${esc(v.id)}" style="--i:${Math.min(i, 12)};--vc:${vc}">
     <button class="vcard-h" data-act="veh-open" data-id="${esc(v.id)}" aria-expanded="${open}">
-      <span class="fico">${icon('car', 17)}</span>
+      <span class="fico vtype" title="${esc(t('vc.t.' + look.guessType(v)))}">${icon(look.guessType(v), 18)}</span>
       <span class="cmain"><b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b><small>${esc(what) || t('g.notFilled')}</small></span>
       ${pill}<em class="cnt">${num(files.length)}</em>${icon('chev', 16)}</button>${body}</article>`;
 }
@@ -794,7 +890,7 @@ function drawExp() {
     const g = rows.filter(fn); if (!g.length) return '';
     return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(({ c, v, exp, d }) => `
       <div class="erow card" style="--i:${Math.min(i++, 14)}">
-        <span class="ava" style="--h:${hue(c.id)}">${esc(initial(c.name))}</span>
+        ${avaHtml(c)}
         <button class="emain" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}><b>${esc(c.name)}${v?.plate ? ` · <bdi dir="ltr">${esc(v.plate)}</bdi>` : ''}</b><small>${esc([v ? ymText(v.ym) : '', v?.insurer, v?.policyNo].filter(Boolean).join(' · ') || c.phone || '')}</small></button>
         <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span>
         <em class="pill st ${d <= 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
@@ -910,7 +1006,7 @@ function pickCustomerSheet(next) {
   sheet({ title: t('pick.title'), cls: 'wide', body: `<label class="f grow search">${icon('search', 18)}<input id="pq" type="search" placeholder="${t('c.search')}" autocomplete="off"></label><div class="as-res" id="plist"></div>` });
   const draw = q => {
     const el = $('#plist'); if (!el) return;
-    el.innerHTML = S.customers.filter(c => custMatch(c, q)).slice(0, 80).map(c => `<button class="as-row" data-act="picked" data-next="${next}" data-id="${esc(c.id)}"><span class="ava" style="--h:${hue(c.id)}">${esc(initial(c.name))}</span><span><b>${esc(c.name)}</b><small>${esc(c.plate || c.phone || '')}</small></span>${icon('chev', 16)}</button>`).join('') || `<p class="as-tip">${t('p.nomatch')}</p>`;
+    el.innerHTML = S.customers.filter(c => custMatch(c, q)).slice(0, 80).map(c => `<button class="as-row" data-act="picked" data-next="${next}" data-id="${esc(c.id)}">${avaHtml(c)}<span><b>${esc(c.name)}</b><small>${esc(c.plate || c.phone || '')}</small></span>${icon('chev', 16)}</button>`).join('') || `<p class="as-tip">${t('p.nomatch')}</p>`;
   };
   draw('');
   $('#pq').addEventListener('input', e => draw(e.target.value.trim()));
@@ -955,7 +1051,7 @@ function customerSheet(c = {}) {
 function drawCustomerSheet(errors = {}, warnings = {}) {
   const c = CF.v;
   sheet({ title: t(CF.id ? 'c.edit' : 'c.new'), sub: t('c.sub'), cls: 'wide',
-    body: `<form class="form" data-form="customer" id="cform" novalidate>${fieldset(t('g.customer'), FIELD_GROUPS.customer, c, { errors, warnings })}
+    body: `<form class="form" data-form="customer" id="cform" novalidate>${CF.id ? avatarEditor(CF.id, c) : ''}${fieldset(t('g.customer'), FIELD_GROUPS.customer, c, { errors, warnings })}
       <fieldset class="fgroup">${fieldInput('note', c.note)}</fieldset>
       ${CF.id ? '' : `<p class="note">${icon('car', 15)}<span>${t('vh.afterCustomer')}</span></p>`}</form>`,
     foot: `${CF.id ? `<button type="button" class="btn danger-ghost" data-act="del-customer" data-id="${esc(CF.id)}">${icon('trash', 17)}<span>${t('c.delete')}</span></button>` : ''}<span class="sp"></span>
@@ -1019,6 +1115,7 @@ function drawVehicleSheet(errors = {}) {
       <fieldset class="fgroup"><legend>${t('vh.month')}</legend>
         ${VF.id ? `<p class="sh-text"><b>${iso(ymFolder(v.ym))}</b></p><p class="muted">${t('vh.monthFixed')}</p>`
           : `<label class="fld"><span class="fl">${t('vh.monthFolder')}</span><input type="month" name="ym" value="${esc(ym)}" data-vf-ym></label><p class="muted">${t('vh.monthHint')}</p>`}</fieldset>
+      ${vehCardFields(v)}
       <fieldset class="fgroup">${fieldInput('note', v.note)}</fieldset>${datalists()}</form>`,
     foot: `${VF.id ? `<button type="button" class="btn danger-ghost" data-act="del-vehicle" data-id="${esc(VF.id)}">${icon('trash', 17)}<span>${t('vh.remove')}</span></button>` : ''}<span class="sp"></span>
       <button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" type="submit" form="vform">${t('btn.save')}</button>` });
@@ -2322,7 +2419,7 @@ function drawAsk(q) {
   const r = ask(q, S);
   el.innerHTML = `<p class="as-ans">${icon('sparkle', 16)}<span>${esc(r.answer)}</span></p>
     ${r.action && canEdit() ? `<button class="btn primary" data-act="as-new" data-name="${esc(r.action.name)}">${icon('userplus', 18)}<span>${t('a.create', { x: esc(r.action.name) })}</span></button>` : ''}
-    ${r.customers.map(c => `<button class="as-row" data-act="open-customer" data-id="${esc(c.id)}"><span class="ava" style="--h:${hue(c.id)}">${esc(initial(c.name))}</span><span><b>${esc(c.name)}</b><small>${t('a.open')}${c.plate ? ' · ' + esc(c.plate) : ''}</small></span>${icon('chev', 16)}</button>`).join('')}
+    ${r.customers.map(c => `<button class="as-row" data-act="open-customer" data-id="${esc(c.id)}">${avaHtml(c)}<span><b>${esc(c.name)}</b><small>${t('a.open')}${c.plate ? ' · ' + esc(c.plate) : ''}</small></span>${icon('chev', 16)}</button>`).join('')}
     ${r.files.map(f => { const c = cust(f.customerId) || { name: '—' }; return `<button class="as-row" data-act="open-file" data-id="${esc(f.id)}">${ftBadge(f, 18, 'sm')}<span><b>${esc(f.name)}</b><small>${esc(c.name)} · ${typeLabel(f.type)} · ${f.expiry ? t('e.expiry') + ' ' + fmtDay(f.expiry) : fmtDay(f.createdAt)}</small></span>${icon('chev', 16)}</button>`; }).join('')}`;
 }
 
@@ -2336,7 +2433,8 @@ function settingsSheet() {
       <div class="seg" role="group" aria-label="${t('set.lang')}">${Object.entries(LANGS).map(([k, l]) => `<button class="${k === lang ? 'on' : ''}" data-act="lang" data-l="${k}">${l}</button>`).join('')}</div>
       <div class="set-card"><span class="lbl">${t('set.theme')}</span>
         <div class="seg" role="group" aria-label="${esc(t('set.theme'))}">${['light', 'dark', 'auto'].map(k => `<button class="${k === themePref() ? 'on' : ''}" data-act="theme" data-v="${k}" aria-pressed="${k === themePref()}">${t('theme.' + k)}</button>`).join('')}</div>
-        <span class="set-note">${t('theme.note')}</span></div>
+        <span class="set-note">${t('theme.note')}</span>
+        ${lookControls()}</div>
       <div class="set-card"><span class="lbl">${t('set.datefmt')}</span>
         <div class="seg" role="group">${dfs.map(([k, l]) => `<button class="${k === dateFmt() ? 'on' : ''}" data-act="datefmt" data-v="${k}">${l}</button>`).join('')}</div>
         <span class="set-note">${t('set.dateNote', { x: fmtDay(todayIso()) })}</span></div>
@@ -2984,6 +3082,10 @@ const ACT = {
   },
   lang(el) { changeLang(el.dataset.l); },
   datefmt(el) { setDateFmt(el.dataset.v); settingsSheet(); drawAll(false); },
+  // v4.10 appearance (per person): preset, accent, cards, text size, spacing; applied at once, saved with the account
+  look(el) { setLook({ ...S.look, [el.dataset.k]: el.dataset.v }); },
+  'look-reset'() { setLook({ ...look.DEFAULTS }); },
+  'av-remove'(el) { return avatarRemove(el.dataset.id); },
   // v4.9 appearance: Light / Dark / Auto (follows the phone); applied by the small script in index.html
   theme(el) { const v = ['light', 'dark', 'auto'].includes(el.dataset.v) ? el.dataset.v : 'auto'; try { localStorage.setItem('by_theme', v); } catch { } window.byTheme?.(); settingsSheet(); },
   reload() { location.reload(); },
@@ -3276,6 +3378,8 @@ document.addEventListener('input', e => {
 });
 // checkboxes fire "change" (not always "input") in older Safari
 document.addEventListener('change', e => {
+  if (e.target.matches?.('input[data-av-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => avatarUpload(e.target.dataset.id, f)); return; }
+  if (e.target.matches?.('input[name=vcolor]')) { e.target.closest('.vc-pick')?.querySelectorAll('label').forEach(l => l.classList.toggle('on', l.contains(e.target))); }
   if (e.target.hasAttribute('data-pskip') && PR?.batch) {
     const it = PR.items[+e.target.dataset.pskip];
     if (it && it.state !== 'saved') { it.skip = e.target.checked; e.target.closest('tr')?.classList.toggle('skip', it.skip); prbBatchChecks(); }

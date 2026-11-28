@@ -159,6 +159,12 @@ const I = {
   search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
   shield: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/>',
   car: '<path d="M4 16v-4l2.5-5.5h11L20 12v4M4 16h16M6.5 16v2.5M17.5 16v2.5M4.5 12h15"/>',
+  // v4.10 vehicle types (same line style as car)
+  pickup: '<path d="M3 16v-4l2-4.5h6.5V12H21v4M3 16h18M6 16v2.5M18 16v2.5M3.5 12h8"/>',
+  suv: '<path d="M4 16V9.5L6 6h11l3 4v6M4 16h16M7 16v2.5M17 16v2.5M4 10h16M11.5 6v4"/>',
+  van: '<path d="M3 16V7.2c0-.7.5-1.2 1.2-1.2H14l6 5.2V16M3 16h17M6.5 16v2.5M16.5 16v2.5M3 11.2h17M9 6v5.2"/>',
+  truck: '<path d="M2.5 16V6h10.5v10M13 9h4.2l3.3 4.2V16M2.5 16h18M6 16v2.5M17 16v2.5"/>',
+  moto: '<circle cx="5.5" cy="15.5" r="3"/><circle cx="18.5" cy="15.5" r="3"/><path d="M5.5 15.5 10 9.5h4l4.5 6M10 9.5 9 6.5H7M14 9.5l1.5-3H18"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5L6 19"/>',
   alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',

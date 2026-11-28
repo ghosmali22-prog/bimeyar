@@ -1,5 +1,22 @@
 # Changelog
 
+## v4.10.0 (2026-11-28)
+
+- **Profile photos** for customers (customer form → Profile photo): stored only in the root folder "_app/avatars"
+  (never inside a customer folder), replaced/removed photos go to the Drive trash; the initial stays as fallback.
+  Shown in the customer list, the case file and the assistant lists.
+- **Vehicle cards**: each card gets its own colour (automatic and different per vehicle of a customer, or chosen) and a
+  vehicle-type icon (car / pickup / SUV / van / truck / motorcycle, guessed from the model, changeable in the vehicle form).
+  New optional vehicle fields `vtype`, `vcolor` (old records unchanged).
+- **Settings → Appearance**: themes Violet (default) / **RICH** (gold + green of the logo) / Ocean / Emerald / Rose,
+  accent colour, cards (glass / tinted / solid), text size (S / M / L / XL), spacing (comfortable / compact), reset.
+  Saved with the signed-in account and cached on the device, applied before the first paint (no flash). Light / dark
+  themes keep working with every preset; contrast checked automatically (presets have fewer weak spots than the default).
+- **Dark polish**: brighter dashboard bars with a soft glow; the green "connected" dot is visible again.
+- **Backend (Version 19)**: `avatarList`, `avatarGet`, `avatarSet`, `avatarRemove`, `prefsGet`, `prefsSave`;
+  `assertCustomer` refuses the `_app` folders; `VFIELDS` += `vtype`, `vcolor`. All additive.
+- Tests: `tests/appearance.test.mjs` (new); `tools/dark-theme.py` also generates the accent recolour block.
+
 ## v4.9.0 (2026-11-28)
 
 - **Dark theme**: Settings → Appearance = Light / Dark / **Auto** (default: follows the phone or computer, also live

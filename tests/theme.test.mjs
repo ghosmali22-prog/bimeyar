@@ -15,9 +15,9 @@ ok(i > 0, 'generated dark block present');
 // every rule after the marker is a dark rule (or an @media wrapper / comment), so light mode cannot change
 const dark = css.slice(i).replace(/\/\*[\s\S]*?\*\//g, '');
 const sels = [...dark.matchAll(/(^|[}{])\s*([^{}@]+?)\s*\{/g)].map(m => m[2].trim()).filter(Boolean);
-const unscoped = sels.filter(s => s.split(/,(?![^(]*\))/).some(p => !p.trim().startsWith('html[data-theme=dark]')));
+const unscoped = sels.filter(s => s.split(/,(?![^(]*\))/).some(p => !/^html\[data-(theme=dark|accent)\]/.test(p.trim())));
 ok(sels.length > 150, `many dark rules (${sels.length})`);
-ok(unscoped.length === 0, 'all dark rules are scoped to html[data-theme=dark]: ' + unscoped.slice(0, 3).join(' | '));
+ok(unscoped.length === 0, 'all added rules are scoped to html[data-theme=dark] or html[data-accent] (default look unchanged): ' + unscoped.slice(0, 3).join(' | '));
 ok(!/@media print[\s\S]*data-theme=dark/.test(dark.split('@media print')[1] || ''), 'no dark rules for printing');
 ok(!/data-theme=dark\][^{]*inv-pv/.test(dark.replace(/\.inv-pv-wrap, html\[data-theme=dark\] \.inv-pv \{ color-scheme: light; \}/, '')), 'invoice paper is not darkened');
 

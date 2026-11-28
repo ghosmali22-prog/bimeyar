@@ -99,6 +99,7 @@ const VFIELDS = {
   plate: 40, province: 60, brand: 40, model: 60, year: 4, color: 30, body: 60, vin: 40, engineNo: 40, carValue: 20,   // carValue: v4.4.1
   insurer: 80, policyNo: 60, policyType: 60, coverage: 20, premium: 20,
   contractDate: 'date', policyStart: 'date', policyExpiry: 'date', note: 500,
+  vtype: 12, vcolor: 2,   // v4.10 card icon (car / pickup / van / suv / moto / truck) and card colour (palette index); optional
 };
 
 /**
@@ -927,7 +928,111 @@ const ACTIONS = {
       return aclView();
     },
   },
+
+  /* ---------- v4.10 appearance: customer profile photos + per-user display settings (purely visual) ---------- */
+  // Photos live ONLY in root -> "_app" (bimeyar='app') -> "avatars" (bimeyar='avatars'), one file per customer
+  // (bimeyar='avatar', cid). Never inside a customer folder; a replaced or removed photo goes to the trash.
+  avatarList: { need: 'viewer', run: () => avatarIndex() },
+  avatarGet: {
+    need: 'viewer',
+    run: req => {
+      const idx = avatarIndex(), out = {};
+      (Array.isArray(req.cids) ? req.cids : []).slice(0, 60).forEach(cid => {
+        const a = idx[String(cid)];
+        if (!a) return;
+        const blob = DriveApp.getFileById(a.id).getBlob();
+        out[cid] = { v: a.v, data: 'data:' + (blob.getContentType() || 'image/jpeg') + ';base64,' + Utilities.base64Encode(blob.getBytes()) };
+      });
+      return out;
+    },
+  },
+  avatarSet: {
+    need: 'editor',
+    run: (req, user) => {
+      const c = assertCustomer(req.customerId);
+      if (tagOf(c, 'bimeyar') !== 'item') throw err('not_found', 'Customer not found');
+      const mime = /^image\/(jpeg|png|webp)$/.test(String(req.mime || '')) ? req.mime : 'image/jpeg';
+      const bytes = Utilities.base64Decode(String(req.data || ''));
+      if (!bytes.length) throw err('bad_request', 'Missing photo');
+      if (bytes.length > AV_MAX) throw err('too_big', 'Photo too big');
+      return withLock(() => {
+        const dir = avatarsDir(true);
+        avatarFiles(dir).filter(f => tagOf(f, 'cid') === c.id).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+        const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+        const f = Drive.Files.create({ name: c.id + ext, mimeType: mime, parents: [dir], appProperties: { bimeyar: 'avatar', cid: c.id, by: user.email } },
+          Utilities.newBlob(bytes, mime, c.id + ext), { fields: FIELDS + ',modifiedTime' });
+        return { cid: c.id, v: f.modifiedTime || f.createdTime || String(Date.now()) };
+      });
+    },
+  },
+  avatarRemove: {
+    need: 'editor',
+    run: req => {
+      const c = assertCustomer(req.customerId);
+      return withLock(() => {
+        const dir = avatarsDir(false);
+        if (dir) avatarFiles(dir).filter(f => tagOf(f, 'cid') === c.id).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+        return { cid: c.id };
+      });
+    },
+  },
+  // Display settings per signed-in person (never customer data): Script property PREFS_<hash of the email>
+  prefsGet: { need: 'viewer', run: (req, user) => prefsRead(user.email) },
+  prefsSave: {
+    need: 'viewer',
+    run: (req, user) => {
+      const p = prefsClean(req.prefs || {});
+      PropertiesService.getScriptProperties().setProperty(prefsKey(user.email), JSON.stringify(p));
+      return p;
+    },
+  },
 };
+
+/* ---------- v4.10 appearance helpers ---------- */
+const AV_MAX = 300 * 1024;
+/** Same lists as PREF_LISTS in js/appearance.js (tests/appearance.test.mjs checks they match); first value = default except fs. */
+const PREF_LISTS = {
+  preset: ['violet', 'rich', 'ocean', 'emerald', 'rose'],
+  accent: ['', 'violet', 'blue', 'teal', 'green', 'gold', 'orange', 'rose'],
+  card: ['glass', 'tint', 'solid'],
+  fs: ['m', 's', 'l', 'xl'],
+  density: ['comfortable', 'compact'],
+};
+function prefsClean(p) {
+  const out = {};
+  Object.keys(PREF_LISTS).forEach(k => { const v = String(p[k] == null ? '' : p[k]); out[k] = PREF_LISTS[k].indexOf(v) >= 0 ? v : PREF_LISTS[k][0]; });
+  return out;
+}
+function prefsKey(email) { return 'PREFS_' + dsHash('prefs:' + String(email || '').toLowerCase()).slice(0, 32); }
+function prefsRead(email) {
+  try { const v = PropertiesService.getScriptProperties().getProperty(prefsKey(email)); return v ? prefsClean(JSON.parse(v)) : prefsClean({}); }
+  catch (e) { return prefsClean({}); }
+}
+/** A child folder of `parent` with tag `kind`; created (named `name`) only when create=true. Never adopts another folder. */
+function appChild(parent, kind, name, create) {
+  const found = listAll("'" + parent + "' in parents and " + tagQuery(kind)).filter(f => f.mimeType === FOLDER);
+  if (found.length) return found[0].id;
+  if (!create) return '';
+  return Drive.Files.create({ name: name, mimeType: FOLDER, parents: [parent], appProperties: { bimeyar: kind } }, null, { fields: 'id' }).id;
+}
+/** root -> "_app" -> "avatars". Read paths (create=false) never create anything. */
+function avatarsDir(create) {
+  const root = create ? rootId() : prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'avatars', 'avatars', create) : '';
+}
+function avatarFiles(dir) { return listAll("'" + dir + "' in parents and " + tagQuery('avatar')).filter(f => f.mimeType !== FOLDER); }
+/** { customerId: { id, v } } of the current photos (newest file wins). */
+function avatarIndex() {
+  const dir = avatarsDir(false), out = {};
+  if (!dir) return out;
+  avatarFiles(dir).forEach(f => {
+    const cid = tagOf(f, 'cid'), v = f.modifiedTime || f.createdTime || '';
+    if (cid && (!out[cid] || v > out[cid].v)) out[cid] = { id: f.id, v: v };
+  });
+  return out;
+}
 
 /* ============================ auth ============================ */
 
@@ -1064,6 +1169,7 @@ function assertCustomer(id) {
   const f = meta(id);
   // PRB folders are never customer records, even when directly inside the app root.
   if (/^prb/.test(tagOf(f, 'bimeyar'))) throw err('not_found', 'Customer not found');
+  if (/^(app|avatars)$/.test(tagOf(f, 'bimeyar'))) throw err('not_found', 'Customer not found');   // v4.10 "_app" folders
   if (f.trashed || f.mimeType !== FOLDER || (f.parents || []).indexOf(rootId()) < 0) throw err('not_found', 'Customer not found');
   return f;
 }

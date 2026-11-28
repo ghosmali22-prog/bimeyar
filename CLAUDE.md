@@ -53,6 +53,16 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Duplicates (PRB no. or barcode) are refused. Totals in integer satang: `prbTotals` (backend) = `prbTotals` in `js/prb.js`.
   File names via the existing `buildName` (company words removed); the insured folder keeps the full name.
   The root folder is tagged `appProperties.bimeyar = 'root'`. The company logo file is tagged `bimeyar = 'logo'`.
+  **Appearance (v4.10, purely visual)**: customer profile photos live ONLY in root → folder "_app" (`bimeyar = 'app'`)
+  → folder "avatars" (`bimeyar = 'avatars'`), one file per customer (`bimeyar = 'avatar'`, `cid`), created by the first
+  `avatarSet` only (read paths never create it), never inside a customer folder; a replaced/removed photo goes to the
+  trash. Actions `avatarList` / `avatarGet` (viewer), `avatarSet` / `avatarRemove` (editor, ≤ 300 KB, `assertCustomer`).
+  `assertCustomer` refuses the `app` / `avatars` folders; they are never `item`, so no customer tool lists them. Photos
+  are kept in memory only on the device. Display settings per person: `prefsGet` / `prefsSave`, Script property
+  `PREFS_<hash of the email>` (whitelisted values, `PREF_LISTS` in Code.gs = `PREF_LISTS` in `js/appearance.js`), cached
+  in localStorage `by_prefs` / `by_look` and painted before the first frame by the script in `index.html`.
+  Optional vehicle fields `vtype` (card icon) and `vcolor` (card colour index); without them the type is guessed and the
+  colours are automatic and distinct per customer (`js/appearance.js`).
 - **AI** (v4.4): Claude first, Gemini as automatic fallback, called only from the backend (`aiExtract`, used by every AI feature).
   Keys are Script properties `CLAUDE_API_KEY` and `GEMINI_API_KEY`: never in the repo, never in the frontend, never in logs.
   Claude model: `CLAUDE_MODEL` (`claude-haiku-5-5` only, owner's decision: no Sonnet); PDFs as `document` blocks, photos as
@@ -134,8 +144,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v4.8.0 (`APP_VERSION` 4.8.0, SW cache `bimeyar-v4.8.0`). Rollback tags of `main`:
-  `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
+- **Frontend**: `main` = v4.9.0 (`APP_VERSION` 4.9.0, SW cache `bimeyar-v4.9.0`). Rollback tags of `main`:
+  `v4.9.0-stable` (= v4.9.0), `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
   `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
   customer data from old commits/tests: commit ids before that date are no longer valid; use the tags. Never put real
   names, plates, policy numbers or barcodes in code, prompts, tests or commit messages (use 99-0001, "บริษัท ทดสอบ จำกัด").
@@ -146,7 +156,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/theme.test.mjs` (v4.9 dark theme), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
+- Tests: `node tests/appearance.test.mjs` (v4.10 photos, prefs, vehicle colours), `node tests/theme.test.mjs` (v4.9 dark theme), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)
 
@@ -161,7 +171,13 @@ flash). The light rules are never changed for dark: the dark rules are only ADDE
 a block GENERATED by `python tools/dark-theme.py` (same selectors under `html[data-theme=dark]`, light surfaces -> dark
 violet-grey, dark text -> light, white text on violet stays, the invoice paper and print rules are skipped) followed by a
 hand-tuned block (tokens, page background, panel/nav, chips). New light CSS goes BEFORE the generated block; then run the
-generator again (`node tests/theme.test.mjs` fails when the block is out of date). The invoice preview / PDF stay white
+generator again (`node tests/theme.test.mjs` fails when the block is out of date).
+**Accent recolour (v4.10)**: the same generator writes a third block: every violet of the design (light, dark and the
+hand-tuned dark rules) rebuilt as `hsl(var(--ah) …)` (accents) or `hsl(var(--nh) …)` (violet-tinted neutrals), under
+`html[data-accent]`; `--ald` darkens mid tones of light hues and `data-ondark` gives dark text on gold/green/teal/blue
+accents. Without `data-accent` (default "Violet") nothing changes. Presets (incl. "RICH" = gold + green of the logo),
+accents, card style (`data-card`), text size (`data-fs`, zoom of #app / #tabbar / #sheet-root / #toast-root, never the
+print sheet) and spacing (`data-density`) are set by `js/appearance.js`. The invoice preview / PDF stay white
 paper. Phone (v4.9): the พ.ร.บ. records table is one card per row (`.prb-cards`, cells carry `data-l` labels).
 
 ## Rollback
