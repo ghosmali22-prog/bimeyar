@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.7.2 (2026-11-28)
+
+- **Thai font**: Thai text uses only the looped "Noto Sans Thai Looped" (all weights 400–800 load); the loopless
+  "Noto Sans Thai" fallback is removed from the font stack and the Thai font now comes before Vazirmatn. The พ.ร.บ. nav
+  labels get `lang="th"`. Five Persian strings with "พ.ร.บ." inside a sentence get an invisible LRM after it, so the
+  last dot stays after "บ" in RTL ("همهٔ พ.ร.บ.ها معتبرند", "هنوز พ.ร.บ.ای ثبت نشده", …).
+- **Payments due card**: the bars use the full card width in every language (number above, bars below). Week labels
+  are the first day of the week without the year ("28/11"; Persian with the Jalali date setting: "۹/۷").
+
 ## v4.7.0 (2026-11-23)
 
 - **Dashboard charts** (top of the home screen, compact, phone friendly):
