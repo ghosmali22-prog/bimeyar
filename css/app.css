@@ -19,7 +19,7 @@
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; }
 body {
-  font-family: Inter, Vazirmatn, "Noto Sans Thai Looped", "Noto Sans Thai", -apple-system, "SF Pro Text", "Segoe UI", Tahoma, sans-serif;
+  font-family: Inter, "Noto Sans Thai Looped", Vazirmatn, -apple-system, "SF Pro Text", "Segoe UI", Tahoma, sans-serif;
   color: var(--ink); background: #e9e6f7; min-height: 100dvh; padding: 22px;
   font-size: 14px; line-height: 1.6; overflow-x: hidden;
 }
@@ -1054,3 +1054,8 @@ img.fadein { animation: fade .5s ease both; }
 @media (prefers-reduced-motion: reduce) { .due-pill, .bars button { transition: none; } }
 /* v4.7.1: Thai "พ.ร.บ." inside RTL (Persian) text keeps its own direction, so the last dot stays at the end */
 [dir=rtl] [lang=th], [dir=rtl] [data-i18n="nav.prb"] { unicode-bidi: plaintext; }
+/* v4.7.2: Thai text always uses the looped Thai font in every weight (no loopless fallback), also inside Persian text */
+[lang=th] { font-family: Inter, "Noto Sans Thai Looped", Vazirmatn, sans-serif; }
+/* v4.7.2: payments-due bars use the full card width in every language (number above, bars below) */
+.pay-body { grid-template-columns: minmax(0, 1fr); }
+.pay-body .due-bars { width: 100%; }

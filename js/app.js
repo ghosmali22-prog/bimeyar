@@ -376,6 +376,12 @@ function fmtYm(ym, short = false) {
   const loc = lang === 'th' ? 'th-TH' : lang === 'fa' ? 'fa-IR-u-ca-gregory' : 'en-GB';
   return new Intl.DateTimeFormat(loc, short ? { month: 'short' } : { month: 'short', year: lang === 'th' ? '2-digit' : 'numeric' }).format(new Date(y, m - 1, 15));
 }
+/* v4.7.2: week bar label = first day of the week without the year ("28/11"; Jalali date setting: "۹/۷") */
+function fmtDayShort(iso) {
+  const p = fmtDay(iso).split('/'); if (p.length !== 3) return fmtDay(iso);
+  const strip = x => x.replace(/^[0۰]+(?=.)/, '');
+  return dateFmt() === 'fa' ? `${strip(p[1])}/${strip(p[2])}` : `${strip(p[0])}/${strip(p[1])}`;
+}
 /* v4.7.1: the same gradient bars as the stat cards; empty buckets stay a thin stub, numbers only in the tooltip */
 function duesBars(kind, title, buckets) {
   const max = Math.max(1, ...buckets.map(b => b.n));
@@ -407,7 +413,7 @@ function drawDues() {
     : `<p class="delta good">${icon('check', 13)} ${esc(next ? t('pay.next', { d: fmtDay(next.due), c: next.c.name }) : t('pay.allClear'))}</p>`;
   const bars = duesBars('pay', t('pay.title'), list.map((b, i) => ({ ...b,
     label: scale === 'days' ? fmtDay(b.start) : `${fmtDay(b.start)} – ${fmtDay(b.end)}`,
-    short: scale === 'days' ? num(+b.start.slice(8, 10)) : t('dash.week', { n: i + 1 }),
+    short: scale === 'days' ? num(+b.start.slice(8, 10)) : fmtDayShort(b.start),
     tone: b.rows.some(x => x.d <= 1) ? 'warn' : '' })));
   el.innerHTML = `${pill}<article class="card pay-card" style="--i:0">
     <header><span class="pay-h"><i class="badge-ico ${overdue.length ? 'bad' : alerts ? 'warn' : 'ok'}">${icon(overdue.length || alerts ? 'alert' : 'calendar', 15)}</i>${t('pay.title')}</span>
