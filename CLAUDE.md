@@ -116,15 +116,16 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script deployment **Version 15** (v4.5.3 พ.ร.บ. section + accuracy fixes), same `/exec` URL.
-  Roll back: Manage deployments → edit → choose **Version 14**. `backend/Code.gs` on `main` matches Version 15 in logic;
-  since the 2026-11-23 history cleanup two comment lines differ (fake example plates), so paste the repo file at the
-  next backend deploy. Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
+- **Backend**: Apps Script deployment **Version 17** (live with frontend v4.7.2), same `/exec` URL.
+  Roll back: Manage deployments → edit → choose **Version 16**. `backend/Code.gs` on `main` must stay identical to
+  Version 17 (compare before the next backend deploy). Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
+  Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v4.5.3 (`APP_VERSION` 4.5.3). Rollback tags of `main`: `v4.5.2-pre-fix`, `v4.5.1-pre-acc`,
-  `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
+- **Frontend**: `main` = v4.7.2 (`APP_VERSION` 4.7.2, SW cache `bimeyar-v4.7.2`). Rollback tags of `main`:
+  `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
+  `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
   customer data from old commits/tests: commit ids before that date are no longer valid; use the tags. Never put real
   names, plates, policy numbers or barcodes in code, prompts, tests or commit messages (use 99-0001, "บริษัท ทดสอบ จำกัด").
   Older: `v4.3-pre-claude` (= `v4.3.0`). Before that: `v4.2.0-stable` (= `v4.2.0`), `v4.1.0-stable` (= `v4.1.0`), `v4.0.0-stable` (= `v4.0.0`), `v3.3.0-stable` (= `v3.3.0`), `v3.2-pre-device` (= `v3.2.0`),
