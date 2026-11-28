@@ -56,10 +56,12 @@ to a production system. Talk to the owner (Pejman) in Persian.
   **Appearance (v4.10, purely visual)**: customer profile photos live ONLY in root → folder "_app" (`bimeyar = 'app'`)
   → folder "avatars" (`bimeyar = 'avatars'`), one file per customer (`bimeyar = 'avatar'`, `cid`), created by the first
   `avatarSet` only (read paths never create it), never inside a customer folder; a replaced/removed photo goes to the
-  trash. Actions `avatarList` / `avatarGet` (viewer), `avatarSet` / `avatarRemove` (editor, ≤ 300 KB, `assertCustomer`).
-  `assertCustomer` refuses the `app` / `avatars` folders; they are never `item`, so no customer tool lists them. Photos
+  trash (also when the customer is deleted). Actions `avatarList` / `avatarGet` (viewer; only photos of live customers,
+  max 40 per call) and `avatarSet` / `avatarRemove` (editor; ≤ 64 KB, only real JPEG/PNG/WebP bytes, new photo saved before
+  the old one is trashed). Since v4.10 `assertCustomer` accepts ONLY folders tagged `item` directly in the root (so `_app`,
+  `avatars` and untagged folders are never customers). Photos
   are kept in memory only on the device. Display settings per person: `prefsGet` / `prefsSave`, Script property
-  `PREFS_<hash of the email>` (whitelisted values, `PREF_LISTS` in Code.gs = `PREF_LISTS` in `js/appearance.js`), cached
+  `PREFS_<hash of the email>` (whitelisted values, no write when unchanged, max 30 writes/hour/person, removed by `aclRemove`; `PREF_LISTS` in Code.gs = `PREF_LISTS` in `js/appearance.js`), cached
   in localStorage `by_prefs` / `by_look` and painted before the first frame by the script in `index.html`.
   Optional vehicle fields `vtype` (card icon) and `vcolor` (card colour index); without them the type is guessed and the
   colours are automatic and distinct per customer (`js/appearance.js`).

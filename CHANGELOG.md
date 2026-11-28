@@ -14,7 +14,10 @@
   themes keep working with every preset; contrast checked automatically (presets have fewer weak spots than the default).
 - **Dark polish**: brighter dashboard bars with a soft glow; the green "connected" dot is visible again.
 - **Backend (Version 19)**: `avatarList`, `avatarGet`, `avatarSet`, `avatarRemove`, `prefsGet`, `prefsSave`;
-  `assertCustomer` refuses the `_app` folders; `VFIELDS` += `vtype`, `vcolor`. All additive.
+  `VFIELDS` += `vtype`, `vcolor` (only known values). After the security review: `assertCustomer` accepts only folders
+  tagged as customers; photos ≤ 64 KB and checked by their bytes; a new photo is saved before the old one is trashed;
+  deleting a customer trashes the photo; photos of deleted customers are never sent; prefs writes limited and removed
+  with the person's access.
 - Tests: `tests/appearance.test.mjs` (new); `tools/dark-theme.py` also generates the accent recolour block.
 
 ## v4.9.0 (2026-11-28)
