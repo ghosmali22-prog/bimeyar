@@ -323,6 +323,7 @@ function syncChrome() {
   const lb = $('#lockBtn'); if (lb) lb.hidden = !(cloud && !S.gate && device.has() && device.unlocked());   // v4.8
 }
 
+const themePref = () => { let v = 'auto'; try { v = localStorage.getItem('by_theme') || 'auto'; } catch { } return ['light', 'dark', 'auto'].includes(v) ? v : 'auto'; };
 function gateHtml() {
   const g = S.gate;
   // v4.5.4: no "Try the demo on this device" on the sign-in / unlock screens (private company app); demo code stays
@@ -2333,6 +2334,9 @@ function settingsSheet() {
   sheet({ title: t('settings'), sub: t('set.sub'), cls: 'wide', body: `
     <div class="set">
       <div class="seg" role="group" aria-label="${t('set.lang')}">${Object.entries(LANGS).map(([k, l]) => `<button class="${k === lang ? 'on' : ''}" data-act="lang" data-l="${k}">${l}</button>`).join('')}</div>
+      <div class="set-card"><span class="lbl">${t('set.theme')}</span>
+        <div class="seg" role="group" aria-label="${esc(t('set.theme'))}">${['light', 'dark', 'auto'].map(k => `<button class="${k === themePref() ? 'on' : ''}" data-act="theme" data-v="${k}" aria-pressed="${k === themePref()}">${t('theme.' + k)}</button>`).join('')}</div>
+        <span class="set-note">${t('theme.note')}</span></div>
       <div class="set-card"><span class="lbl">${t('set.datefmt')}</span>
         <div class="seg" role="group">${dfs.map(([k, l]) => `<button class="${k === dateFmt() ? 'on' : ''}" data-act="datefmt" data-v="${k}">${l}</button>`).join('')}</div>
         <span class="set-note">${t('set.dateNote', { x: fmtDay(todayIso()) })}</span></div>
@@ -2453,7 +2457,7 @@ function prbRows() {
 }
 function prbTable(rows, selectable = false) {
   const totals = prbTotals(rows), cols = ['prbNo', 'plate', 'model', 'vin', 'start', 'end', 'netPremium', 'stamps', 'vat', 'total'];
-  return `<div class="prb-wrap" tabindex="0" role="region" aria-label="${esc(t('prb.records'))}"><table class="prb-table"><thead><tr>${selectable ? `<th><input type="checkbox" data-prb-all aria-label="${esc(t('prb.selectAll'))}" ${rows.length && rows.every(r => P.selected.has(r.id)) ? 'checked' : ''} ${rows.length ? '' : 'disabled'}></th>` : ''}${cols.map(k => `<th scope="col">${esc(t('prb.' + k))}</th>`).join('')}<th scope="col">${t('prb.status')}</th></tr></thead><tbody>${rows.map((r, i) => `<tr>${selectable ? `<td><input type="checkbox" data-prb-select="${esc(r.id)}" aria-label="${esc(t('prb.select') + ' ' + (r.prbNo || r.plate || r.name))}" ${P.selected.has(r.id) ? 'checked' : ''}></td>` : ''}<td>${r.id ? `<button class="link prb-open" data-act="prb-open" data-id="${esc(r.id)}">${esc(r.prbNo || '—')}</button>` : esc(r.prbNo || '—')}</td><td>${esc(r.plate || '—')}</td><td>${esc(r.model || r.brand || '—')}</td><td><bdi dir="ltr">${esc(r.vin || '—')}</bdi></td><td>${esc(fmtDay(r.start))}</td><td>${esc(fmtDay(r.end))}</td>${['net', 'stamps', 'vat', 'total'].map(k => `<td class="r">${baht(totals.lines[i][k])}</td>`).join('')}<td>${stPill(prbStatus(r))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="${selectable ? 7 : 6}">${t('prb.total')} (${num(rows.length)})</td>${['net', 'stamps', 'vat', 'total'].map(k => `<td class="r">${baht(totals[k])}</td>`).join('')}<td></td></tr></tfoot></table></div>`;
+  return `<div class="prb-wrap prb-cards" tabindex="0" role="region" aria-label="${esc(t('prb.records'))}"><table class="prb-table"><thead><tr>${selectable ? `<th><input type="checkbox" data-prb-all aria-label="${esc(t('prb.selectAll'))}" ${rows.length && rows.every(r => P.selected.has(r.id)) ? 'checked' : ''} ${rows.length ? '' : 'disabled'}></th>` : ''}${cols.map(k => `<th scope="col">${esc(t('prb.' + k))}</th>`).join('')}<th scope="col">${t('prb.status')}</th></tr></thead><tbody>${rows.map((r, i) => `<tr>${selectable ? `<td class="c-sel"><input type="checkbox" data-prb-select="${esc(r.id)}" aria-label="${esc(t('prb.select') + ' ' + (r.prbNo || r.plate || r.name))}" ${P.selected.has(r.id) ? 'checked' : ''}></td>` : ''}<td class="c-no" data-l="${esc(t('prb.prbNo'))}">${r.id ? `<button class="link prb-open" data-act="prb-open" data-id="${esc(r.id)}">${esc(r.prbNo || '—')}</button>` : esc(r.prbNo || '—')}</td><td data-l="${esc(t('prb.plate'))}">${esc(r.plate || '—')}</td><td data-l="${esc(t('prb.model'))}">${esc(r.model || r.brand || '—')}</td><td data-l="${esc(t('prb.vin'))}"><bdi dir="ltr">${esc(r.vin || '—')}</bdi></td><td data-l="${esc(t('prb.start'))}">${esc(fmtDay(r.start))}</td><td data-l="${esc(t('prb.end'))}">${esc(fmtDay(r.end))}</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals.lines[i][k])}</td>`).join('')}<td class="c-st">${stPill(prbStatus(r))}</td></tr>`).join('')}</tbody><tfoot><tr><td class="c-sum" colspan="${selectable ? 7 : 6}">${t('prb.total')} (${num(rows.length)})</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals[k])}</td>`).join('')}<td class="c-st"></td></tr></tfoot></table></div>`;
 }
 function drawPrb() {
   const el = $('#prbView'); if (!el) return;
@@ -2980,6 +2984,8 @@ const ACT = {
   },
   lang(el) { changeLang(el.dataset.l); },
   datefmt(el) { setDateFmt(el.dataset.v); settingsSheet(); drawAll(false); },
+  // v4.9 appearance: Light / Dark / Auto (follows the phone); applied by the small script in index.html
+  theme(el) { const v = ['light', 'dark', 'auto'].includes(el.dataset.v) ? el.dataset.v : 'auto'; try { localStorage.setItem('by_theme', v); } catch { } window.byTheme?.(); settingsSheet(); },
   reload() { location.reload(); },
   add: addSheet,
   upload() {
@@ -3392,7 +3398,15 @@ setInterval(() => {
 /* ================= start ================= */
 { const st = document.createElement('style'); st.textContent = INVOICE_CSS; document.head.append(st); }
 for (const el of $$('[data-ico]')) el.outerHTML = icon(el.dataset.ico, el.closest('.tabbar') ? 22 : 18);
-$('#langSel').innerHTML = Object.entries(LANGS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
+// v4.9: short language names in the narrow phone top bar ("English" did not fit); full names elsewhere
+const LANG_SHORT = { en: 'EN', th: 'ไทย', fa: 'فا' }, phoneMq = matchMedia('(max-width: 820px)');
+function fillLangSel() {
+  const sel = $('#langSel');
+  sel.innerHTML = Object.entries(LANGS).map(([k, l]) => `<option value="${k}">${phoneMq.matches ? LANG_SHORT[k] || l : l}</option>`).join('');
+  sel.value = lang;
+}
+fillLangSel();
+phoneMq.addEventListener?.('change', fillLangSel);
 applyStatic();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   // When a new version takes over right after the app opened, reload once so the new files are used.

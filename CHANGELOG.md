@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.9.0 (2026-11-28)
+
+- **Dark theme**: Settings → Appearance = Light / Dark / **Auto** (default: follows the phone or computer, also live
+  when it changes). Set before the first paint, so there is no white flash; the phone status bar colour follows too.
+  Same identity: violet accents, violet case file, dark customer panel and nav; cards, tables, forms, sheets and the
+  พ.ร.บ. section readable (automatic contrast check: fewer weak spots than the light theme on every screen).
+  The invoice preview / PDF stay white paper. Light theme unchanged (CSS only added, all under `html[data-theme=dark]`).
+- **Phone**: the พ.ร.บ. records are cards (label + value) instead of a wide table with sideways scrolling; the
+  language button shows EN / ไทย / فا so it fits.
+- `tools/dark-theme.py` generates the dark rules from the light CSS; `tests/theme.test.mjs` (new).
+- No backend change.
+
 ## v4.8.0 (2026-11-28)
 
 - **Stay unlocked** (fixes "the app asks for the device password after every reload / app update"). Cause: the
