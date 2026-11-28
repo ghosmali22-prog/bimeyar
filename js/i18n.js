@@ -866,6 +866,12 @@ const DASH_TEXT = {
   'dash.prbAllOk': ['All พ.ร.บ. valid', 'พ.ร.บ. ยังไม่หมดอายุทั้งหมด', 'همهٔ พ.ร.บ.‎ها معتبرند'],
   'dash.prbNext': ['next expiry {d}', 'หมดอายุถัดไป {d}', 'انقضای بعدی {d}'],
   'dash.prbExpiredN': ['Expired {n}', 'หมดอายุแล้ว {n}', 'منقضی {n}'],
+  // v4.9 appearance
+  'set.theme': ['Appearance', 'ธีม', 'ظاهر'],
+  'theme.light': ['Light', 'สว่าง', 'روشن'],
+  'theme.dark': ['Dark', 'มืด', 'تیره'],
+  'theme.auto': ['Auto', 'อัตโนมัติ', 'خودکار'],
+  'theme.note': ['Auto follows the light / dark setting of this phone or computer.', 'อัตโนมัติ = ตามการตั้งค่าโหมดสว่าง/มืดของเครื่องนี้', 'خودکار = مثل تنظیم روشن/تیرهٔ همین گوشی یا کامپیوتر.'],
   // v4.8 stay unlocked / Lock
   'dv.lock': ['Lock', 'ล็อก', 'قفل'],
   'dv.lockTip': ['Lock this device (the password is needed next time)', 'ล็อกเครื่องนี้ (ครั้งถัดไปต้องใส่รหัสผ่าน)', 'قفل این دستگاه (دفعهٔ بعد رمز لازم است)'],

@@ -127,15 +127,15 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script deployment **Version 17** (live with frontend v4.7.2), same `/exec` URL.
-  Roll back: Manage deployments → edit → choose **Version 16**. `backend/Code.gs` on `main` must stay identical to
-  Version 17 (compare before the next backend deploy). Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
+- **Backend**: Apps Script deployment **Version 18** (v4.8.0 sliding device sessions), same `/exec` URL.
+  Roll back: Manage deployments → edit → choose **Version 17**. `backend/Code.gs` on `main` must stay identical to
+  Version 18 (compare before the next backend deploy). Version 17 = v4.7.x. Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
   Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v4.7.2 (`APP_VERSION` 4.7.2, SW cache `bimeyar-v4.7.2`). Rollback tags of `main`:
-  `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
+- **Frontend**: `main` = v4.8.0 (`APP_VERSION` 4.8.0, SW cache `bimeyar-v4.8.0`). Rollback tags of `main`:
+  `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
   `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
   customer data from old commits/tests: commit ids before that date are no longer valid; use the tags. Never put real
   names, plates, policy numbers or barcodes in code, prompts, tests or commit messages (use 99-0001, "บริษัท ทดสอบ จำกัด").
@@ -146,15 +146,23 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
+- Tests: `node tests/theme.test.mjs` (v4.9 dark theme), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)
 
 The app keeps the **original v2 design** (light glass look, top nav, stat cards, dark customer panel, purple case file)
 on laptop and phone. Do not redesign it. New features go inside that layout and reuse the v2 classes
 (`.card`, `.btn`, `.pill`, `.set-card`, `.tile`, …). The v2 part of `css/app.css` stays unchanged; new styles go in the
-"v3 features" section at the end. Light theme only (no automatic dark mode). Phone: same design in one column,
-44px touch targets, 16px inputs. Check English, Thai and Persian (RTL) at 1440px and 390px.
+"v3 features" section at the end. Phone: same design in one column,
+44px touch targets, 16px inputs. Check English, Thai and Persian (RTL) at 1440px and 390px, in light AND dark.
+**Dark theme (v4.9, owner's decision)**: Settings → Appearance = Light / Dark / Auto (default Auto = the phone's setting),
+localStorage `by_theme`. The inline script at the top of `index.html` sets `html[data-theme]` before the CSS loads (no white
+flash). The light rules are never changed for dark: the dark rules are only ADDED at the end of `css/app.css`:
+a block GENERATED by `python tools/dark-theme.py` (same selectors under `html[data-theme=dark]`, light surfaces -> dark
+violet-grey, dark text -> light, white text on violet stays, the invoice paper and print rules are skipped) followed by a
+hand-tuned block (tokens, page background, panel/nav, chips). New light CSS goes BEFORE the generated block; then run the
+generator again (`node tests/theme.test.mjs` fails when the block is out of date). The invoice preview / PDF stay white
+paper. Phone (v4.9): the พ.ร.บ. records table is one card per row (`.prb-cards`, cells carry `data-l` labels).
 
 ## Rollback
 

@@ -6,7 +6,23 @@
 <title>RICH INSURANS</title>
 <meta name="description" content="Car insurance case files and documents, connected to Google Drive">
 <meta name="theme-color" content="#e9e6f7">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
+<script>
+/* v4.9 theme before the first paint (no white flash). by_theme = 'auto' (follows the phone, default) | 'light' | 'dark' */
+(function () {
+  var d = document.documentElement, m = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+  function apply() {
+    var p = 'auto'; try { p = localStorage.getItem('by_theme') || 'auto'; } catch (e) { }
+    var t = p === 'dark' || (p !== 'light' && m && m.matches) ? 'dark' : 'light';
+    d.setAttribute('data-theme', t);
+    var c = document.querySelector('meta[name=theme-color]'); if (c) c.setAttribute('content', t === 'dark' ? '#0e0c19' : '#e9e6f7');
+  }
+  apply();
+  if (m) { if (m.addEventListener) m.addEventListener('change', apply); else if (m.addListener) m.addListener(apply); }
+  window.byTheme = apply;
+})();
+</script>
+<style>html[data-theme=dark] { background: #0e0c19; color-scheme: dark; } html[data-theme=light] { background: #e9e6f7; color-scheme: light; }</style>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
