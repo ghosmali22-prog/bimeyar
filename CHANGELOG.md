@@ -1,5 +1,20 @@
 # Changelog
 
+## v4.8.0 (2026-11-28)
+
+- **Stay unlocked** (fixes "the app asks for the device password after every reload / app update"). Cause: the
+  device key lived only in page memory, so every reload, every app update (the new service worker reloads the page)
+  and iOS closing the app in the background needed the password again; plus a 15-minute auto-lock.
+  - After the server accepts the password, the key is kept in IndexedDB, encrypted (AES-GCM) with a non-extractable
+    WebCrypto key. Reload, update and switching apps open the app directly for the chosen time:
+    1 / 7 / **30 days (default)** / until "Lock" (Settings → My devices).
+  - **Lock** button next to the account chip at the top and in Settings: the password is needed next time.
+  - 15-minute auto-lock is now an option in Settings, default **off**.
+  - The password is still checked only by the server, which still counts wrong attempts (5 = signed out).
+- **Backend (Version 18)**: device sessions renew themselves (sliding): 30 days after the last use, at most 180 days
+  after the Google sign-in; `me` returns `devExp`. Existing sessions keep working (180 days from their creation).
+- Tests: `tests/device-stay.test.mjs` (new), `tests/device-session.test.mjs` (sliding renewal).
+
 ## v4.7.2 (2026-11-28)
 
 - **Thai font**: Thai text uses only the looped "Noto Sans Thai Looped" (all weights 400–800 load); the loopless

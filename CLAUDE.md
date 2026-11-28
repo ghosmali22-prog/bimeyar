@@ -65,11 +65,22 @@ to a production system. Talk to the owner (Pejman) in Persian.
   request (audience = `CLIENT_ID`) and checks the access list.
 - **Device password (v3.3)**: after the first Google sign-in a device can get its own session (`createDeviceSession`,
   Google ID token only). Script property `DEVICE_SESSIONS` keeps only the SHA-256 of the secret (+ email, device name,
-  created, last used, expires = 30 days, wrong attempts). Requests then send `dev: { sid, key }` instead of `token`;
-  the role is still read from the ACL on every request, never cached. The device keeps only an AES-CTR blob
+  created, last used, expires, wrong attempts). **v4.8 sliding expiry**: every use moves `x` to 30 days after that use
+  (written with "last used", at most every 10 min), never past `c` + 180 days (`DS_MAX_DAYS`); `me` returns `devExp`
+  and the app copies it into the blob (`setExp`). Requests then send `dev: { sid, key }` instead of `token`;
+  the role is still read from the ACL on every request, never cached. The device keeps an AES-CTR blob
   (PBKDF2 250k) in localStorage (`by_dev`); there is no check value on purpose, so only the server can tell a wrong
-  password and it deletes the session after 5. Never add a check value/hash to the blob and never cache sessions.
-  Code: `js/device.js`, `sessionAuth` / `dsEdit` in `backend/Code.gs`. Test: `node tests/device-session.test.mjs`.
+  password and it deletes the session after 5. Never add a check value/hash to the blob.
+  **v4.8 "stay unlocked" (owner's decision, replaces "key only in memory")**: only AFTER the server accepted the key
+  (`enterCloud` → `remember()`, or right after `createDeviceSession`), the key is also kept in IndexedDB `bimeyar-unlock`
+  (record `cur`: AES-GCM ciphertext + a NON-EXTRACTABLE CryptoKey + unlock time `at`). `restore()` at start reopens the
+  device without the password while `at` + the chosen time (`by_dev_stay`: 1 / 7 / 30 days, default 30, or 0 = until
+  Lock) has not passed; reopening never moves `at`. "Lock" (top bar + Settings), the optional 15-minute auto-lock
+  (`by_dev_idle`, default OFF), a wrong key (`bad_pin`), sign out and an ended session delete the record (`lock()` /
+  `forget()`); `lock(true)` (no network at start) keeps it. Never store the key or the password in clear, never make
+  the wrapping key extractable, never remember a key the server has not accepted.
+  Code: `js/device.js`, `sessionAuth` / `dsEdit` in `backend/Code.gs`. Tests: `node tests/device-session.test.mjs`
+  (server) + `node tests/device-stay.test.mjs` (stay unlocked, real WebCrypto, fake IndexedDB).
 - **Access list**: Script Properties key `ACL` = `{ "email": "admin" | "editor" | "viewer" }`. The script owner is always admin.
 
 ## Hard rules
@@ -116,15 +127,16 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script deployment **Version 15** (v4.5.3 พ.ร.บ. section + accuracy fixes), same `/exec` URL.
-  Roll back: Manage deployments → edit → choose **Version 14**. `backend/Code.gs` on `main` matches Version 15 in logic;
-  since the 2026-11-23 history cleanup two comment lines differ (fake example plates), so paste the repo file at the
-  next backend deploy. Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
+- **Backend**: Apps Script deployment **Version 17** (live with frontend v4.7.2), same `/exec` URL.
+  Roll back: Manage deployments → edit → choose **Version 16**. `backend/Code.gs` on `main` must stay identical to
+  Version 17 (compare before the next backend deploy). Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
+  Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v4.5.3 (`APP_VERSION` 4.5.3). Rollback tags of `main`: `v4.5.2-pre-fix`, `v4.5.1-pre-acc`,
-  `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
+- **Frontend**: `main` = v4.7.2 (`APP_VERSION` 4.7.2, SW cache `bimeyar-v4.7.2`). Rollback tags of `main`:
+  `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
+  `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
   customer data from old commits/tests: commit ids before that date are no longer valid; use the tags. Never put real
   names, plates, policy numbers or barcodes in code, prompts, tests or commit messages (use 99-0001, "บริษัท ทดสอบ จำกัด").
   Older: `v4.3-pre-claude` (= `v4.3.0`). Before that: `v4.2.0-stable` (= `v4.2.0`), `v4.1.0-stable` (= `v4.1.0`), `v4.0.0-stable` (= `v4.0.0`), `v3.3.0-stable` (= `v3.3.0`), `v3.2-pre-device` (= `v3.2.0`),
@@ -134,7 +146,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
+- Tests: `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)
 
