@@ -26,7 +26,7 @@ const cold = loadBackend();
 delete cold.props.ROOT_ID;
 const coldBefore = JSON.stringify(cold.Drive.files);
 eq(cold.B.ACTIONS.bgGet.run({}, viewer), {}, 'read without configured root');
-eq(cold.B.ACTIONS.bgRemove.run({}, ed), {}, 'remove without configured root');
+eq(cold.B.ACTIONS.bgRemove.run({}, viewer), {}, 'viewer remove without configured root');
 eq(JSON.stringify(cold.Drive.files), coldBefore, 'read/remove never create a root');
 const beforeRead = JSON.stringify(Drive.files);
 eq(get(viewer), {}, 'no background yet');
@@ -79,7 +79,13 @@ eq(get(), {}, 'trashed backgrounds are not read');
 eq(get(other).v, rOther.v, 'remove cannot target another person');
 
 /* Authorization and separation from all customer tools. */
-eq([B.ACTIONS.bgGet.need, B.ACTIONS.bgSet.need, B.ACTIONS.bgRemove.need], ['viewer', 'editor', 'editor'], 'action roles');
+eq([B.ACTIONS.bgGet.need, B.ACTIONS.bgSet.need, B.ACTIONS.bgRemove.need], ['viewer', 'editor', 'viewer'], 'action roles');
+set(viewer); // Uploaded while this person still had editor access.
+const viewerPhoto = active(viewer.email)[0];
+const othersBefore = JSON.stringify(all().filter(f => f.id !== viewerPhoto.id));
+eq(B.ACTIONS.bgRemove.run({ email: other.email, uh: hash(other.email), id: active(other.email)[0].id }, viewer, 'viewer'), {}, 'viewer removes own background despite another identity in request');
+eq(Drive.files[viewerPhoto.id].trashed, true, 'viewer own background moved to trash');
+eq(JSON.stringify(all().filter(f => f.id !== viewerPhoto.id)), othersBefore, 'viewer removal never touches another person file or creates folders');
 for (const folder of [app, dir]) {
   eq(code(() => B.ACTIONS.avatarSet.run({ customerId: folder.id, data: img }, ed)), 'not_found', folder.name + ' refused by avatarSet');
   eq(code(() => B.ACTIONS.saveCustomer.run({ customer: { id: folder.id, name: 'test' } }, ed)), 'not_found', folder.name + ' refused by saveCustomer');
@@ -164,6 +170,10 @@ eq(await local.bgGet(), {}, 'demo starts empty');
 const localSet = await local.bgSet(img);
 eq(await local.bgGet(), { v: localSet.v, data: 'data:image/jpeg;base64,' + img }, 'demo background round trip');
 eq(Number.isFinite(Date.parse(localSet.v)), true, 'demo version is an ISO date');
+for (const [bytes, mime] of [[png, 'image/png'], [webp, 'image/webp']]) {
+  const data = bytes.toString('base64'), saved = await local.bgSet(data);
+  eq(await local.bgGet(), { v: saved.v, data: 'data:' + mime + ';base64,' + data }, 'demo background round trip: ' + mime);
+}
 eq(await another.bgGet(), {}, 'demo background belongs only to this instance');
 eq(await local.bgRemove(), {}, 'demo removal returns empty result');
 eq(await local.bgGet(), {}, 'demo removal clears memory');

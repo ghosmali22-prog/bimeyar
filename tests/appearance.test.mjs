@@ -91,8 +91,13 @@ eq(B.ACTIONS.prefsSave.run({ prefs: { preset: 'x', fs: '<b>' } }, ed), defaults,
 eq(B.prefsClean({ blur: 999, bezel: -5, corner: '36.6', refr: 'abc', accent: 'lime', theme: 'gold', wall: 'photo', extra: 'ignored' }),
   { ...defaults, accent: 'lime', theme: 'gold', wall: 'photo', bezel: 6, blur: 40, corner: 37 }, 'numeric clamping, rounding, invalid defaults and new list values');
 eq(B.prefsClean({ wall: 'unknown' }).wall, '', 'unknown wallpaper -> default');
-for (const value of [null, undefined, '', NaN, Infinity, -Infinity, '<b>']) {
+for (const value of [null, undefined, '', '   ', true, false, [], [1], {}, NaN, Infinity, -Infinity, '<b>']) {
   eq(B.prefsClean(Object.fromEntries(Object.keys(B.PREF_NUMS).map(k => [k, value]))), defaults, 'missing/nonfinite numeric values -> defaults: ' + String(value));
+}
+for (const [key, raw, expected] of [['blur', true, 5], ['bezel', [], 32], ['corner', '   ', 36], ['refr', false, 60]]) {
+  const input = { [key]: raw };
+  eq(B.prefsClean(input)[key], expected, key + ': invalid numeric type uses default');
+  eq(A.cleanPrefs(input), B.prefsClean(input), key + ': frontend and backend reject the same invalid numeric value');
 }
 for (const [k, [min, max]] of Object.entries(B.PREF_NUMS)) {
   eq([B.prefsClean({ [k]: -999 })[k], B.prefsClean({ [k]: 999 })[k]], [min, max], k + ': clamps both bounds');

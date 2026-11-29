@@ -127,7 +127,7 @@ async function googleGate(kind = 'signin') {
 function lockNow() {
   device.lock();
   closeSheet();
-  BG.img = null; BG.v = '';
+  dropBg();
   S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; S.pinLeft = null; S.pinMsg = '';
   showGate('unlock');
 }
@@ -271,7 +271,7 @@ const soonHtml = (ic, k) => `<section class="soon" data-glass="3"><div class="ga
 /* v5.0 pages have their own address (#motor …), so the browser back button and links work */
 const ROUTES = { home: 'dash', customers: 'customers', motor: 'motor', nonmotor: 'nonmotor', prb: 'prb', invoices: 'inv', payment: 'payment', files: 'files', renewals: 'exp' };
 const HASH_OF = Object.fromEntries(Object.entries(ROUTES).map(([h, v]) => [v, h]));
-const viewOfHash = () => ROUTES[location.hash.replace(/^#\/?/, '')] || null;
+const viewOfHash = () => { const k = location.hash.replace(/^#\/?/, ''); return Object.hasOwn(ROUTES, k) ? ROUTES[k] : null; };   // own keys only (#toString …)
 function routeSet() { const h = '#' + (HASH_OF[S.view] || 'home'); if (location.hash !== h) history.pushState(null, '', h); }
 const titleRow = (k, actions = '', sub = '') => `<section class="title-row"><div><h1>${t(k + '.title')}</h1><p>${sub || t(k + '.sub')}</p></div>${actions ? `<div class="title-actions" data-need="edit">${actions}</div>` : ''}</section>`;
 const addBtn = () => `<button class="btn primary" data-act="upload">${icon('plus')}<span>${t('btn.addFile')}</span></button>`;
@@ -344,6 +344,8 @@ function syncChrome() {
   // v5.0: the section tabs, the phone pills and the phone tab bar (Customers is also "on" for its own page only)
   for (const b of $$('#nav [data-view], #pills [data-view], #tabbar [data-view]')) b.classList.toggle('on', b.dataset.view === S.view);
   syncSliders();
+  const pill = $('#pills button.on'), bar = $('#pills');   // phone: the active section pill is always visible
+  if (pill && bar && bar.offsetParent) bar.scrollTo({ left: pill.offsetLeft - (bar.clientWidth - pill.offsetWidth) / 2, behavior: 'smooth' });
   const cloud = S.mode === 'cloud', who = cloud && !S.gate && S.me ? S.me.email : '';
   $('#storeLbl').textContent = 'Drive';
   $('#storeDot').className = 'dot ' + (cloud ? (S.gate ? 'warn' : 'ok') : '');
@@ -531,11 +533,14 @@ async function bgUpload(file) {
   if (!r) return toast(t('bg.bad'), 'err');
   const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(r.blob); });
   const out = await S.store.bgSet(data);
-  const img = new Image(); img.src = URL.createObjectURL(r.blob); await img.decode();
+  const img = new Image(), u = URL.createObjectURL(r.blob);
+  try { img.src = u; await img.decode(); } finally { URL.revokeObjectURL(u); }   // the decoded image stays usable
   BG.img = img; BG.v = out?.v || '';
   setLook({ ...S.look, wall: 'photo' });
   toast(t('bg.saved'));
 }
+/** Lock, sign out, other account: the photo leaves memory and the screen (the theme's wallpaper is drawn instead). */
+function dropBg() { BG.img = null; BG.v = ''; applyLook(); }
 async function bgRemove() {
   if (!canEdit()) return;
   if (!await confirmBox(esc(t('bg.removeQ')), t('bg.remove'))) return;
@@ -1048,7 +1053,7 @@ function goView(v) {
   if (!VIEWS[v]) v = 'dash';
   S.view = v; S.mobileDetail = false; closeSheet(); mount(); routeSet(); scrollTo({ top: 0, behavior: 'smooth' });
 }
-addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view) { S.view = v; S.mobileDetail = false; closeSheet(); mount(); } });
+addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view && Object.hasOwn(VIEWS, v)) { S.view = v; S.mobileDetail = false; closeSheet(); mount(); } });
 
 /** Shows a customer's case file on the dashboard */
 function openCustomer(id, vid = '') {
@@ -1122,7 +1127,7 @@ const DOC_ACCEPT = 'image/*,application/pdf';
 /* ---------- "+" sheet ---------- */
 function addSheet() {
   if (S.view === 'prb') return run(() => prbPick(false));
-  const c = hasPanel() ? cust(S.sel) : null;
+  const c = caseOnScreen() ? cust(S.sel) : null;
   sheet({ title: t('add.title'), cls: 'small', body: `
     <div class="set-card"><div class="set-h">${icon('wand', 22)}<div><b>${t('su.btn')}</b><small>${aiOn() ? t('su.addSub') : (S.mode === 'local' ? t('ai.localOnly') : t('ai.off')) + ' ' + t('su.byHand')}</small></div></div>
       <div class="two-btn"><button class="btn primary" data-act="smart" data-src="cam">${icon('camera', 18)}<span>${t('src.camera')}</span></button>
@@ -2651,7 +2656,9 @@ function changeLang(l) {
 }
 
 /** Upload target: the open case file on the dashboard, else the customer filter; otherwise ask */
-const uploadTarget = () => hasPanel() ? S.sel : S.filters.customer || '';
+// v5.0: only a case file that is really on screen counts (phone list view, or no customer matches = ask)
+const caseOnScreen = () => hasPanel() && !!S.sel && !!$('#detail .dcard') && !(narrow() && !S.mobileDetail);
+const uploadTarget = () => caseOnScreen() ? S.sel : !hasPanel() ? S.filters.customer || '' : '';
 /** Upload into the open vehicle / folder of the case file, if one is open */
 const uploadSpot = cid => {
   const v = hasPanel() && S.sel === cid ? vehById(S.openVeh) : null;
@@ -3300,7 +3307,7 @@ const ACT = {
     if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + t(S.store.kind === 'cloud' ? 'del.drive' : 'del.local'))) return;
     await S.store.deleteCustomer(c.id); S.mobileDetail = false; await reload(); toast(t('t.customerDeleted'));
   },
-  'new-invoice'(el) { const id = el.dataset.id || (hasPanel() ? S.sel : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); newInvoice(id, el.dataset.veh || ''); },
+  'new-invoice'(el) { const id = el.dataset.id || (caseOnScreen() ? S.sel : hasPanel() ? '' : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); newInvoice(id, el.dataset.veh || ''); },
   'inv-tab'(el) { I.tab = el.dataset.v; invoiceEditor(); },
   'inv-lang'(el) {
     const old = I.d.lang, l = el.dataset.v; I.d.lang = l;
@@ -3340,14 +3347,14 @@ const ACT = {
     const c = device.current();
     if (c && S.store) await S.store.revokeSession(c.sid).catch(() => { });
     device.forget();
-    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; applyRole(); closeSheet(); googleGate('signin');
+    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); googleGate('signin');
   },
   async retry() {
     auth.drop();
     try { await auth.init(lang); } catch { return showGate('gis'); }
     const tok = await auth.getToken(); if (tok) enterCloud(); else showGate('signin');
   },
-  async 'switch-account'() { device.forget(); auth.signOut(); googleGate('signin'); },
+  async 'switch-account'() { device.forget(); auth.signOut(); dropBg(); googleGate('signin'); },
   devices: devicesSheet,
   'dv-set'() { closeSheet(); showGate('setpin'); },
   // v4.8: "Lock" (top bar and Settings): the password is needed on the next start; stay-unlocked time; optional auto-lock
@@ -3477,7 +3484,7 @@ document.addEventListener('input', e => {
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
     S.filters[el.dataset.f] = el.value;
-    if (el.dataset.f === 'customer' && el.value && hasPanel()) { S.sel = el.value; S.mobileDetail = true; }
+    if (el.dataset.f === 'customer' && el.value && hasPanel()) { if (S.sel !== el.value) { S.openVeh = ''; S.openSlot = ''; S.folderTab = ''; } S.sel = el.value; S.mobileDetail = true; }
     if (el.dataset.f === 'q') { clearTimeout(qT); qT = setTimeout(() => { drawFilters(); drawResults(false); }, 120); }
     else { drawFilters(true); drawResults(true); }
   }

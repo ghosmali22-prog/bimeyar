@@ -288,7 +288,10 @@ export class LocalStore {
   async prefsGet() { try { return JSON.parse(localStorage.getItem('by_prefs') || '{}'); } catch { return {}; } }
   async prefsSave(prefs) { return prefs; }
   async bgGet() { return this._bg ? { ...this._bg } : {}; }
-  async bgSet(data) { this._bg = { v: new Date().toISOString(), data: 'data:image/jpeg;base64,' + data }; return { v: this._bg.v }; }
+  async bgSet(data) {
+    const mime = data.startsWith('UklGR') ? 'image/webp' : data.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
+    this._bg = { v: new Date().toISOString(), data: 'data:' + mime + ';base64,' + data }; return { v: this._bg.v };
+  }
   async bgRemove() { this._bg = null; return {}; }
 
   // Company settings are kept in this browser in demo mode

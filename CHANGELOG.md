@@ -25,7 +25,7 @@
 - Folder buttons that contain files are green; the open vehicle card is highlighted.
 - Invoice paper / print styles moved unchanged to `css/print.css` (always white).
 - **Backend (Version 20, additive)**: `PREF_LISTS` += `theme`, `scheme`, `wall`, `gq`, `gtint`, accent `lime`;
-  `PREF_NUMS` (glass values, clamped); new actions `bgGet` (viewer, own photo only), `bgSet` / `bgRemove` (editor):
+  `PREF_NUMS` (glass values, clamped; only numbers count); new actions `bgGet` / `bgRemove` (viewer, own photo only), `bgSet` (editor):
   root → `_app` → `backgrounds`, tag `bimeyar='bg'` + email hash, ≤ 1.5 MB, real image bytes only, max 10 per hour,
   new photo saved before the old one is trashed; removing a person's access trashes their background.
 - Tests: `tests/theme.test.mjs` (rewritten for the token sets), `tests/glass.test.mjs`, `tests/background.test.mjs` (new),

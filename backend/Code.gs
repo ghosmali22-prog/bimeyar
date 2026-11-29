@@ -1035,7 +1035,7 @@ const ACTIONS = {
       });
     },
   },
-  bgRemove: { need: 'editor', run: (req, user) => { bgTrash(user.email); return {}; } },
+  bgRemove: { need: 'viewer', run: (req, user) => { bgTrash(user.email); return {}; } },
   // Display settings per signed-in person (never customer data): Script property PREFS_<hash of the email>
   prefsGet: { need: 'viewer', run: (req, user) => prefsRead(user.email) },
   prefsSave: {
@@ -1091,8 +1091,9 @@ function prefsClean(p) {
   const out = {};
   Object.keys(PREF_LISTS).forEach(k => { const v = String(p[k] == null ? '' : p[k]); out[k] = PREF_LISTS[k].indexOf(v) >= 0 ? v : PREF_LISTS[k][0]; });
   Object.keys(PREF_NUMS).forEach(k => {
-    const bounds = PREF_NUMS[k], v = Number(p[k]);
-    out[k] = p[k] == null || p[k] === '' || !Number.isFinite(v) ? bounds[2] : Math.max(bounds[0], Math.min(bounds[1], Math.round(v)));
+    const [min, max, def] = PREF_NUMS[k], raw = p[k];
+    const n = (typeof raw === 'number' || typeof raw === 'string') && String(raw).trim() !== '' ? Number(raw) : NaN;
+    out[k] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
   });
   return out;
 }

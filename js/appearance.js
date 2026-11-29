@@ -32,8 +32,8 @@ export function cleanPrefs(p = {}) {
     out[k] = PREF_LISTS[k].includes(v) ? v : PREF_LISTS[k][0];
   }
   for (const [k, [min, max, def]] of Object.entries(PREF_NUMS)) {
-    const raw = p?.[k];
-    const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+    const raw = p?.[k];   // only numbers and numeric strings count; true / [] / '  ' fall back to the default
+    const n = (typeof raw === 'number' || typeof raw === 'string') && String(raw).trim() !== '' ? Number(raw) : NaN;
     out[k] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
   }
   return out;
@@ -170,7 +170,9 @@ export const BG_MAX = 1572864, BG_SIDE = 2560;
 export async function shrinkPhoto(file, { max = BG_MAX, side = BG_SIDE, doc = globalThis.document } = {}) {
   let img;
   try { img = await createImageBitmap(file); } catch {
-    img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }).catch(() => null);
+    const u = URL.createObjectURL(file);
+    img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; }).catch(() => null);
+    URL.revokeObjectURL(u);
   }
   if (!img || !img.width) return null;
   let scale = Math.min(1, side / Math.max(img.width, img.height));

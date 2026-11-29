@@ -69,8 +69,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   and accent `lime`; `PREF_NUMS` = glass values clamped on the server (same lists in `js/appearance.js`, tested).
   A person's own background photo lives ONLY in root → "_app" → "backgrounds" (`bimeyar = 'backgrounds'`, made by the
   first `bgSet` only) as files tagged `bimeyar = 'bg'` + `uh` (hash of the email, never the email itself): `bgGet`
-  (viewer, own photo only), `bgSet` / `bgRemove` (editor; ≤ 1.5 MB, real JPEG/PNG/WebP bytes, max 10 per hour, new file
-  saved before the old one is trashed). `aclRemove` trashes the person's background. Kept in memory only on the device.
+  (viewer, own photo only), `bgSet` (editor; ≤ 1.5 MB, real JPEG/PNG/WebP bytes, max 10 per hour, new file saved before
+  the old one is trashed), `bgRemove` (viewer, trashes only the caller's own photo). `aclRemove` trashes the person's background. Kept in memory only on the device.
 - **AI** (v4.4): Claude first, Gemini as automatic fallback, called only from the backend (`aiExtract`, used by every AI feature).
   Keys are Script properties `CLAUDE_API_KEY` and `GEMINI_API_KEY`: never in the repo, never in the frontend, never in logs.
   Claude model: `CLAUDE_MODEL` (`claude-haiku-5-5` only, owner's decision: no Sonnet); PDFs as `document` blocks, photos as
