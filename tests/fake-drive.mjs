@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 export const FOLDER = 'application/vnd.google-apps.folder';
 export function fakeDrive() {
   let n = 0;
-  const files = {}, perms = {};
+  const files = {}, perms = {}, blobs = {};
   const pick = f => JSON.parse(JSON.stringify(f));
   const one = (f, q) => {
     q = q.trim();
@@ -22,12 +22,13 @@ export function fakeDrive() {
   const trashedUp = f => { for (let x = f; x; x = files[(x.parents || [])[0]]) if (x.trashed) return true; return false; };
   const Drive = {
     files,
+    blobs,
     perms,
     permPageSize: 0,
     Files: {
       get: id => { if (!files[id]) throw new Error('404'); const f = pick(files[id]); f.trashed = trashedUp(files[id]); return f; },
       list: o => ({ files: Object.values(files).filter(f => split(o.q).every(x => one({ ...f, trashed: trashedUp(f) }, x))).map(pick) }),
-      create: res => { const id = 'id' + String(++n).padStart(3, '0') + 'xxxxxxxx'; files[id] = { id, createdTime: new Date(Date.now() + n).toISOString(), ...pick(res), appProperties: {} }; setProps(files[id], res.appProperties); return Drive.Files.get(id); },
+      create: (res, blob) => { const id = 'id' + String(++n).padStart(3, '0') + 'xxxxxxxx'; files[id] = { id, createdTime: new Date(Date.now() + n).toISOString(), ...pick(res), appProperties: {} }; setProps(files[id], res.appProperties); if (blob) blobs[id] = [...blob.getBytes()]; return Drive.Files.get(id); },
       update: (res, id, blob, opt = {}) => {
         const f = files[id]; if (!f) throw new Error('404');
         for (const k of ['name', 'description', 'trashed']) if (k in res) f[k] = res[k];
@@ -76,7 +77,7 @@ export function loadBackend(extra = 'ACTIONS, descSplit') {
   const Drive = fakeDrive();
   const DriveApp = {
     getFileById: id => ({
-      getBlob: () => Utilities.newBlob([1, 2, 3], Drive.files[id]?.mimeType || 'application/pdf', Drive.files[id]?.name || ''),
+      getBlob: () => Utilities.newBlob(Drive.blobs[id] || [1, 2, 3], Drive.files[id]?.mimeType || 'application/pdf', Drive.files[id]?.name || ''),
       getThumbnail: () => (thumbs[id] === null ? null : Utilities.newBlob(thumbs[id] || [137, 80, 78, 71], 'image/png', 'thumb.png')),
     }),
   };

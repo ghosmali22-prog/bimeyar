@@ -1,43 +1,42 @@
 <!doctype html>
-<html lang="en" dir="ltr">
+<html lang="en" dir="ltr" data-theme="dark" data-look="lime" data-gq="liquid">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RICH INSURANS</title>
 <meta name="description" content="Car insurance case files and documents, connected to Google Drive">
-<meta name="theme-color" content="#e9e6f7">
-<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#050607">
+<meta name="color-scheme" content="dark light">
 <script>
-/* v4.9 theme before the first paint (no white flash). by_theme = 'auto' (follows the phone, default) | 'light' | 'dark' */
+/* v5.0 look before the first paint (no flash): the settings of this person cached by js/appearance.js (applyLook).
+   by_look = { th: theme, sc: 'dark'|'light'|'auto', acc, fs, dn, gq, corner }. Default: Black & Lime, dark. */
 (function () {
   var d = document.documentElement, m = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+  var BG = { dark: { lime: '#050607', blue: '#060b18', gold: '#0b2418', graphite: '#111113' }, light: { lime: '#eef1e6', blue: '#eef2fa', gold: '#f4efe2', graphite: '#eceef2' } };
+  var ACC = { lime: 1, blue: 1, gold: 1, green: 1, teal: 1, violet: 1, orange: 1, rose: 1 };
   function apply() {
-    var p = 'auto'; try { p = localStorage.getItem('by_theme') || 'auto'; } catch (e) { }
-    var t = p === 'dark' || (p !== 'light' && m && m.matches) ? 'dark' : 'light';
-    d.setAttribute('data-theme', t);
-    var c = document.querySelector('meta[name=theme-color]'); if (c) c.setAttribute('content', t === 'dark' ? '#0e0c19' : '#e9e6f7');
+    var l = null; try { l = JSON.parse(localStorage.getItem('by_look') || 'null'); } catch (e) { }
+    if (!l || l.v !== 5) l = {};
+    var th = BG.dark[l.th] ? l.th : 'lime';
+    var sc = l.sc === 'light' || l.sc === 'dark' ? l.sc : l.sc === 'auto' ? (m && m.matches ? 'dark' : 'light') : 'dark';
+    d.setAttribute('data-theme', sc); d.setAttribute('data-look', th);
+    if (ACC[l.acc]) d.setAttribute('data-acc', l.acc); else d.removeAttribute('data-acc');
+    if (l.fs === 's' || l.fs === 'l' || l.fs === 'xl') d.setAttribute('data-fs', l.fs); else d.removeAttribute('data-fs');
+    if (l.dn === 'compact') d.setAttribute('data-density', 'compact'); else d.removeAttribute('data-density');
+    d.setAttribute('data-gq', l.gq === 'simple' ? 'simple' : 'liquid');
+    var c = +l.corner; d.style.setProperty('--corner', (c >= 12 && c <= 60 ? c : 36) + 'px');
+    d.style.colorScheme = sc; d.style.background = BG[sc][th];
+    var mc = document.querySelector('meta[name=theme-color]'); if (mc) mc.setAttribute('content', BG[sc][th]);
   }
   apply();
   if (m) { if (m.addEventListener) m.addEventListener('change', apply); else if (m.addListener) m.addListener(apply); }
   window.byTheme = apply;
-  /* v4.10 display settings of this person (cached by js/appearance.js applyLook): same attributes, before the first paint */
-  try {
-    var l = JSON.parse(localStorage.getItem('by_look') || 'null');
-    if (l) {
-      if (l.a) d.setAttribute('data-accent', '1');
-      if (l.a && l.od) d.setAttribute('data-ondark', '1');
-      d.style.setProperty('--ah', String(+l.ah || 250)); d.style.setProperty('--nh', String(+l.nh || 250)); d.style.setProperty('--ald', (+l.ald || 0) + '%');
-      if (l.card === 'tint' || l.card === 'solid') d.setAttribute('data-card', l.card);
-      if (l.fs === 's' || l.fs === 'l' || l.fs === 'xl') d.setAttribute('data-fs', l.fs);
-      if (l.density === 'compact') d.setAttribute('data-density', 'compact');
-    }
-  } catch (e) { }
 })();
 </script>
-<style>html[data-theme=dark] { background: #0e0c19; color-scheme: dark; } html[data-theme=light] { background: #e9e6f7; color-scheme: light; }</style>
+<style>html { background: #050607; color: #f5f7f2; } html[data-theme=light] { color: #15171c; }</style>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="RICH INSURANS">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="manifest.webmanifest">
@@ -48,42 +47,50 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Thai+Looped:wght@400;500;600;700;800&family=Sarabun:wght@400;700&family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/print.css">
 </head>
 <body>
-<div class="bg" aria-hidden="true"><i class="blob b1"></i><i class="blob b2"></i><i class="blob b3"></i></div>
+<!-- v5 liquid glass: wallpaper (2D, visible in Simple glass) and the WebGL glass canvas behind the app -->
+<canvas id="wall" aria-hidden="true"></canvas>
+<canvas id="glass" aria-hidden="true"></canvas>
 
-<div class="shell glass" id="app">
-  <header class="top">
-    <a class="brand" data-act="go" data-view="dash" href="#">
-      <span class="logo logo-img"><img src="assets/rich-mark-128.png" alt="" width="42" height="42"></span>
-      <span><b data-i18n="brand">RICH INSURANS</b><small data-i18n="tagline"></small></span>
+<div class="shell" id="app">
+  <header class="top" data-glass="1">
+    <a class="brand" data-act="go" data-view="dash" href="#home" aria-label="RICH INSURANS">
+      <img class="brand-mark" src="assets/rich-mark-transparent.png" alt="" width="58" height="27">
+      <span class="brand-word"><b>RICH</b><small>INSURANS</small></span>
     </a>
-    <nav class="nav" id="nav">
-      <i class="nav-ind"></i>
-      <button data-act="go" data-view="dash" data-i18n="nav.dash"></button>
-      <button data-act="go" data-view="files" data-i18n="nav.files"></button>
-      <button data-act="go" data-view="exp" data-i18n="nav.exp"></button>
-      <button data-act="go" data-view="inv" data-i18n="nav.invoices"></button>
-      <button data-act="go" data-view="prb" data-i18n="nav.prb" lang="th"></button>
+    <nav class="nav" id="nav" data-glass="2" aria-label="Sections">
+      <button data-act="go" data-view="motor">Motor</button>
+      <button data-act="go" data-view="nonmotor">Non&#8209;Motor</button>
+      <button data-act="go" data-view="prb" lang="th">พ.ร.บ.</button>
+      <button data-act="go" data-view="inv">Invoices &amp; Receipts</button>
+      <button data-act="go" data-view="payment">Payment</button>
     </nav>
     <div class="tools">
-      <button class="pill-btn as-btn" data-act="assistant" data-i18n-title="assistant"><span data-ico="sparkle"></span><span class="lbl" data-i18n="assistant"></span></button>
-      <button class="pill-btn" data-act="settings" id="storeChip" data-i18n-title="store.tip"><span data-ico="cloud"></span><span class="lbl" id="storeLbl">…</span><i class="dot" id="storeDot"></i></button>
-      <button class="icon-btn" data-act="dv-lock" id="lockBtn" data-i18n-title="dv.lockTip" hidden><span data-ico="lock"></span></button>
-      <select class="pill-btn lang" id="langSel" data-i18n-title="set.lang"></select>
-      <button class="icon-btn" data-act="settings" data-i18n-title="settings"><span data-ico="sliders"></span></button>
+      <button class="icon-btn" data-glass="5" data-act="assistant" data-i18n-title="search.title"><span data-ico="search"></span></button>
+      <button class="pill-btn drive" data-glass="5" data-act="settings" id="storeChip" data-i18n-title="store.tip"><i class="dot" id="storeDot"></i><span data-ico="cloud"></span><span class="lbl" id="storeLbl">Drive</span></button>
+      <button class="icon-btn" data-glass="5" data-act="dv-lock" id="lockBtn" data-i18n-title="dv.lockTip" hidden><span data-ico="lock"></span></button>
+      <label class="pill-btn lang" data-glass="5"><span data-ico="globe"></span><select id="langSel" data-i18n-title="set.lang"></select></label>
+      <button class="icon-btn" data-glass="5" data-act="settings" data-i18n-title="settings"><span data-ico="sliders"></span></button>
     </div>
   </header>
+  <nav class="pills" id="pills" aria-label="Sections">
+    <button data-act="go" data-view="motor">Motor</button>
+    <button data-act="go" data-view="nonmotor">Non&#8209;Motor</button>
+    <button data-act="go" data-view="prb" lang="th">พ.ร.บ.</button>
+    <button data-act="go" data-view="inv">Invoices &amp; Receipts</button>
+    <button data-act="go" data-view="payment">Payment</button>
+  </nav>
   <main id="view"></main>
 </div>
 
-<nav class="tabbar glass" id="tabbar">
-  <button data-act="go" data-view="dash"><span data-ico="grid"></span><small data-i18n="nav.dash"></small></button>
-  <button data-act="go" data-view="files"><span data-ico="folder"></span><small data-i18n="nav.files"></small></button>
-  <button class="tab-add" data-act="add" data-need="edit" data-i18n-title="add.title"><span data-ico="plus"></span></button>
-  <button data-act="go" data-view="exp"><span data-ico="clock"></span><small data-i18n="nav.exp"></small></button>
-  <button data-act="go" data-view="inv"><span data-ico="invoice"></span><small data-i18n="nav.invoices"></small></button>
-  <button data-act="go" data-view="prb"><span data-ico="shield"></span><small data-i18n="nav.prb" lang="th"></small></button>
+<nav class="tabbar" id="tabbar" data-glass="1">
+  <button data-act="go" data-view="dash"><span data-ico="home"></span><small data-i18n="tab.home"></small></button>
+  <button data-act="go" data-view="customers"><span data-ico="users"></span><small data-i18n="tab.customers"></small></button>
+  <button class="tab-add" data-act="smart" data-need="edit" data-i18n-title="su.btn"><span data-ico="sparkle"></span></button>
+  <button data-act="assistant"><span data-ico="search"></span><small data-i18n="tab.search"></small></button>
+  <button data-act="alerts" id="alertsTab"><span data-ico="bell"></span><small data-i18n="tab.alerts"></small><i class="tab-badge" id="alertsBadge" hidden></i></button>
 </nav>
 
 <div id="drop" class="drop-overlay"><div><span data-ico="download"></span><b data-i18n="drop.title"></b><small data-i18n="drop.sub"></small></div></div>

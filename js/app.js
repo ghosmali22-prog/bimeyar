@@ -16,10 +16,13 @@ import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowF
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
 import { payDue, paymentItems, paymentBuckets, prbExpiring } from './dash.js';
+import * as glass from './glass.js';
+import { attachSlider, syncSliders } from './tabslide.js';
 
 /*
- * Layout = the v2 design (dashboard with stat cards, dark customer panel with the purple case file,
- * Files, Renewals). v3 features live inside it: policy status, 4 Drive folders, invoices, AI.
+ * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
+ * page has its own address (#motor …); Dashboard (#home), Customers, All files and Renewals stay reachable.
+ * Main surfaces are liquid glass (js/glass.js), tab bars slide (js/tabslide.js). Data and actions are unchanged.
  */
 
 const cloudReady = () => auth.configured() && !!API_URL;
@@ -44,6 +47,9 @@ const vehById = id => !id ? null : S.vehicles.find(v => v.id === id) || (String(
 const vehLabel = v => v ? `${v.plate || t('vh.noPlate')} · ${ymText(v.ym)}` : '';
 const slotName = id => VSLOT[id] ? iso(VSLOT[id].th) : '';
 const narrow = () => matchMedia('(max-width: 820px)').matches;
+/** v5: pages that show the customers panel (Dashboard, Customers, Motor for now) */
+const PANEL_VIEWS = new Set(['dash', 'customers', 'motor']);
+const hasPanel = () => PANEL_VIEWS.has(S.view);
 const sortCustomers = () => S.customers.sort((a, b) => a.name.localeCompare(b.name, lang));
 const canEdit = () => S.role === 'admin' || S.role === 'editor';
 const isAdmin = () => S.role === 'admin';
@@ -121,6 +127,7 @@ async function googleGate(kind = 'signin') {
 function lockNow() {
   device.lock();
   closeSheet();
+  BG.img = null; BG.v = '';
   S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; S.pinLeft = null; S.pinMsg = '';
   showGate('unlock');
 }
@@ -229,7 +236,7 @@ const stPill = st => `<em class="pill st ${ST_CLS[st]}">${t('st.' + st)}</em>`;
 const invPill = s => `<em class="pill st ${INV_CLS[s] || ''}">${t('is.' + s)}</em>`;
 
 /* ================= filters ================= */
-const FKEYS = { dash: ['customer', 'status', 'q'], files: ['customer', 'type', 'period', 'q'], exp: ['customer', 'q'], inv: ['customer', 'inv', 'q'] };
+const FKEYS = { dash: ['customer', 'status', 'q'], customers: ['customer', 'status', 'q'], motor: ['customer', 'status', 'q'], files: ['customer', 'type', 'period', 'q'], exp: ['customer', 'q'], inv: ['customer', 'inv', 'q'] };
 function matchFile(f, { skipCustomer = false, skipType = false } = {}) {
   const F = S.filters;
   if (!skipCustomer && F.customer && f.customerId !== F.customer) return false;
@@ -258,15 +265,32 @@ const activeFilters = () => (FKEYS[S.view] || []).filter(k => S.filters[k]).leng
 const noFilters = () => ({ customer: '', type: '', period: '', q: '', status: '', inv: '' });
 
 /* ================= views ================= */
+/** v5.0 "Coming soon" page (Non-Motor and Payment until their own versions) */
+const soonHtml = (ic, k) => `<section class="soon" data-glass="3"><div class="gate-ico">${icon(ic, 36)}</div><em class="soon-tag">${t('soon.tag')}</em><h2>${t(k + '.title')}</h2><p>${t(k + '.text')}</p>
+  <div class="gate-actions"><button class="btn ghost" data-act="go" data-view="dash">${icon('home', 18)}<span>${t('tab.home')}</span></button></div></section>`;
+/* v5.0 pages have their own address (#motor …), so the browser back button and links work */
+const ROUTES = { home: 'dash', customers: 'customers', motor: 'motor', nonmotor: 'nonmotor', prb: 'prb', invoices: 'inv', payment: 'payment', files: 'files', renewals: 'exp' };
+const HASH_OF = Object.fromEntries(Object.entries(ROUTES).map(([h, v]) => [v, h]));
+const viewOfHash = () => ROUTES[location.hash.replace(/^#\/?/, '')] || null;
+function routeSet() { const h = '#' + (HASH_OF[S.view] || 'home'); if (location.hash !== h) history.pushState(null, '', h); }
 const titleRow = (k, actions = '', sub = '') => `<section class="title-row"><div><h1>${t(k + '.title')}</h1><p>${sub || t(k + '.sub')}</p></div>${actions ? `<div class="title-actions" data-need="edit">${actions}</div>` : ''}</section>`;
 const addBtn = () => `<button class="btn primary" data-act="upload">${icon('plus')}<span>${t('btn.addFile')}</span></button>`;
 const VIEWS = {
   prb: () => `${titleRow('prb', `<button class="btn ghost" data-act="prb-camera">${icon('camera')} ${t('btn.camera')}</button><button class="btn primary" data-act="prb-upload">${icon('plus')} ${t('btn.addFile')}</button>${isAdmin() ? `<button class="btn ghost" data-act="prb-import">${t('prb.import')}</button>` : ''}`)}<section id="prbView" aria-live="polite"></section>`,
-  dash: () => `${titleRow('dash', `<button class="btn ghost" data-act="smart">${icon('wand')}<span>${t('su.btn')}</span></button><button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button>${addBtn()}`)}
+  dash: () => `${titleRow('dash', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
     <section class="dues" id="dues"></section>
     <section class="stats" id="stats"></section>
     <section class="filters" id="filters"></section>
-    <section class="panel" id="panel"></section>`,
+    <section class="panel" id="panel" data-glass="3"></section>`,
+  // v5.0: own pages for the sections (the content of Motor / Non-Motor / Payment comes in v5.2)
+  customers: () => `${titleRow('cu', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
+    <section class="filters" id="filters"></section>
+    <section class="panel" id="panel" data-glass="3"></section>`,
+  motor: () => `${titleRow('motor', `<button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
+    <section class="filters" id="filters"></section>
+    <section class="panel" id="panel" data-glass="3"></section>`,
+  nonmotor: () => `${titleRow('nonmotor')}${soonHtml('shield', 'soon.nonmotor')}`,
+  payment: () => `${titleRow('payment')}${soonHtml('wallet', 'soon.payment')}`,
   files: () => `${titleRow('files', `<button class="btn ghost" data-act="camera">${icon('camera')}<span>${t('btn.camera')}</span></button>${addBtn()}`)}
     <section class="filters" id="filters"></section>
     <section class="grid" id="grid"></section>`,
@@ -302,7 +326,7 @@ function drawAll(anim) {
 }
 function drawResults(anim) {
   if (S.view === 'prb') drawPrb();
-  if (S.view === 'dash') drawPanel(anim);
+  if (hasPanel()) drawPanel(anim);
   if (S.view === 'files') drawGrid();
   if (S.view === 'exp') drawExp();
   if (S.view === 'inv') drawInv();
@@ -317,13 +341,36 @@ function applyStatic() {
   $('#langSel').value = lang;
 }
 function syncChrome() {
-  for (const b of $$('[data-view]')) b.classList.toggle('on', b.dataset.view === S.view);
-  const on = $('#nav button.on'), ind = $('#nav .nav-ind');
-  if (on) { ind.style.width = on.offsetWidth + 'px'; ind.style.transform = `translateX(${on.offsetLeft}px)`; }
-  const cloud = S.mode === 'cloud';
-  $('#storeLbl').textContent = cloud ? (S.gate || !S.me ? t('store.off') : S.me.email.split('@')[0]) : t('store.local');
+  // v5.0: the section tabs, the phone pills and the phone tab bar (Customers is also "on" for its own page only)
+  for (const b of $$('#nav [data-view], #pills [data-view], #tabbar [data-view]')) b.classList.toggle('on', b.dataset.view === S.view);
+  syncSliders();
+  const cloud = S.mode === 'cloud', who = cloud && !S.gate && S.me ? S.me.email : '';
+  $('#storeLbl').textContent = 'Drive';
   $('#storeDot').className = 'dot ' + (cloud ? (S.gate ? 'warn' : 'ok') : '');
+  const chip = $('#storeChip');
+  chip.title = cloud ? (who ? t('store.on', { x: who }) : t('store.off')) : t('store.local');
+  chip.setAttribute('aria-label', chip.title);
   const lb = $('#lockBtn'); if (lb) lb.hidden = !(cloud && !S.gate && device.has() && device.unlocked());   // v4.8
+  const n = S.gate || !S.store ? 0 : alertRows().length, badge = $('#alertsBadge');
+  if (badge) badge.hidden = !n;
+}
+
+/* ---------- v5.0 alerts (phone tab bar): payments overdue / due today–tomorrow + policies expiring in 30 days ---------- */
+function alertRows() {
+  const today = isoToday(), items = paymentItems(S.customers, S.vehicles, today);
+  const pay = items.filter(x => x.d <= 1).map(x => ({ kind: 'pay', d: x.d, x }));
+  const exp = S.renew.filter(x => x.d <= 30).map(x => ({ kind: 'exp', d: x.d, x }));
+  return [...pay, ...exp].sort((a, b) => a.d - b.d);
+}
+function alertsSheet() {
+  const rows = alertRows();
+  sheet({ title: t('tab.alerts'), sub: t('al.sub'), cls: 'wide', body: `<div class="dues-list">${rows.map(({ kind, x }) => {
+    const v = x.v, c = x.c;
+    const line = kind === 'pay' ? `${t('pay.due')}: ${fmtDay(x.due)} · ${daysText(x.d)}` : `${t('e.expiry')}: ${fmtDay(x.exp)} · ${daysText(x.d)}`;
+    const tone = x.d < 0 ? 'bad' : x.d <= (kind === 'pay' ? 1 : 7) ? 'warn' : 'ok';
+    return `<div class="dues-row">${avaHtml(c)}<button class="dues-row-main" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}>
+      <b>${esc(c.name)}${v?.plate ? ` · <bdi dir="ltr">${esc(v.plate)}</bdi>` : ''}</b><small>${esc(t(kind === 'pay' ? 'al.pay' : 'al.exp'))} · ${line}</small></button><em class="pill ${tone}">${esc(t(kind === 'pay' ? 'pay.state.' + x.state : x.d < 0 ? 'st.expired' : 'p.renew'))}</em></div>`;
+  }).join('') || `<div class="empty"><div class="gate-ico">${icon('check', 34)}</div><h3>${t('al.none')}</h3></div>`}</div>` });
 }
 
 /* ---------- v4.10 appearance: profile photos, vehicle cards, display settings ---------- */
@@ -388,52 +435,130 @@ function vehCardFields(v) {
       ${look.VEH_COLORS.map((c, i) => `<label class="${sel === String(i) ? 'on' : ''}" style="--sw:${c}"><input type="radio" name="vcolor" value="${i}" ${sel === String(i) ? 'checked' : ''} aria-label="${esc(t('vc.color'))} ${i + 1}"><span class="sw"></span></label>`).join('')}
     </div></div></div></fieldset>`;
 }
-/* display settings */
+/* display settings (v5.0: theme, Light / Dark / Auto, accent, text size, spacing, liquid glass, wallpaper) */
 S.look = look.cachedPrefs();
-look.apply(S.look);   // refresh the cached attributes (older caches may miss newer fields)
+const BG = { img: null, v: '', busy: null };   // the person's own background photo: memory only, never kept on the device
+/** Puts the settings on the page: colours (html attributes), glass values and the wallpaper. */
+function applyLook(p = S.look) {
+  const c = look.apply(p), scheme = look.schemeOf(c);
+  glass.setGlass(Object.fromEntries([...look.GLASS_KEYS, 'gtint'].map(k => [k, c[k]])), c.gq);
+  const photo = c.wall === 'photo' ? BG.img : null;
+  glass.setWall({ id: photo ? 'photo' : c.wall === 'photo' ? look.THEMES[c.theme].wall : look.wallOf(c), scheme, photo });
+}
+const segRow = (k, vals, label, lbl = v => t(`look.${k}.${v}`)) => `<span class="lbl">${t(label)}</span><div class="seg look-seg" role="group" aria-label="${esc(t(label))}">${vals.map(v => `<button class="${S.look[k] === v ? 'on' : ''}" data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${S.look[k] === v}">${lbl(v)}</button>`).join('')}</div>`;
 function lookControls() {
-  const p = S.look, seg = (k, vals, label) => `<span class="lbl">${t(label)}</span><div class="seg look-seg" role="group" aria-label="${esc(t(label))}">${vals.map(v => `<button class="${p[k] === v ? 'on' : ''}" data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${p[k] === v}">${t(`look.${k}.${v}`)}</button>`).join('')}</div>`;
-  return `<span class="lbl">${t('look.preset')}</span><div class="look-presets" role="group" aria-label="${esc(t('look.preset'))}">${look.PREF_LISTS.preset.map(k => `<button class="look-preset ${p.preset === k ? 'on' : ''}" data-act="look" data-k="preset" data-v="${k}" aria-pressed="${p.preset === k}" style="--s1:${look.PRESETS[k].swatch[0]};--s2:${look.PRESETS[k].swatch[1]}"><i></i><span>${t('look.preset.' + k)}</span></button>`).join('')}</div>
-    <span class="lbl">${t('look.accent')}</span><div class="look-accents" role="group" aria-label="${esc(t('look.accent'))}">${look.PREF_LISTS.accent.map(k => `<button class="look-dot ${p.accent === k ? 'on' : ''}" data-act="look" data-k="accent" data-v="${k}" aria-pressed="${p.accent === k}" title="${esc(t('look.accent.' + (k || 'auto')))}" aria-label="${esc(t('look.accent.' + (k || 'auto')))}" style="--dot:${k ? `hsl(${look.ACCENT_HUE[k]} 80% 58%)` : 'conic-gradient(#6a4df5, #c9a043, #16a873, #1f8fd6, #e0457b, #6a4df5)'}">${k ? '' : 'A'}</button>`).join('')}</div>
-    ${seg('card', look.PREF_LISTS.card, 'look.card')}
-    ${seg('fs', ['s', 'm', 'l', 'xl'], 'look.fs')}
-    ${seg('density', look.PREF_LISTS.density, 'look.density')}
-    <div class="sh-actions"><span class="set-note">${t(S.mode === 'cloud' ? 'look.noteCloud' : 'look.noteLocal')}</span><span class="sp"></span><button class="btn ghost sm" data-act="look-reset">${icon('history', 15)}<span>${t('look.reset')}</span></button></div>`;
+  const p = S.look;
+  return `<div class="set-card"><span class="lbl">${t('look.theme')}</span>
+    <div class="look-presets" role="group" aria-label="${esc(t('look.theme'))}">${look.PREF_LISTS.theme.map(k => `<button class="look-preset ${p.theme === k ? 'on' : ''}" data-act="look-theme" data-v="${k}" aria-pressed="${p.theme === k}" style="--sw1:${look.THEMES[k].swatch[0]};--sw2:${look.THEMES[k].swatch[1]}"><i></i><span>${t('look.theme.' + k)}</span></button>`).join('')}</div>
+    ${segRow('scheme', ['light', 'dark', 'auto'], 'look.scheme', v => t('theme.' + v))}
+    <span class="set-note">${t('theme.note')}</span>
+    <span class="lbl">${t('look.accent')}</span><div class="look-accents" role="group" aria-label="${esc(t('look.accent'))}">${['', ...Object.keys(look.ACCENTS)].map(k => `<button class="look-dot ${p.accent === k ? 'on' : ''}" data-act="look" data-k="accent" data-v="${k}" aria-pressed="${p.accent === k}" title="${esc(t('look.accent.' + (k || 'auto')))}" aria-label="${esc(t('look.accent.' + (k || 'auto')))}" style="--dot:${k ? look.ACCENTS[k] : 'conic-gradient(#C8F53C, #2D6BFF, #E2B54E, #E5E5EA, #C8F53C)'}">${k ? '' : 'A'}</button>`).join('')}</div>
+    ${segRow('fs', ['s', 'm', 'l', 'xl'], 'look.fs')}
+    ${segRow('density', look.PREF_LISTS.density, 'look.density')}</div>
+  <h3 class="set-sec">${t('gl.title')}</h3>
+  <div class="set-card">
+    ${segRow('gq', look.PREF_LISTS.gq, 'gl.quality', v => t('gl.q.' + v))}
+    <span class="set-note">${t(glass.hasWebGL() ? 'gl.qNote' : 'gl.noWebgl')}</span>
+    ${segRow('gtint', look.PREF_LISTS.gtint, 'gl.tint', v => t('gl.tint.' + v))}
+    <div class="gl-ctls">${look.GLASS_KEYS.map(k => { const [min, max] = look.PREF_NUMS[k]; return `<label class="gl-ctl"><span>${t('gl.' + k)}</span><output id="go-${k}">${glassVal(k, p[k])}</output><input type="range" dir="ltr" min="${min}" max="${max}" step="1" value="${p[k]}" data-gk="${k}"></label>`; }).join('')}</div>
+    <div class="sh-actions"><span class="sp"></span><button class="btn ghost sm" data-act="look-glass-reset">${icon('history', 15)}<span>${t('gl.reset')}</span></button></div></div>
+  <h3 class="set-sec">${t('bg.title')}</h3>
+  <div class="set-card">
+    <div class="walls" role="group" aria-label="${esc(t('bg.title'))}">
+      <button class="wall-tile ${p.wall === '' ? 'on' : ''}" data-act="look" data-k="wall" data-v="" aria-pressed="${p.wall === ''}"><span class="wall-auto">A</span><span>${t('bg.auto')}</span></button>
+      ${look.WALL_IDS.map(k => `<button class="wall-tile ${p.wall === k ? 'on' : ''}" data-act="look" data-k="wall" data-v="${k}" aria-pressed="${p.wall === k}"><canvas data-wall="${k}" width="120" height="90"></canvas><span>${t('bg.' + k)}</span></button>`).join('')}
+      ${BG.img ? `<button class="wall-tile ${p.wall === 'photo' ? 'on' : ''}" data-act="look" data-k="wall" data-v="photo" aria-pressed="${p.wall === 'photo'}"><canvas data-wall="photo" width="120" height="90"></canvas><span>${t('bg.photo')}</span></button>` : ''}
+    </div>
+    <div class="wall-btns" data-need="edit">
+      <label class="btn ghost sm">${icon('photo', 15)}<span>${t('bg.photos')}</span><input type="file" accept="image/*" data-bg-file hidden></label>
+      <label class="btn ghost sm">${icon('folder', 15)}<span>${t('bg.files')}</span><input type="file" accept="image/*" data-bg-file hidden></label>
+      ${BG.img ? `<button class="btn danger-ghost sm" data-act="bg-remove">${icon('trash', 15)}<span>${t('bg.remove')}</span></button>` : ''}
+    </div>
+    <span class="set-note">${t(S.mode === 'cloud' ? 'bg.noteCloud' : 'bg.noteLocal')}</span></div>
+  <div class="sh-actions"><span class="set-note">${t(S.mode === 'cloud' ? 'look.noteCloud' : 'look.noteLocal')}</span><span class="sp"></span><button class="btn ghost sm" data-act="look-reset">${icon('history', 15)}<span>${t('look.reset')}</span></button></div>`;
+}
+const glassVal = (k, v) => `${num(v)}${['bezel', 'blur', 'corner'].includes(k) ? 'px' : '%'}`;
+/** Draws the small wallpaper previews in Settings. */
+function drawWallPreviews() {
+  const scheme = look.schemeOf(S.look);
+  for (const cv of $$('canvas[data-wall]')) look.drawWall(cv, { id: cv.dataset.wall, scheme, photo: cv.dataset.wall === 'photo' ? BG.img : null, dpr: .4 });
 }
 let lookTimer = 0;
-function setLook(p) {
-  S.look = look.cleanPrefs(p);
-  look.apply(S.look);
-  settingsSheet();
+function saveLookSoon() {
   clearTimeout(lookTimer);
   const store = S.store;
-  if (store?.prefsSave && S.mode === 'cloud' && !S.gate) lookTimer = setTimeout(() => store.prefsSave(S.look).then(() => toast(t('look.saved'))).catch(handleError), 700);
+  if (store?.prefsSave && S.mode === 'cloud' && !S.gate) lookTimer = setTimeout(() => store.prefsSave(S.look).then(() => toast(t('look.saved'))).catch(handleError), 900);
+}
+function setLook(p, redraw = true) {
+  S.look = look.cleanPrefs(p);
+  applyLook();
+  if (redraw && $('.sheet [data-act="look"]')) settingsSheet();
+  saveLookSoon();
 }
 function syncPrefs(store) {
   store.prefsGet?.().then(p => {
     if (store !== S.store) return;
     const c = look.cleanPrefs(p);
+    if (c.wall === 'photo') loadBg(store);
     if (JSON.stringify(c) === JSON.stringify(S.look)) return;
-    S.look = c; look.apply(c);
+    S.look = c; applyLook();
     if ($('.sheet [data-act="look"]')) settingsSheet();
   }).catch(() => { });
 }
-const themePref = () => { let v = 'auto'; try { v = localStorage.getItem('by_theme') || 'auto'; } catch { } return ['light', 'dark', 'auto'].includes(v) ? v : 'auto'; };
+/** The person's background photo from Drive (root/_app/backgrounds), decoded in memory only. */
+function loadBg(store = S.store) {
+  if (!store?.bgGet || BG.busy) return BG.busy;
+  BG.busy = (async () => {
+    try {
+      const r = await store.bgGet();
+      if (store !== S.store) return;
+      if (!r?.data) { BG.img = null; BG.v = ''; applyLook(); return; }
+      if (r.v === BG.v && BG.img) return;
+      const img = new Image(); img.decoding = 'async'; img.src = r.data;
+      await img.decode();
+      if (store !== S.store) return;
+      BG.img = img; BG.v = r.v; applyLook();
+      if ($('.sheet [data-act="look"]')) settingsSheet();
+    } catch (e) { console.warn('background', e?.code || e); }
+    finally { BG.busy = null; }
+  })();
+  return BG.busy;
+}
+async function bgUpload(file) {
+  if (!canEdit() || !S.store?.bgSet) return toast(t('err.role'), 'err');
+  toast(t('bg.saving'));
+  const r = await look.shrinkPhoto(file);
+  if (!r) return toast(t('bg.bad'), 'err');
+  const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(r.blob); });
+  const out = await S.store.bgSet(data);
+  const img = new Image(); img.src = URL.createObjectURL(r.blob); await img.decode();
+  BG.img = img; BG.v = out?.v || '';
+  setLook({ ...S.look, wall: 'photo' });
+  toast(t('bg.saved'));
+}
+async function bgRemove() {
+  if (!canEdit()) return;
+  if (!await confirmBox(esc(t('bg.removeQ')), t('bg.remove'))) return;
+  await S.store.bgRemove();
+  BG.img = null; BG.v = '';
+  setLook({ ...S.look, wall: S.look.wall === 'photo' ? '' : S.look.wall });
+  toast(t('bg.removed'));
+}
 function gateHtml() {
   const g = S.gate;
   // v4.5.4: no "Try the demo on this device" on the sign-in / unlock screens (private company app); demo code stays
-  if (g === 'loading') return `<section class="gate card"><img class="gate-logo" src="assets/rich-logo-320.png" alt="RICH INSURANS" width="160" height="160"><h1>${t('gate.loading')}</h1><div class="spin"></div></section>`;
-  if (g === 'deny') return `<section class="gate card">
+  if (g === 'loading') return `<section class="gate card" data-glass="2"><img class="gate-logo" src="assets/rich-logo-transparent.png" alt="RICH INSURANS" width="160" height="160"><h1>${t('gate.loading')}</h1><div class="spin"></div></section>`;
+  if (g === 'deny') return `<section class="gate card" data-glass="2">
       <div class="gate-ico deny">${icon('lock', 38)}</div><h1>${t('deny.title')}</h1>
       <p>${t('deny.text', { x: `<b dir="ltr">${esc(S.denied)}</b>` })}</p>
       <div class="gate-actions"><button class="btn primary" data-act="retry">${t('deny.retry')}</button><button class="btn ghost" data-act="switch-account">${t('deny.switch')}</button></div></section>`;
-  if (g === 'config' || g === 'gis') return `<section class="gate card"><div class="gate-ico">${icon('cloud', 38)}</div><h1>${t('gate.title')}</h1><p>${t('gate.' + g)}</p>
+  if (g === 'config' || g === 'gis') return `<section class="gate card" data-glass="2"><div class="gate-ico">${icon('cloud', 38)}</div><h1>${t('gate.title')}</h1><p>${t('gate.' + g)}</p>
       <div class="gate-actions">${g === 'gis' ? `<button class="btn primary" data-act="reload">${t('gate.retry')}</button>` : ''}</div></section>`;
   if (g === 'unlock') {
     const b = device.info() || {};
     const msg = S.pinLeft != null ? t('dv.wrong', { n: S.pinLeft }) : '';
-    return `<section class="gate card">
-      <img class="gate-logo" src="assets/rich-logo-320.png" alt="RICH INSURANS" width="160" height="160">
+    return `<section class="gate card" data-glass="2">
+      <img class="gate-logo" src="assets/rich-logo-transparent.png" alt="RICH INSURANS" width="160" height="160">
       <h1>${t('dv.unlockTitle')}</h1>
       <p>${t('dv.unlockText', { x: `<b dir="ltr">${esc(b.email || '')}</b>` })}</p>
       <form class="form gate-form" data-form="unlock" id="ulform" novalidate>
@@ -445,7 +570,7 @@ function gateHtml() {
       <div class="gate-actions"><button class="btn ghost" data-act="dv-forgot">${t('dv.forgot')}</button></div>
     </section>`;
   }
-  if (g === 'setpin') return `<section class="gate card">
+  if (g === 'setpin') return `<section class="gate card" data-glass="2">
       <div class="gate-ico">${icon('shield', 38)}</div>
       <h1>${t('dv.setTitle')}</h1>
       <p>${t('dv.setText')}</p>
@@ -460,8 +585,8 @@ function gateHtml() {
       <p class="gate-note">${t('dv.setNote')}</p>
       <div class="gate-actions"><button class="btn ghost" data-act="dv-skip">${t('dv.skip')}</button></div>
     </section>`;
-  return `<section class="gate card">
-      <img class="gate-logo" src="assets/rich-logo-320.png" alt="RICH INSURANS" width="160" height="160">
+  return `<section class="gate card" data-glass="2">
+      <img class="gate-logo" src="assets/rich-logo-transparent.png" alt="RICH INSURANS" width="160" height="160">
       <h1>${t('gate.title')}</h1>
       <p>${S.pinMsg && g === 'expired' ? t(S.pinMsg) : t(g === 'expired' ? 'gate.expired' : 'gate.text')}</p>
       <div class="gbtn" id="gbtn"><div class="spin"></div></div>
@@ -519,7 +644,7 @@ function drawDues() {
     label: scale === 'days' ? fmtDay(b.start) : `${fmtDay(b.start)} – ${fmtDay(b.end)}`,
     short: scale === 'days' ? num(+b.start.slice(8, 10)) : fmtDayShort(b.start),
     tone: b.rows.some(x => x.d <= 1) ? 'warn' : '' })));
-  el.innerHTML = `${pill}<article class="card pay-card" style="--i:0">
+  el.innerHTML = `${pill}<article data-glass="4" class="card pay-card" style="--i:0">
     <header><span class="pay-h"><i class="badge-ico ${overdue.length ? 'bad' : alerts ? 'warn' : 'ok'}">${icon(overdue.length || alerts ? 'alert' : 'calendar', 15)}</i>${t('pay.title')}</span>
       <span class="seg pay-seg" role="group" aria-label="${esc(t('pay.title'))}">${['weeks', 'days'].map(x => `<button type="button" class="${scale === x ? 'on' : ''}" data-act="dues-scale" data-scale="${x}" aria-pressed="${scale === x}">${t(x === 'days' ? 'dash.daily' : 'dash.weeks')}</button>`).join('')}</span></header>
     <div class="pay-body"><div class="pay-main">${big}${delta}</div>${bars}</div>
@@ -528,7 +653,7 @@ function drawDues() {
 /* v4.7.1: the พ.ร.บ. stat card (replaces "Files stored"): expiring in 30 days, expired, next expiry, bars per month */
 function prbStatCard(big) {
   const ok = S.prbDash && S.prbDashStore === S.store;
-  if (!ok) return `<article class="card tilt c-prb" data-act="dash-prb-card" style="--i:1">
+  if (!ok) return `<article data-glass="4" class="card c-prb" data-act="dash-prb-card" style="--i:1">
     <header><span lang="th">พ.ร.บ.</span><i class="badge-ico">${icon('shield', 15)}</i></header>
     <div class="big"><b class="muted">${S.prbDashErr ? '—' : '…'}</b></div><p class="delta">${S.prbDashErr ? '' : t('team.loading')}</p></article>`;
   const today = isoToday(), prb = prbExpiring(S.prbDash.rows || [], today);
@@ -540,7 +665,7 @@ function prbStatCard(big) {
     : esc([prb.expired.length ? t('dash.prbExpiredN', { n: prb.expired.length }) : '', nextTxt].filter(Boolean).join(' · '));
   const chips = [[prb.d7, 7], [prb.d60, 60], [prb.d90, 90]].filter(([n, d]) => n > 0 && (d === 7 || n > (d === 60 ? prb.d30 : prb.d60)));
   const maxM = Math.max(1, ...prb.months.map(m => m.n));
-  return `<article class="card tilt c-prb" data-act="dash-prb-card" data-st="${prb.d30 ? 'soon' : prb.expired.length ? 'expired' : ''}" style="--i:1">
+  return `<article data-glass="4" class="card c-prb" data-act="dash-prb-card" data-st="${prb.d30 ? 'soon' : prb.expired.length ? 'expired' : ''}" style="--i:1">
     <header><span lang="th">พ.ร.บ.</span><i class="badge-ico ${prb.expired.length ? 'bad' : prb.d30 ? 'warn' : 'ok'}">${icon(prb.expired.length || prb.d30 ? 'alert' : 'check', 15)}</i></header>
     <div class="big">${allOk ? `<b class="ok-mark">${icon('check', 26)}</b><small>${t('dash.prbValid')}</small>` : `${big(prb.d30)}<small>${t('dash.prbUnit')}</small>`}</div>
     <p class="delta ${prb.expired.length ? 'bad' : 'good'}">${sub}</p>
@@ -591,7 +716,7 @@ function drawStats(anim) {
   const root = S.me?.root;
 
   el.innerHTML = `
-  <article class="card tilt c-exp" data-act="go" data-view="exp" style="--i:0">
+  <article data-glass="4" class="card c-exp" data-act="go" data-view="exp" style="--i:0">
     <header><span>${t('s1.title')}</span><i class="badge-ico ${soon ? 'warn' : 'ok'}">${icon(soon ? 'alert' : 'check', 15)}</i></header>
     <div class="big">${big(soon)}<small>${t('s1.unit')}</small></div>
     <p class="delta ${expired ? 'bad' : 'good'}">${expired ? t('s1.expired', { n: expired }) : t('s1.none')}</p>
@@ -607,7 +732,7 @@ function drawStats(anim) {
 
   ${prbStatCard(big)}
 
-  <article class="card tilt" data-act="${canEdit() ? 'new-customer' : 'go'}" data-view="dash" style="--i:2">
+  <article data-glass="4" class="card" data-act="${canEdit() ? 'new-customer' : 'go'}" data-view="dash" style="--i:2">
     <header><span>${t('s3.title')}</span><i class="badge-ico">${icon('users', 15)}</i></header>
     <div class="big">${big(S.customers.length)}<small>${t('s3.unit')}</small></div>
     <p class="delta good">${newC ? t('s3.new', { n: newC }) : canEdit() ? t('s3.tap') : ''}</p>
@@ -616,7 +741,7 @@ function drawStats(anim) {
       ${xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === 7 ? 4 : 2.6}" style="--i:${i}"/>`).join('')}</svg>
   </article>
 
-  <article class="card tilt c-store" style="--i:3">
+  <article data-glass="4" class="card c-store" style="--i:3">
     <header><span>${t('s4.title')}</span>${root ? `<button class="mini-btn" data-act="open-root" title="${t('s4.openRoot')}">${icon('arrow', 16)}</button>` : `<button class="mini-btn" data-act="settings" title="${t('s4.storage')}">${icon('arrow', 16)}</button>`}</header>
     <div class="big"><b class="sz">${fmtSize(bytes)}</b></div>
     <p class="delta">${qLine}</p>
@@ -763,7 +888,7 @@ function drawPanel(anim) {
 /** One folder button of a vehicle card (1–4, 5, 5.1–5.5) with its file count */
 function slotBtn(v, s, files, open) {
   const n = s.group ? files.filter(f => VSLOT[f.vslot]?.in === '5').length : files.filter(f => f.vslot === s.id).length;
-  return `<button class="vslot ${open ? 'on' : ''} ${s.in ? 'sub' : ''}" data-act="veh-slot" data-veh="${esc(v.id)}" data-slot="${s.id}" aria-expanded="${open}">
+  return `<button class="vslot ${open ? 'on' : ''} ${n ? 'has' : ''} ${s.in ? 'sub' : ''}" data-act="veh-slot" data-veh="${esc(v.id)}" data-slot="${s.id}" aria-expanded="${open}">
     <span class="fico">${icon(s.icon, 15)}</span><b>${iso(s.th)}</b><em class="cnt">${num(n)}</em></button>`;
 }
 /** A vehicle (one plate in one month) inside the case file: details, the 5 folders, the open folder's files */
@@ -824,7 +949,7 @@ function caseFile(c, mine) {
   const files = tab === 'old' ? oldHtml : monthHtml + (tab ? '' : oldHtml);
 
   return `
-      <div class="dcard" data-customer="${esc(c.id)}">
+      <div class="dcard" data-glass="3" data-customer="${esc(c.id)}">
         <header>
           <button class="icon-btn glassy back" data-act="back" title="${t('btn.back')}">${icon('chev', 18)}</button>
           <div class="dname"><small>${t('p.file')}</small><h2>${esc(c.name)}</h2>${c.nameEn ? `<small>${esc(c.nameEn)}</small>` : ''}</div>
@@ -918,11 +1043,19 @@ function drawInv() {
   }).join('') : `<div class="empty"><div class="gate-ico">${icon('invoice', 34)}</div><h3>${S.invoices.length ? t('inv.nomatch') : t('inv.none')}</h3><p>${S.invoices.length ? '' : t('inv.noneText')}</p></div>`;
 }
 
+/** v5.0: opens a page (and gives it its own address) */
+function goView(v) {
+  if (!VIEWS[v]) v = 'dash';
+  S.view = v; S.mobileDetail = false; closeSheet(); mount(); routeSet(); scrollTo({ top: 0, behavior: 'smooth' });
+}
+addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view) { S.view = v; S.mobileDetail = false; closeSheet(); mount(); } });
+
 /** Shows a customer's case file on the dashboard */
 function openCustomer(id, vid = '') {
   closeSheet();
   if (S.sel !== id || vid) { S.openVeh = vid || ''; S.openSlot = ''; S.folderTab = ''; }
-  S.view = 'dash'; S.sel = id; S.mobileDetail = true;
+  if (!hasPanel()) S.view = 'dash';
+  S.sel = id; S.mobileDetail = true; routeSet();
   const st = S.exp[id]?.st;
   if (S.filters.status && S.filters.status !== st) S.filters.status = '';
   if (S.filters.customer && S.filters.customer !== id) S.filters.customer = '';
@@ -989,7 +1122,7 @@ const DOC_ACCEPT = 'image/*,application/pdf';
 /* ---------- "+" sheet ---------- */
 function addSheet() {
   if (S.view === 'prb') return run(() => prbPick(false));
-  const c = S.view === 'dash' ? cust(S.sel) : null;
+  const c = hasPanel() ? cust(S.sel) : null;
   sheet({ title: t('add.title'), cls: 'small', body: `
     <div class="set-card"><div class="set-h">${icon('wand', 22)}<div><b>${t('su.btn')}</b><small>${aiOn() ? t('su.addSub') : (S.mode === 'local' ? t('ai.localOnly') : t('ai.off')) + ' ' + t('su.byHand')}</small></div></div>
       <div class="two-btn"><button class="btn primary" data-act="smart" data-src="cam">${icon('camera', 18)}<span>${t('src.camera')}</span></button>
@@ -1511,7 +1644,7 @@ async function doUpload(btn) {
   }
   if (failed) throw failed;
   closeSheet();
-  if (prbItems.length) { S.view = 'prb'; mount(); return prbStart(prbItems); }
+  if (prbItems.length) { S.view = 'prb'; mount(); routeSet(); return prbStart(prbItems); }
   toast(t('u.done', { n: done }));
   if (firstCid) openCustomer(firstCid, firstVid);
 }
@@ -2425,16 +2558,17 @@ function drawAsk(q) {
 
 /* ---------- settings ---------- */
 function settingsSheet() {
+  const keep = $('#sheet-root .sheet')?.scrollTop || 0, wasSet = !!$('.sheet [data-act="look"]');
   const cloud = S.mode === 'cloud', signedIn = cloud && S.me && !S.gate;
   const dfs = [['ce', t('df.ce')], ['be', t('df.be')], ...(lang === 'fa' ? [['fa', t('df.fa')]] : [])];
   const card = (ic, title, sub, actions) => `<div class="set-card"><div class="set-h">${icon(ic, 22)}<div><b>${title}</b><small>${sub}</small></div></div>${actions ? `<div class="sh-actions">${actions}</div>` : ''}</div>`;
   sheet({ title: t('settings'), sub: t('set.sub'), cls: 'wide', body: `
     <div class="set">
       <div class="seg" role="group" aria-label="${t('set.lang')}">${Object.entries(LANGS).map(([k, l]) => `<button class="${k === lang ? 'on' : ''}" data-act="lang" data-l="${k}">${l}</button>`).join('')}</div>
-      <div class="set-card"><span class="lbl">${t('set.theme')}</span>
-        <div class="seg" role="group" aria-label="${esc(t('set.theme'))}">${['light', 'dark', 'auto'].map(k => `<button class="${k === themePref() ? 'on' : ''}" data-act="theme" data-v="${k}" aria-pressed="${k === themePref()}">${t('theme.' + k)}</button>`).join('')}</div>
-        <span class="set-note">${t('theme.note')}</span>
-        ${lookControls()}</div>
+      <h3 class="set-sec">${t('look.title')}</h3>
+      ${lookControls()}
+      <h3 class="set-sec">${t('set.general')}</h3>
+      ${S.store ? card('folder', t('set.allFiles'), t('set.allFilesSub'), `<span class="sp"></span><button class="btn ghost" data-act="all-files">${icon('folder', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       <div class="set-card"><span class="lbl">${t('set.datefmt')}</span>
         <div class="seg" role="group">${dfs.map(([k, l]) => `<button class="${k === dateFmt() ? 'on' : ''}" data-act="datefmt" data-v="${k}">${l}</button>`).join('')}</div>
         <span class="set-note">${t('set.dateNote', { x: fmtDay(todayIso()) })}</span></div>
@@ -2462,6 +2596,8 @@ function settingsSheet() {
       </div>
       <p class="ver">${t('set.ver', { v: digits(APP_VERSION) })}</p>
     </div>` });
+  drawWallPreviews();
+  if (wasSet) { const sh = $('#sheet-root .sheet'); if (sh) sh.scrollTop = keep; }
 }
 
 /* ---------- my devices (v3.3) ---------- */
@@ -2515,10 +2651,10 @@ function changeLang(l) {
 }
 
 /** Upload target: the open case file on the dashboard, else the customer filter; otherwise ask */
-const uploadTarget = () => S.view === 'dash' ? S.sel : S.filters.customer || '';
+const uploadTarget = () => hasPanel() ? S.sel : S.filters.customer || '';
 /** Upload into the open vehicle / folder of the case file, if one is open */
 const uploadSpot = cid => {
-  const v = S.view === 'dash' && S.sel === cid ? vehById(S.openVeh) : null;
+  const v = hasPanel() && S.sel === cid ? vehById(S.openVeh) : null;
   return { cid, vid: v ? v.id : '', slot: v && FILE_SLOTS.includes(S.openSlot) ? S.openSlot : '' };
 };
 
@@ -2569,7 +2705,7 @@ function drawPrb() {
   const insRows = d.rows.filter(r => r.insuredId === P.insured), invoices = d.invoices.filter(i => i.insuredId === P.insured);
   const trashIns = ins && canEdit() && !insRows.length && !invoices.length ? prbButton('prb-trash-insured', 'prb.trashInsured', ins.id, 'danger-ghost sm') : '';
   const rstSeq = isAdmin() && !d.invoices.length ? prbButton('prb-seq-reset', 'prb.seqReset') : '';
-  el.innerHTML = `<div class="prb-layout"><aside class="panel prb-insured"><h2>${t('prb.insured')}</h2>${d.insured.map(i => `<button class="prb-ins ${P.insured === i.id ? 'on' : ''}" data-act="prb-insured" data-id="${esc(i.id)}" aria-pressed="${P.insured === i.id}"><span>${esc(i.name)}</span><small>${num(d.rows.filter(r => r.insuredId === i.id).length)}</small></button>`).join('') || `<p>${t('prb.empty')}</p>`}</aside><section class="prb-detail"><div class="prb-toolbar"><div><h2>${esc(ins?.name || t('prb.title'))}</h2><p>${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p></div>${trashIns}${prbButton('prb-refresh', 'prb.refresh')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows, canEdit())}</div><div class="prb-toolbar" id="prbSelection">${prbSelection()}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></section></div>`;
+  el.innerHTML = `<div class="prb-layout"><aside class="panel prb-insured" data-glass="3"><h2>${t('prb.insured')}</h2>${d.insured.map(i => `<button class="prb-ins ${P.insured === i.id ? 'on' : ''}" data-act="prb-insured" data-id="${esc(i.id)}" aria-pressed="${P.insured === i.id}"><span>${esc(i.name)}</span><small>${num(d.rows.filter(r => r.insuredId === i.id).length)}</small></button>`).join('') || `<p>${t('prb.empty')}</p>`}</aside><section class="prb-detail"><div class="prb-toolbar"><div><h2>${esc(ins?.name || t('prb.title'))}</h2><p>${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p></div>${trashIns}${prbButton('prb-refresh', 'prb.refresh')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows, canEdit())}</div><div class="prb-toolbar" id="prbSelection">${prbSelection()}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></section></div>`;
 }
 function prbSelection() {
   return canEdit() ? `<span>${t('prb.selected', { n: P.selected.size })}</span><button class="btn primary" data-act="prb-invoice" ${P.selected.size ? '' : 'disabled'}>${t('inv.create')}</button>${prbButton('prb-clear', 'f.clear')}` : '';
@@ -3012,23 +3148,25 @@ const ACT = {
   'dues-scale'(el) { S.payScale = el.dataset.scale === 'days' ? 'days' : 'weeks'; drawDues(); },
   'dues-paid': duesPaid,
   'dash-prb-card'(el) {
-    if (!S.prbDash || S.prbDashStore !== S.store) { S.view = 'prb'; return mount(); }
+    if (!S.prbDash || S.prbDashStore !== S.store) { S.view = 'prb'; routeSet(); return mount(); }
     if (P.store !== S.store) resetPrb();
     P.data = S.prbDash; P.store = S.store; P.q = ''; P.status = el.dataset.st || ''; P.selected.clear();
-    S.view = 'prb'; closeSheet(); mount(); scrollTo({ top: 0, behavior: 'smooth' });
+    S.view = 'prb'; closeSheet(); mount(); routeSet(); scrollTo({ top: 0, behavior: 'smooth' });
   },
   'dues-prb'(el) {
     if (!S.prbDash || S.prbDashStore !== S.store) return;
     if (P.store !== S.store) resetPrb();
     P.data = S.prbDash; P.store = S.store; P.insured = el.dataset.id;
     P.q = ''; P.status = ''; P.selected.clear();
-    S.view = 'prb'; closeSheet(); mount();
+    S.view = 'prb'; closeSheet(); mount(); routeSet();
   },
-  go(el) { S.view = el.dataset.view; S.mobileDetail = false; closeSheet(); mount(); scrollTo({ top: 0, behavior: 'smooth' }); },
+  go(el) { goView(el.dataset.view); },
   'close-sheet': closeSheet,
   'close-overlay'(el, e) { if (e.target === el) closeSheet(); },
   'confirm-yes'() { const r = confirmRes; confirmRes = null; closeSheet(); r?.(true); },
   settings: settingsSheet,
+  alerts: alertsSheet,
+  'all-files'() { goView('files'); },
   assistant: assistantSheet,
   team: teamSheet,
   company: companySheet,
@@ -3085,9 +3223,12 @@ const ACT = {
   // v4.10 appearance (per person): preset, accent, cards, text size, spacing; applied at once, saved with the account
   look(el) { setLook({ ...S.look, [el.dataset.k]: el.dataset.v }); },
   'look-reset'() { setLook({ ...look.DEFAULTS }); },
+  'look-theme'(el) { const th = look.THEMES[el.dataset.v] ? el.dataset.v : 'lime'; setLook({ ...S.look, theme: th, scheme: look.THEMES[th].scheme, accent: '', wall: S.look.wall === 'photo' ? 'photo' : '' }); },
+  'look-glass-reset'() { setLook({ ...S.look, ...look.GLASS_DEFAULTS, gtint: 'white' }); },
+  'bg-remove': () => bgRemove(),
   'av-remove'(el) { return avatarRemove(el.dataset.id); },
   // v4.9 appearance: Light / Dark / Auto (follows the phone); applied by the small script in index.html
-  theme(el) { const v = ['light', 'dark', 'auto'].includes(el.dataset.v) ? el.dataset.v : 'auto'; try { localStorage.setItem('by_theme', v); } catch { } window.byTheme?.(); settingsSheet(); },
+
   reload() { location.reload(); },
   add: addSheet,
   upload() {
@@ -3159,7 +3300,7 @@ const ACT = {
     if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + t(S.store.kind === 'cloud' ? 'del.drive' : 'del.local'))) return;
     await S.store.deleteCustomer(c.id); S.mobileDetail = false; await reload(); toast(t('t.customerDeleted'));
   },
-  'new-invoice'(el) { const id = el.dataset.id || (S.view === 'dash' ? S.sel : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); newInvoice(id, el.dataset.veh || ''); },
+  'new-invoice'(el) { const id = el.dataset.id || (hasPanel() ? S.sel : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); newInvoice(id, el.dataset.veh || ''); },
   'inv-tab'(el) { I.tab = el.dataset.v; invoiceEditor(); },
   'inv-lang'(el) {
     const old = I.d.lang, l = el.dataset.v; I.d.lang = l;
@@ -3316,6 +3457,11 @@ document.addEventListener('submit', e => {
 let qT;
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.dataset.gk) {   // v5.0 glass sliders: live, saved a moment after the last move
+    const k = el.dataset.gk; S.look = look.cleanPrefs({ ...S.look, [k]: el.value }); applyLook();
+    const o = $('#go-' + k); if (o) o.textContent = glassVal(k, S.look[k]);
+    saveLookSoon(); return;
+  }
   if (el.closest('#prbForm')) { prbReviewHint(); return; }
   if (el.dataset.pi !== undefined && PR?.batch) {
     const it = PR.items[+el.dataset.pi]; if (!it || it.state === 'saved') return;
@@ -3331,7 +3477,7 @@ document.addEventListener('input', e => {
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
     S.filters[el.dataset.f] = el.value;
-    if (el.dataset.f === 'customer' && el.value && S.view === 'dash') { S.sel = el.value; S.mobileDetail = true; }
+    if (el.dataset.f === 'customer' && el.value && hasPanel()) { S.sel = el.value; S.mobileDetail = true; }
     if (el.dataset.f === 'q') { clearTimeout(qT); qT = setTimeout(() => { drawFilters(); drawResults(false); }, 120); }
     else { drawFilters(true); drawResults(true); }
   }
@@ -3378,6 +3524,7 @@ document.addEventListener('input', e => {
 });
 // checkboxes fire "change" (not always "input") in older Safari
 document.addEventListener('change', e => {
+  if (e.target.matches?.('input[data-bg-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => bgUpload(f)); return; }
   if (e.target.matches?.('input[data-av-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => avatarUpload(e.target.dataset.id, f)); return; }
   if (e.target.matches?.('input[name=vcolor]')) { e.target.closest('.vc-pick')?.querySelectorAll('label').forEach(l => l.classList.toggle('on', l.contains(e.target))); }
   if (e.target.hasAttribute('data-pskip') && PR?.batch) {
@@ -3458,23 +3605,6 @@ addEventListener('keydown', e => {
 addEventListener('resize', syncChrome);
 document.addEventListener('error', e => { const img = e.target; if (img.matches?.('img.th')) img.outerHTML = `<span class="ft">${icon(img.dataset.ic || 'file', 26)}</span>`; }, true);
 
-// 3D card tilt following the mouse
-let tiltEl = null;
-const untilt = el => { el.classList.remove('tilting'); el.style.removeProperty('--rx'); el.style.removeProperty('--ry'); };
-document.addEventListener('pointermove', e => {
-  if (e.pointerType !== 'mouse') return;
-  const el = e.target.closest?.('.tilt');
-  if (tiltEl && tiltEl !== el) untilt(tiltEl);
-  tiltEl = el; if (!el) return;
-  const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-  el.classList.add('tilting');
-  el.style.setProperty('--ry', ((x - .5) * 9).toFixed(2) + 'deg');
-  el.style.setProperty('--rx', ((.5 - y) * 9).toFixed(2) + 'deg');
-  el.style.setProperty('--mx', (x * 100).toFixed(1) + '%');
-  el.style.setProperty('--my', (y * 100).toFixed(1) + '%');
-});
-document.documentElement.addEventListener('pointerleave', () => { if (tiltEl) untilt(tiltEl); tiltEl = null; });
-
 // Swipe a sheet down by its handle to close it (phone)
 let drag = null;
 document.addEventListener('pointerdown', e => {
@@ -3501,12 +3631,17 @@ setInterval(() => {
 
 /* ================= start ================= */
 { const st = document.createElement('style'); st.textContent = INVOICE_CSS; document.head.append(st); }
-for (const el of $$('[data-ico]')) el.outerHTML = icon(el.dataset.ico, el.closest('.tabbar') ? 22 : 18);
+for (const el of $$('[data-ico]')) el.outerHTML = icon(el.dataset.ico, el.closest('.tabbar') ? 24 : 18);
+// v5.0 liquid glass behind the app + sliding selection on the three tab bars
+glass.initGlass({ canvas: $('#glass'), wall: $('#wall') });
+applyLook();
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (S.look.scheme === 'auto') applyLook(); });
+for (const id of ['#nav', '#pills', '#tabbar']) attachSlider($(id), '[data-view]');
 // v4.9: short language names in the narrow phone top bar ("English" did not fit); full names elsewhere
 const LANG_SHORT = { en: 'EN', th: 'ไทย', fa: 'فا' }, phoneMq = matchMedia('(max-width: 820px)');
 function fillLangSel() {
   const sel = $('#langSel');
-  sel.innerHTML = Object.entries(LANGS).map(([k, l]) => `<option value="${k}">${phoneMq.matches ? LANG_SHORT[k] || l : l}</option>`).join('');
+  sel.innerHTML = Object.entries(LANGS).map(([k, l]) => `<option value="${k}">${LANG_SHORT[k] || l}</option>`).join('');
   sel.value = lang;
 }
 fillLangSel();
@@ -3522,6 +3657,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
 }
-if (location.hash) history.replaceState(null, '', location.pathname + location.search);   // old v3 links like #/customers
+// v5.0: start on the page of the address (#motor …); old v3 links like #/customers are cleaned
+{ const v = viewOfHash(); if (v) S.view = v; else if (location.hash) history.replaceState(null, '', location.pathname + location.search); }
 document.fonts?.ready.then(syncChrome);
 run(connect);

@@ -931,6 +931,7 @@ const ACTIONS = {
       if (email === ownerEmail()) throw err('bad_request', 'The owner cannot be removed');
       withLock(() => { const acl = aclGet(); delete acl[email]; aclPut(acl); });
       PropertiesService.getScriptProperties().deleteProperty(prefsKey(email));   // v4.10 their display settings
+      try { bgTrash(email); } catch (e) { /* background cleanup must never prevent removing access */ }
       return aclView();
     },
   },
@@ -990,6 +991,51 @@ const ACTIONS = {
       return { cid: cid };
     },
   },
+  // Personal backgrounds live ONLY in root/_app/backgrounds, tagged bg + a hash of the caller's email.
+  // Reads never create folders; replacing/removing a photo only moves older files to the trash.
+  bgGet: {
+    need: 'viewer',
+    run: (req, user) => {
+      const dir = backgroundsDir(false);
+      if (!dir) return {};
+      const f = bgFiles(dir, bgHash(user.email)).sort((a, b) => String(b.createdTime).localeCompare(String(a.createdTime)) || String(b.id).localeCompare(String(a.id)))[0];
+      if (!f) return {};
+      try {
+        const bytes = DriveApp.getFileById(f.id).getBlob().getBytes();
+        if (bytes.length > BG_MAX) return {};
+        const mime = avatarMime(bytes);
+        if (!mime) return {};
+        return { v: f.createdTime, data: 'data:' + mime + ';base64,' + Utilities.base64Encode(bytes) };
+      } catch (e) { return {}; }   // unreadable or trashed meanwhile
+    },
+  },
+  bgSet: {
+    need: 'editor',
+    run: (req, user) => {
+      const data = String(req.data || '');
+      if (data.length > Math.ceil(BG_MAX / 3) * 4 + 4) throw err('too_big', 'Photo too big');
+      const bytes = Utilities.base64Decode(data);
+      if (!bytes.length) throw err('bad_request', 'Missing photo');
+      if (bytes.length > BG_MAX) throw err('too_big', 'Photo too big');
+      const mime = avatarMime(bytes);
+      if (!mime) throw err('bad_request', 'Only JPEG, PNG or WebP photos');
+      const uh = bgHash(user.email), root = rootId();   // rootId may take the lock itself
+      return withLock(() => {
+        const cache = CacheService.getScriptCache(), ck = 'bw_' + uh, n = +(cache.get(ck) || 0);
+        if (n >= 10) throw err('busy', 'Too many changes, try again later');
+        cache.put(ck, String(n + 1), 3600);
+        const dir = backgroundsDir(true, root);
+        const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+        const name = 'bg-' + uh + ext;
+        // Save first: a failed upload must leave the current background intact.
+        const f = Drive.Files.create({ name: name, mimeType: mime, parents: [dir], appProperties: { bimeyar: 'bg', uh: uh } },
+          Utilities.newBlob(bytes, mime, name), { fields: FIELDS });
+        bgFiles(dir, uh).filter(x => x.id !== f.id).forEach(x => Drive.Files.update({ trashed: true }, x.id));
+        return { v: f.createdTime };
+      });
+    },
+  },
+  bgRemove: { need: 'editor', run: (req, user) => { bgTrash(user.email); return {}; } },
   // Display settings per signed-in person (never customer data): Script property PREFS_<hash of the email>
   prefsGet: { need: 'viewer', run: (req, user) => prefsRead(user.email) },
   prefsSave: {
@@ -1011,6 +1057,7 @@ const ACTIONS = {
 const AV_MAX = 64 * 1024;              // the app sends 320 px JPEGs (about 20-40 KB)
 const AV_BATCH_BYTES = 2 * 1024 * 1024; // per avatarGet answer
 const AV_ID = /^[\w-]{10,80}$/;
+const BG_MAX = 1572864;               // personal backgrounds: 1.5 MB
 /** image type from the first bytes (JPEG / PNG / WebP), or '' */
 function avatarMime(b) {
   const u = i => (b[i] + 256) % 256;
@@ -1026,17 +1073,27 @@ function avatarTrash(cid) {
     if (dir) avatarFiles(dir).filter(f => tagOf(f, 'cid') === cid).forEach(f => Drive.Files.update({ trashed: true }, f.id));
   });
 }
-/** Same lists as PREF_LISTS in js/appearance.js (tests/appearance.test.mjs checks they match); first value = default except fs. */
+/** Same lists as PREF_LISTS in js/appearance.js; first value = default. */
 const PREF_LISTS = {
   preset: ['violet', 'rich', 'ocean', 'emerald', 'rose'],
-  accent: ['', 'violet', 'blue', 'teal', 'green', 'gold', 'orange', 'rose'],
+  accent: ['', 'violet', 'blue', 'teal', 'green', 'gold', 'orange', 'rose', 'lime'],
   card: ['glass', 'tint', 'solid'],
   fs: ['m', 's', 'l', 'xl'],
   density: ['comfortable', 'compact'],
+  theme: ['lime', 'blue', 'gold', 'graphite'],
+  scheme: ['dark', 'light', 'auto'],
+  wall: ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo'],
+  gq: ['liquid', 'simple'],
+  gtint: ['white', 'smoked', 'lime'],
 };
+const PREF_NUMS = { refr: [0, 100, 60], bezel: [6, 60, 32], ca: [0, 100, 30], blur: [0, 40, 5], tintA: [0, 50, 5], spec: [0, 100, 80], shadow: [0, 100, 55], thick: [0, 100, 85], corner: [12, 60, 36] }; // [min, max, default]
 function prefsClean(p) {
   const out = {};
   Object.keys(PREF_LISTS).forEach(k => { const v = String(p[k] == null ? '' : p[k]); out[k] = PREF_LISTS[k].indexOf(v) >= 0 ? v : PREF_LISTS[k][0]; });
+  Object.keys(PREF_NUMS).forEach(k => {
+    const bounds = PREF_NUMS[k], v = Number(p[k]);
+    out[k] = p[k] == null || p[k] === '' || !Number.isFinite(v) ? bounds[2] : Math.max(bounds[0], Math.min(bounds[1], Math.round(v)));
+  });
   return out;
 }
 function prefsKey(email) { return 'PREFS_' + dsHash('prefs:' + String(email || '').toLowerCase()).slice(0, 32); }
@@ -1060,6 +1117,23 @@ function avatarsDir(create, rootGiven) {
   return app ? appChild(app, 'avatars', 'avatars', create) : '';
 }
 function avatarFiles(dir) { return listAll("'" + dir + "' in parents and " + tagQuery('avatar')).filter(f => f.mimeType !== FOLDER); }
+/** root -> "_app" -> "backgrounds"; read/remove paths never create folders. */
+function backgroundsDir(create, rootGiven) {
+  const root = rootGiven || prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'backgrounds', 'backgrounds', create) : '';
+}
+function bgHash(email) { return dsHash('bg:' + String(email || '').toLowerCase()).slice(0, 32); }
+function bgFiles(dir, uh) { return listAll("'" + dir + "' in parents and " + tagQuery('bg')).filter(f => f.mimeType !== FOLDER && tagOf(f, 'uh') === uh); }
+function bgTrash(email) {
+  const root = prbAppRoot();   // resolve the existing root before taking the lock
+  if (!root) return;
+  withLock(() => {
+    const dir = backgroundsDir(false, root);
+    if (dir) bgFiles(dir, bgHash(email)).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+  });
+}
 /** { customerId: { id, v } } of the current photos (newest file wins). */
 function avatarIndex() {
   const dir = avatarsDir(false), out = {};

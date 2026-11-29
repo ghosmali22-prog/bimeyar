@@ -287,6 +287,9 @@ export class LocalStore {
   async avatarRemove(customerId) { const a = this._av(); delete a[customerId]; localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId }; }
   async prefsGet() { try { return JSON.parse(localStorage.getItem('by_prefs') || '{}'); } catch { return {}; } }
   async prefsSave(prefs) { return prefs; }
+  async bgGet() { return this._bg ? { ...this._bg } : {}; }
+  async bgSet(data) { this._bg = { v: new Date().toISOString(), data: 'data:image/jpeg;base64,' + data }; return { v: this._bg.v }; }
+  async bgRemove() { this._bg = null; return {}; }
 
   // Company settings are kept in this browser in demo mode
   async getSettings() { try { return { name: 'RICH INSURANS', prefix: 'DEMO', ...JSON.parse(localStorage.getItem('by_company') || '{}') }; } catch { return { name: 'RICH INSURANS', prefix: 'DEMO' }; } }

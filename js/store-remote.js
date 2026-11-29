@@ -160,6 +160,9 @@ export class ApiStore {
   avatarRemove(customerId) { return call('avatarRemove', { customerId }); }
   prefsGet() { return call('prefsGet'); }
   prefsSave(prefs) { return call('prefsSave', { prefs }); }
+  bgGet() { return call('bgGet'); }
+  bgSet(data) { return call('bgSet', { data }); }
+  bgRemove() { return call('bgRemove'); }
   saveSettings(s) { return call('saveSettings', { settings: s }); }
   async createInvoice(inv, dateFmt) { return call('createInvoice', { invoice: inv, dateFmt }); }
   async updateInvoice(id, inv, dateFmt) { const r = await call('updateInvoice', { id, invoice: inv, dateFmt }); this.blobCache.delete(id); this.thumbCache.delete(id); return r; }

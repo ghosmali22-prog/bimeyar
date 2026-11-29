@@ -174,6 +174,18 @@ PDF in Drive; the local Docs mock checks content and cleanup but cannot verify G
 Trash only the test files when finished. Roll back the backend by selecting **Version 11** (v4.4.1) in the existing
 deployment; saved PRB files remain in Drive, while PRB actions require the v4.5 backend.
 
+## v5.0 update (display settings + personal background photo) = Version 20
+
+Additive only: no new scopes (`appsscript.json` unchanged), no `setup` run, no Script property to set by hand.
+1. Merge the frontend PR first or together: the v4.10 app keeps working with this backend (old settings keys unchanged).
+2. Paste the new `Code.gs` → **Deploy → Manage deployments → edit (pencil) → Version: New version**, description
+   `v5.0.0 appearance` → **Deploy**. Same `/exec` URL.
+3. Test with the owner's account: Settings → Appearance → change theme and a glass slider (toast "Appearance saved"),
+   reload on another device (same look). Background → Choose from Photos → a test photo; reload: the photo comes back.
+   Remove photo → it is in the Drive trash in `RICH INSURANSE/_app/backgrounds`. Nothing appears in any customer folder.
+4. Rollback: Manage deployments → edit → **Version 19** (v4.10.0). Saved settings stay valid (v4.10 ignores the new keys);
+   background files stay in `_app/backgrounds` and are simply not shown.
+
 ## AI usage log
 
 Every AI **attempt** is logged without any customer data (time, provider `prov` = `claude` / `gemini` (v4.4), model, status such as `ok` / `http503` /

@@ -1,5 +1,36 @@
 # Changelog
 
+## v5.0.0 (2026-11-30) — new design system, liquid glass, app shell
+
+- **Complete redesign** (owner's decision, retires the "keep the v2 design" rule): Apple-style, minimal, token-based CSS
+  (`css/app.css` written from scratch). Default theme **Black & Lime** (`#C8F53C` on `#050607`); presets **White & Blue**,
+  **RICH Gold**, **Graphite**; Light / Dark / Auto; accent colour; text size; spacing. Large corners (cards 36 px),
+  spring motion (250–400 ms), 44 px touch targets, 16 px inputs. Thai always Noto Sans Thai Looped, Persian Vazirmatn.
+- **Liquid glass** (`js/glass.js`, ported from the approved glass lab, "iOS 26" preset): one WebGL canvas behind the
+  app draws the wallpaper and a refracting glass shape for each main surface (top bar, section tabs, phone tab bar,
+  chart cards, customers panel, case file, round buttons). Max 16 shapes, drawn only when something moves, DPR ≤ 2,
+  paused when hidden. Without WebGL or with **Glass quality: Simple** the CSS backdrop-filter glass is used.
+- **App shell**: transparent RICH logo (→ Dashboard), five section tabs with fixed labels in every language
+  (Motor · Non‑Motor · พ.ร.บ. · Invoices & Receipts · Payment), Search, Drive status chip, language, Settings, Lock.
+  Every page has its own address (`#home`, `#motor`, `#nonmotor`, `#prb`, `#invoices`, `#payment`, `#customers`,
+  `#files`, `#renewals`). Phone: compact top bar, section pills, floating glass tab bar (Home · Customers · Smart upload ·
+  Search · Alerts). Files → Settings → All files; Renewals → from the expiry card; Non‑Motor and Payment: "Coming soon".
+- **Sliding tabs (1.3b)** (`js/tabslide.js`): one accent pill per bar moves with a sub-stepped spring and stretches with
+  its speed; hover highlight; press and drag shows a liquid-glass lens (clamped in the bar) that snaps to the nearest tab;
+  ← / → keys; no spring with reduced motion.
+- **Settings → Appearance**: theme, Light / Dark / Auto, accent, text size, spacing; **Glass** sliders (refraction, bezel,
+  chromatic edge, blur, tint, specular, shadow, thickness, corner) + tint + Reset; **Background**: generated wallpapers
+  (Neon, Aurora, Ocean, Gold, White, Graphite) or your own photo (Choose from Photos / Files), made smaller on the device
+  (≤ 2560 px, WebP/JPEG ≤ 1.5 MB). Saved per account (same on phone and laptop), painted before the first frame.
+- Folder buttons that contain files are green; the open vehicle card is highlighted.
+- Invoice paper / print styles moved unchanged to `css/print.css` (always white).
+- **Backend (Version 20, additive)**: `PREF_LISTS` += `theme`, `scheme`, `wall`, `gq`, `gtint`, accent `lime`;
+  `PREF_NUMS` (glass values, clamped); new actions `bgGet` (viewer, own photo only), `bgSet` / `bgRemove` (editor):
+  root → `_app` → `backgrounds`, tag `bimeyar='bg'` + email hash, ≤ 1.5 MB, real image bytes only, max 10 per hour,
+  new photo saved before the old one is trashed; removing a person's access trashes their background.
+- Tests: `tests/theme.test.mjs` (rewritten for the token sets), `tests/glass.test.mjs`, `tests/background.test.mjs` (new),
+  `tests/appearance.test.mjs` (extended). `tools/dark-theme.py` removed (no generated CSS any more).
+
 ## v4.10.0 (2026-11-28)
 
 - **Profile photos** for customers (customer form → Profile photo): stored only in the root folder "_app/avatars"
