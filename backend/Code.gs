@@ -357,7 +357,7 @@ const ACTIONS = {
   /* ---------- vehicles (v4) ---------- */
   /**
    * Adds or changes a vehicle. Its data is JSON in the description of its plate folder and is MERGED:
-   * fields not sent keep their old value. A new vehicle gets its month folder (contract date, else policy start,
+   * fields not sent keep their old value. A new vehicle gets its month folder (policy start, else contract date,
    * else today; or `ym` when the user chose the month) and plate folder with the 5 folders + 5.1–5.5.
    * The same plate in the same month is the same vehicle: its data is merged, nothing is made twice.
    */
@@ -616,6 +616,8 @@ const ACTIONS = {
    * The old folder is written in the description ("Moved from: …") and kept in appProperties (mvf / mvt / mvb),
    * so "Undo last move" can put every file back. Small batches: at most 25 files and ~200 s per request.
    */
+  vehicleMonthMove: { need: 'admin', run: req => vehicleMonthMove(req) },
+  vehicleMonthUndo: { need: 'admin', run: req => vehicleMonthUndo(req) },
   moveNew: {
     need: 'admin',
     run: req => {
@@ -1409,15 +1411,18 @@ function ymOk(ym) {
   const m = String(ym || '').match(/^(\d{4})-(\d{2})$/);
   return m && +m[1] >= 1990 && +m[1] <= 2200 && +m[2] >= 1 && +m[2] <= 12 ? m[0] : '';
 }
-/** Month of a vehicle's folder: contract date, else policy start, else this month (Bangkok). */
+/** Month of a vehicle's folder: coverage start, contract date, added date, then this month (Bangkok). */
 function ymOf(d) {
-  const x = d.contractDate || d.policyStart;
-  return x ? x.slice(0, 7) : Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM');
+  for (const x of [d.policyStart, d.contractDate, d.createdAt]) {
+    const ym = ymOk(ceDate(String(x || '')).slice(0, 7));
+    if (ym) return ym;
+  }
+  return Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM');
 }
 /** "07 July 2026": the number is only for sorting in Drive */
 function monthLabel(ym) { return ym.slice(5, 7) + ' ' + MONTHS_EN[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4); }
 /** A Buddhist-year date (2400+) as CE, the same rule as beToCe in js/validate.js */
-function ceDate(d) { if (!d) return ''; const y = +d.slice(0, 4); return y > 2400 ? date((y - 543) + d.slice(4)) : d; }
+function ceDate(d) { if (!d) return ''; const y = +d.slice(0, 4); return y >= 2400 ? date((y - 543) + d.slice(4)) : d; }
 /** Plates compared without province, spaces, dots, dashes and case; Thai digits as 0-9 */
 function plateKey(p) {
   return String(p || '').replace(/[๐-๙]/g, ch => String(ch.charCodeAt(0) - 0x0E50))
@@ -1515,6 +1520,52 @@ function vehicleTree(ids) {
     if (up && up.slot === '5' && /^5\.[1-5]$/.test(k) && !up.v.folders[k]) { up.v.folders[k] = s.id; slotOf[s.id] = { v: up.v, slot: k }; }
   });
   return { vehicles, slotOf };
+}
+
+/** Explicit admin actions only: change the plate folder's parent, never any child or file. */
+function vehicleMonthMove(req) {
+  assertVehicle(req.vehicleId);   // resolve the root before the mutation lock
+  return withLock(() => {
+    const own = assertVehicle(req.vehicleId);
+    const f = Drive.Files.get(own.id, { fields: FIELDS });
+    const d = parseObj(f.description), ym = ymOk(req.ym);
+    const want = ymOk(ceDate(String(d.policyStart || '')).slice(0, 7));
+    if (!ym || !want || ym !== want || ym === own.ym) throw err('bad_request', 'Month must match coverage start and differ from the current month');
+    const target = monthFolder(own.customer, ym, true);
+    monthPlateConflict(target, f);
+    const batch = 'mm' + Date.now();
+    const moved = Drive.Files.update({ appProperties: { year: ym.slice(0, 4), month: ym.slice(5), mmf: own.month, mmo: own.ym, mmb: batch } }, own.id, null,
+      { addParents: target, removeParents: own.month, fields: FIELDS });
+    Logger.log('vehicleMonthMove ' + JSON.stringify({ id: own.id, from: own.month, to: target, batch }));
+    return toVehicle(moved, own.customer, ym, vehicleSlots(own.id, false));
+  });
+}
+function vehicleMonthUndo(req) {
+  assertVehicle(req.vehicleId);
+  return withLock(() => {
+    const own = assertVehicle(req.vehicleId);
+    const f = Drive.Files.get(own.id, { fields: FIELDS });
+    const target = tagOf(f, 'mmf');
+    if (!target) throw err('undo_unavailable', 'No previous month folder');
+    let old;
+    try { old = meta(target); } catch (e) { throw err('undo_unavailable', 'Previous month folder no longer exists'); }
+    const ym = ymOk(tagOf(old, 'year') + '-' + tagOf(old, 'month'));
+    if (old.trashed || old.mimeType !== FOLDER || tagOf(old, 'bimeyar') !== 'month' || (old.parents || [])[0] !== own.customer || !ym || target === own.month) {
+      throw err('undo_unavailable', 'Previous month folder is not available for this customer');
+    }
+    monthPlateConflict(target, f);
+    const moved = Drive.Files.update({ appProperties: { year: tagOf(old, 'year'), month: tagOf(old, 'month'), mmf: null, mmo: null, mmb: null } }, own.id, null,
+      { addParents: target, removeParents: own.month, fields: FIELDS });
+    Logger.log('vehicleMonthUndo ' + JSON.stringify({ id: own.id, from: own.month, to: target }));
+    return toVehicle(moved, own.customer, ym, vehicleSlots(own.id, false));
+  });
+}
+function monthPlateConflict(target, f) {
+  const key = plateKey(parseObj(f.description).plate || tagOf(f, 'plate') || f.name);
+  const siblings = listAll("'" + target + "' in parents and " + tagQuery('vehicle'));
+  if (siblings.some(v => v.id !== f.id && v.mimeType === FOLDER && plateKey(parseObj(v.description).plate || tagOf(v, 'plate') || v.name) === key)) {
+    throw err('conflict', 'Plate already exists in target month');
+  }
 }
 
 function toVehicle(f, customerId, ym, folders) {
@@ -2533,18 +2584,18 @@ function invoicePdf(inv, dateFmt) {
   }
 }
 
-/* ============================ AI (Claude first, Gemini as fallback) ============================ */
+/* ============================ AI (Claude first, Gemini only with per-request consent) ============================ */
 
 /** Gemini key (fallback). */
 function aiKey() { return PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || ''; }
 /** Claude key (v4.4). Only read here; never logged, never sent to the app. */
 function claudeKey() { return PropertiesService.getScriptProperties().getProperty('CLAUDE_API_KEY') || ''; }
 
-/** The models to try, in order: Claude (if its key is set and it can read every file), then the Gemini models. */
-function aiChain(files) {
+/** Claude first; Gemini models are eligible only with explicit consent for this request. */
+function aiChain(files, allowGemini) {
   const chain = [];
   if (claudeKey() && files.every(f => CLAUDE_MIMES.test(String(f.mime || '')))) chain.push({ prov: 'claude', id: CLAUDE_MODEL });
-  if (aiKey()) AI_MODELS.forEach(m => chain.push(Object.assign({ prov: 'gemini' }, m)));
+  if (allowGemini === true && aiKey()) AI_MODELS.forEach(m => chain.push(Object.assign({ prov: 'gemini' }, m)));
   return chain;
 }
 
@@ -2552,7 +2603,7 @@ function aiChain(files) {
  * Claude gets NO strict json_schema: a schema with this many fields gives "compiled grammar is too large" (400).
  * The JSON shape is written in the prompt instead (AI_PROMPT_CLAUDE), and the reply is parsed (claudeParse) and
  * normalized (claudeNormalize) into exactly the structure Gemini returns. A reply that cannot be parsed counts as
- * a Claude failure, so Gemini is used.
+ * a Claude failure; Gemini is used only with consent.
  */
 
 /** The first complete {...} block of a reply (```json fences and text around it are ignored). null = none. */
@@ -2588,7 +2639,15 @@ function claudeNormalize(o) {
     c = isFinite(c) ? Math.min(1, Math.max(0, c)) : 0;
     fields[k] = v ? { value: v, confidence: c } : { value: null, confidence: 0 };
   });
-  return { docType: docType, docName: typeof o.docName === 'string' ? o.docName : '', slot: slot, fields: fields };
+  return Object.assign({ docType: docType, docName: typeof o.docName === 'string' ? o.docName : '', slot: slot, fields: fields }, aiSuggestions(o));
+}
+
+/** Whitelist suggestions from either provider; no writes or automatic classification. */
+function aiSuggestions(o) {
+  const ptype = ['motor', 'nonmotor', 'prb'].indexOf(o.ptype) >= 0 ? o.ptype : '';
+  const nmtype = ptype === 'nonmotor' && ['carrier', 'cargo', 'fire', 'pa', 'liability', 'other'].indexOf(o.nmtype) >= 0 ? o.nmtype : '';
+  const cslot = ['id', 'cert'].indexOf(o.cslot) >= 0 ? o.cslot : '';
+  return { ptype, nmtype, cslot };
 }
 
 /** Request body for Claude: the files as document / image blocks, then the prompt. Effort low, no output format. */
@@ -2666,9 +2725,12 @@ function aiSchema() {
       docType: { type: 'string', enum: ['policy', 'prb', 'registration', 'id_card', 'receipt', 'other'], description: 'policy = insurance policy or schedule; prb = Thai compulsory motor insurance (พ.ร.บ.), recognised when the title is "ตารางกรมธรรม์ประกันภัยคุ้มครองผู้ประสบภัยจากรถ" (THE SCHEDULE / RECEIPT / TAX INVOICE); registration = vehicle registration book; id_card = ID card, passport or driving licence; receipt = payment receipt, transfer slip or invoice' },
       docName: { type: 'string', description: 'Short Thai name of this document. Use one of: ' + AI_DOC_NAMES.join(', ') + '. If none fits, a short Thai name of the document as it calls itself.' },
       slot: { type: 'string', enum: VFILE_SLOTS.concat(['unknown']), description: AI_SLOT_HELP },
+      ptype: { type: 'string', enum: ['motor', 'nonmotor', 'prb', ''] },
+      nmtype: { type: 'string', enum: ['carrier', 'cargo', 'fire', 'pa', 'liability', 'other', ''] },
+      cslot: { type: 'string', enum: ['id', 'cert', ''] },
       fields: { type: 'object', properties: props, required: Object.keys(AI_FIELDS) },
     },
-    required: ['docType', 'docName', 'slot', 'fields'],
+    required: ['docType', 'docName', 'slot', 'ptype', 'nmtype', 'cslot', 'fields'],
   };
 }
 
@@ -2676,6 +2738,8 @@ const AI_PROMPT = [
   'You read Thai car-insurance documents for an insurance agency (policies, vehicle registration books, ID cards, payment receipts). Text may be Thai or English.',
   'Extract the fields of the JSON schema from the attached pages (all pages belong to ONE document).',
   'STRICT RULES:',
+  'Insurance suggestions: ptype = motor for voluntary motor insurance, nonmotor for other insurance, prb for Thai compulsory motor insurance, or "" if not a policy or unclear. nmtype only when ptype = nonmotor: carrier (carrier liability), cargo (goods in transit), fire, pa (personal accident), liability (other liability), other; otherwise "".',
+  'Customer document suggestion: cslot = id for a Thai ID card or passport copy of the customer; cert for a company registration certificate (หนังสือรับรองบริษัท); "" otherwise. Do not classify vehicle registration or a driving licence as a customer ID copy.',
   '1. Only return a value when it is clearly printed in the document. If a field is missing, unreadable or you are unsure what it is, return value null. NEVER guess, infer or invent data.',
   '2. Copy names, numbers and plates exactly as printed. Convert Thai digits (๐-๙) to 0-9.',
   '3. Dates: return YYYY-MM-DD but keep the YEAR NUMBER EXACTLY AS PRINTED (for example a Buddhist year 2569 stays 2569). Do not convert eras.',
@@ -2697,7 +2761,7 @@ const AI_PROMPT_CLAUDE = [
   AI_PROMPT,
   '',
   'ANSWER FORMAT: Reply with ONLY one JSON object, no markdown, no code fences, no text before or after it. Shape:',
-  '{"docType": "...", "docName": "...", "slot": "...", "fields": {"<key>": {"value": "..." or null, "confidence": 0.0-1.0}, ...}}',
+  '{"docType": "...", "docName": "...", "slot": "...", "ptype": "motor|nonmotor|prb|", "nmtype": "carrier|cargo|fire|pa|liability|other|", "cslot": "id|cert|", "fields": {"<key>": {"value": "..." or null, "confidence": 0.0-1.0}, ...}}',
   '- docType: one of policy, prb, registration, id_card, receipt, other (policy = insurance policy or schedule; ' +
   'prb = Thai compulsory motor insurance (พ.ร.บ.), recognised when the title is "ตารางกรมธรรม์ประกันภัยคุ้มครองผู้ประสบภัยจากรถ" (THE SCHEDULE / RECEIPT / TAX INVOICE); ' +
   'registration = vehicle registration book; id_card = ID card, passport or driving licence; receipt = payment receipt, transfer slip or invoice).',
@@ -2707,6 +2771,7 @@ const AI_PROMPT_CLAUDE = [
 ].concat(Object.keys(AI_FIELDS).map(k => '  ' + k + ': ' + AI_FIELDS[k])).join('\n');
 
 function aiExtract(req) {
+  const allowGemini = req.allowGemini === true;
   const files = (req.files || []).slice(0, 8);
   if (!files.length) throw err('bad_request', 'No file');
   if (!claudeKey() && !aiKey()) throw err('ai_nokey', 'CLAUDE_API_KEY / GEMINI_API_KEY is not set in Script Properties');
@@ -2719,8 +2784,7 @@ function aiExtract(req) {
   });
   if (bytes > AI_MAX_BYTES) throw err('too_big', 'Files are too large for reading');
   parts.push({ text: AI_PROMPT });
-  const chain = aiChain(files);
-  if (!chain.length) throw err('bad_request', 'This photo type cannot be read. Use JPEG or PNG.');   // only Claude is set up and a file is HEIC
+  const chain = aiChain(files, allowGemini);
   const keys = { claude: claudeKey(), gemini: aiKey() };
   const payloadFor = m => m.prov === 'claude' ? claudeBody(
     files.map(f => f.mime === 'application/pdf'
@@ -2735,7 +2799,7 @@ function aiExtract(req) {
   const t0 = Date.now(), attempts = [];
   const cache = CacheService.getScriptCache(), ck = aiCacheKey(files);
   let last = null;   // last error: { busy, code, msg }
-  let mine = false;  // this request runs the Gemini calls (and must clear the "running" mark)
+  let mine = false;  // this request runs provider calls (and must clear the "running" mark)
   try {
     // 1) same files read in the last 10 minutes (for example the app gave up waiting): answer at once
     const hit = aiCached(cache, ck);
@@ -2751,7 +2815,8 @@ function aiExtract(req) {
       if (r) { attempts.push({ prov: r.prov || 'gemini', model: r.model, status: 'joined', ms: Date.now() - t0 }); return Object.assign(r, { cached: true }); }
       if (Date.now() - t0 >= AI_JOIN_MS - 5000) throw err('ai_busy', 'Google AI is busy right now');
     }
-    // 3) ask Claude, then Gemini (aiChain); the clock for new attempts starts now
+    if (!chain.length) throw err('claude_failed', !claudeKey() ? 'Claude is not configured' : 'Claude cannot read this file type');
+    // 3) ask Claude, then Gemini only if allowed (aiChain); the clock starts now
     cache.put(ck + ':run', '1', 360);
     mine = true;
     const t1 = Date.now();
@@ -2772,7 +2837,7 @@ function aiExtract(req) {
         attempts.push({ prov: m.prov, model: m.id, status: r.status, ms: r.ms, tokens: r.tokens || 0 });
         if (r.out) {
           const slot = VFILE_SLOTS.indexOf(String(r.out.slot || '')) >= 0 ? String(r.out.slot) : '';
-          const res = { docType: r.out.docType || 'other', docName: String(r.out.docName || '').slice(0, 60), slot: slot, fields: r.out.fields || {}, prov: m.prov, model: m.id, tries: attempts.length };
+          const res = Object.assign({ docType: r.out.docType || 'other', docName: String(r.out.docName || '').slice(0, 60), slot: slot, fields: r.out.fields || {}, prov: m.prov, model: m.id, tries: attempts.length }, aiSuggestions(r.out));
           try { cache.put(ck + ':res', JSON.stringify(res), AI_CACHE_S); } catch (e) { }   // kept even if the app stopped waiting
           return res;
         }
@@ -2784,12 +2849,16 @@ function aiExtract(req) {
       }
       if (left() < AI_MIN_LEFT_MS) break;
     }
+    if (!allowGemini) throw err('claude_failed', (last && last.msg) || 'Claude could not read this document');
     if (busy) throw err('ai_busy', 'The AI is busy right now');
     if (fatal && last && last.fatal) throw err(fatal.code, fatal.msg);   // every provider tried had a bad key
     throw err('ai_error', (last && last.msg) || 'The AI could not read this document');
+  } catch (e) {
+    if (e.code === 'claude_failed') attempts.push({ prov: 'claude', model: CLAUDE_MODEL, status: 'claude_failed', ms: Date.now() - t0 });
+    throw e;
   } finally {
     if (mine) try { cache.remove(ck + ':run'); } catch (e) { }
-    const base = { at: new Date().toISOString(), files: files.length, kb: Math.round(bytes / 1024) };
+    const base = { at: new Date().toISOString(), files: files.length, kb: Math.round(bytes / 1024), allowGemini };
     aiLog(attempts.map((a, i) => Object.assign({}, base, a, { try: i + 1, of: attempts.length, totalMs: Date.now() - t0 })));
   }
 }
@@ -2797,7 +2866,7 @@ function aiExtract(req) {
 /** Cache key for a set of files: SHA-256 of their types and contents (the hash is not logged). */
 function aiCacheKey(files) {
   const d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, files.map(f => f.mime + ':' + f.data).join('|'));
-  return 'ai7_' + Utilities.base64EncodeWebSafe(d).replace(/=+$/, '');   // ai7: v4.5.3 prompt (branchCode, cswText); never mixed with older cached answers
+  return 'ai8_' + Utilities.base64EncodeWebSafe(d).replace(/=+$/, '');   // v5.3 insurance/customer document suggestions
 }
 function aiCached(cache, ck) {
   try { const v = cache.get(ck + ':res'); return v ? JSON.parse(v) : null; } catch (e) { return null; }

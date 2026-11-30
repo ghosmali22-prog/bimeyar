@@ -4,6 +4,7 @@ import { API_URL, MAX_UPLOAD_MB } from './config.js';
 import { getToken, drop } from './auth.js';
 import * as device from './device.js';
 import { VFIELDS } from './vehicles.js';
+import { withConsent } from './aiconsent.js';
 
 export class ApiError extends Error {
   constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); if (code === 'auth') this.auth = true; }
@@ -178,7 +179,9 @@ export class ApiStore {
 
   // AI (editor+). The backend starts its last AI attempt (Claude or Gemini) within 45 s and is normally done by ~225 s; 240 s leaves
   // room for the upload. A result that comes later is cached in the backend for 10 min ("Try again" gets it at once).
-  aiExtract(files) { return call('aiExtract', { files }, null, 240000); }
+  aiExtract(files) { return withConsent(extra => call('aiExtract', { files, ...extra }, null, 240000)); }
+  vehicleMonthMove(vehicleId, ym) { return call('vehicleMonthMove', { vehicleId, ym }); }
+  vehicleMonthUndo(vehicleId) { return call('vehicleMonthUndo', { vehicleId }); }
 
   // Device password (v3.3). A new device session needs the Google ID token, never the device session.
   createDeviceSession(name, replace) { return googleCall('createDeviceSession', { name, replace: replace || '' }); }

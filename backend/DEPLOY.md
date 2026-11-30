@@ -210,6 +210,25 @@ No new scopes (`appsscript.json` unchanged), no `setup` run, no Script property 
 4. Rollback: Manage deployments → edit → **Version 20** → Deploy; frontend tag **`v5.1.3-stable`**. Saved files stay
    in Drive; the old frontend ignores the optional tags.
 
+## v5.3.0 update (Claude only unless allowed, month folder check) = Version 22 (pending deploy)
+
+`aiExtract` calls Gemini only when the request carries `allowGemini: true` (the app sends it only after the user taps
+**Use Gemini this time** for that one document). Otherwise a Claude failure returns `claude_failed` and Gemini is never
+called. New admin actions `vehicleMonthMove` / `vehicleMonthUndo` (one plate folder, own customer only, under the lock).
+The AI also suggests `ptype` / `nmtype` / `cslot`. No new scopes (`appsscript.json` unchanged), no `setup` run, no
+Script property to add. Keep `CLAUDE_API_KEY` and `GEMINI_API_KEY` as they are.
+
+1. Rollback tag `v5.2.0-stable` already exists on `main`. Merge the frontend first: v5.3 works with Version 21
+   (which still falls back to Gemini silently and has no month move: the "Move" button then shows an error).
+2. Paste the updated `Code.gs` → **Deploy → Manage deployments → edit (pencil) → Version: New version**, description
+   `v5.3.0 AI fixes` → **Deploy** (Version 22). Same deployment, same `/exec` URL.
+3. Test (owner's account): Smart upload a synthetic PDF → Claude reads it; Settings → **Check month folders** → Move one
+   test vehicle → check in Drive that only the plate folder moved → Undo. To see the Claude dialog, temporarily rename
+   Script property `CLAUDE_API_KEY` (e.g. to `CLAUDE_API_KEY_OFF`), upload, check the dialog appears every time and
+   **Use Gemini this time** reads only that file; then rename it back.
+4. Rollback: Manage deployments → edit → **Version 21** → Deploy; frontend tag **`v5.2.0-stable`**. Moved plate folders
+   stay where they are (their tags `mmf`/`mmo`/`mmb` are ignored by older versions).
+
 ## AI usage log
 
 Every AI **attempt** is logged without any customer data (time, provider `prov` = `claude` / `gemini` (v4.4), model, status such as `ok` / `http503` /

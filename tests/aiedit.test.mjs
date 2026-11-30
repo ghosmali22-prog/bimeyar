@@ -28,7 +28,9 @@ eq(aiEditSuggest({ name: 'x.jpg' }, cust1, vehiclesOf(cust1, V), blur, today).co
 const photo = normalize({ docType: 'other', slot: '5.3', fields: {} });
 eq(aiEditSuggest({ name: 'IMG.jpg', vehicleId: 'V0', vslot: '1' }, cust1, vehiclesOf(cust1, V), photo, today), { slot: '5.3', vid: 'V0', add: null, name: '99-0063 - สมมติชัย ทรานสปอร์ต(11) - รูปรถ.jpg', conf: 'mid' }, 'photo without plate: keeps its vehicle, folder 5.3');
 const renew = aiEditSuggest({ name: 'p.pdf', vehicleId: 'V0', vslot: '1' }, cust1, vehiclesOf(cust1, V), ai({ ...pol('99-0063'), contractDate: '2026-11-05', policyExpiry: '2027-11-05' }), today);
-eq([renew.vid, renew.add], ['', { plate: '99-0063', ym: '2026-11' }], 'policy of the next year -> "Add vehicle" in the new month');
+eq([renew.vid, renew.add], ['V0', null], 'later contract date keeps the vehicle in its coverage-start month');
+const coverageRenewal = aiEditSuggest({ name: 'p.pdf', vehicleId: 'V0', vslot: '1' }, cust1, vehiclesOf(cust1, V), ai({ ...pol('99-0063'), policyStart: '2026-11-05', policyExpiry: '2027-11-05' }), today);
+eq([coverageRenewal.vid, coverageRenewal.add], ['', { plate: '99-0063', ym: '2026-11' }], 'coverage starts next year -> "Add vehicle" in the new month');
 
 /* ================= backend ================= */
 const { B, Drive, props } = loadBackend('ACTIONS, descSplit');

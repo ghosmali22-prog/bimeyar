@@ -1,6 +1,6 @@
 // Vehicles and their Drive folders (v4). Pure functions (no DOM), also used by tests/vehicles.test.mjs.
 //
-//   customer → month ("07 July 2026", month of the contract date) → plate ("99-0016") → 1, 2, 3, 4, 5 (5.1–5.5 inside 5)
+//   customer → month ("07 July 2026", month of coverage start) → plate → 1, 2, 3, 4, 5 (5.1–5.5 inside 5)
 //
 // A vehicle record = one plate folder in one month: the same plate renewed next year is a new record in that year's
 // month. Customers from before v4 keep their single plate/policy in the customer details: they are shown as
@@ -48,8 +48,17 @@ export function ymOf(...dates) {
   }
   return '';
 }
-/** Month of a NEW vehicle: contract date, else policy start, else the day it is added. */
-export const ymForVehicle = (v, added) => ymOf(v?.contractDate, v?.policyStart, added);
+/** Month of a NEW vehicle: policy start, else contract date, else the day it is added. */
+export const ymForVehicle = (v, added) => ymOf(v?.policyStart, v?.contractDate, added);
+/** Read-only month audit. Pass the app's vehOf callback, or the flat vehicle records. */
+export function monthMismatches(customers, source = c => c.vehicles || []) {
+  const get = typeof source === 'function' ? source : c => vehiclesOf(c, source);
+  return customers.flatMap(c => get(c).flatMap(v => {
+    const want = ymOf(v.policyStart);
+    return !v.id || v.legacy || v.id.startsWith('L:') || !want || v.ym === want ? []
+      : [{ cid: c.id, cname: c.name || '', vid: v.id, plate: v.plate || '', ym: v.ym, want }];
+  })).sort((a, b) => a.cname.localeCompare(b.cname) || a.plate.localeCompare(b.plate));
+}
 /** Drive folder name: "07 July 2026" */
 export const ymFolder = ym => ym ? `${ym.slice(5, 7)} ${MONTHS[+ym.slice(5, 7) - 1]} ${ym.slice(0, 4)}` : '';
 /** "July 2026" (search results, cards) */
@@ -74,7 +83,7 @@ export function legacyVehicle(c) {
   const v = { id: 'L:' + c.id, legacy: true, customerId: c.id, plate, folders: {} };
   for (const k of LEGACY_KEYS) v[k] = c[k] || '';
   if (!v.brand && !v.model && c.car) v.model = c.car;
-  v.ym = ymOf(c.contractDate, c.policyStart, c.createdAt) || ymOf(new Date().toISOString());
+  v.ym = ymForVehicle(c, c.createdAt) || ymOf(new Date().toISOString());
   return v;
 }
 /** All vehicle records of a customer + the legacy one while no record has its plate in its month. Newest month first. */
@@ -183,7 +192,7 @@ export const allVehicles = (customers, vehicles) => customers.flatMap(c => vehic
 export function findVehicle(v, slot, list) {
   const vin = vinKey(v.vin), pk = plateKey(v.plate);
   const same = list.filter(x => (vin.length >= 6 && vinKey(x.vin) === vin) || (pk.length >= 3 && plateKey(x.plate) === pk));
-  const ym = ymOf(v.contractDate, v.policyStart);
+  const ym = ymForVehicle(v);
   if (!same.length) return pk.length >= 3 ? { vid: '', add: true, ym, conf: 'high' } : list.length === 1 ? { vid: list[0].id, conf: 'low' } : { vid: '', conf: 'none' };
   if (ym) {
     const exact = same.find(x => x.ym === ym);
@@ -247,7 +256,7 @@ export function movePlan(c, files, vehicles, invoices = [], today = new Date().t
     const known = plate ? list.filter(v => plateKey(v.plate) === plateKey(plate)) : [];
     if (known.length) plate = plateOnly(known[0].plate);
     const L = list.find(v => v.legacy && plateKey(v.plate) === plateKey(plate));
-    const ym = (L || known[0])?.ym || ymOf(c.contractDate, c.policyStart, f.at, f.createdAt);
+    const ym = (L || known[0])?.ym || ymOf(c.policyStart, c.contractDate, f.at, f.createdAt);
     rows.push({ id: f.id, cid: c.id, old: f.name, from: f.folder || '', slot: slotForOld(f, today), plate, ym, keep: !!plateFromName(f.name) || !!f.invoice, on: true });
   }
   return rows;
@@ -284,7 +293,7 @@ export const needsAiRead = (f, slot) => !plateFromName(f.name) && /pdf/i.test(St
  *  - the customer's own details: plate + contract date / policy start (src 'customer'),
  *  - plates and months in pattern file names (src 'name'), the year from the file's date,
  *  - what the AI read from policy PDFs without a plate in the name (src 'ai'): plate, chassis, dates.
- * One vehicle per plate. Its month: contract date -> policy start -> the (month) of a file name; the newest wins
+ * One vehicle per plate. Its month: policy start -> contract date -> the (month) of a file name; the newest wins
  * among equally good sources. Returns { vehicles: [{ key, plate, ym, src: [...], data }], assign: { fileId: key } }.
  * A file is assigned only when its own name or its own AI reading has a plate: no plate anywhere = "please choose".
  */
@@ -304,7 +313,7 @@ export function detectVehicles(c, files, vehicles = [], ai = {}) {
   if (c.plate) {
     const data = {};
     for (const k of LEGACY_KEYS) if (c[k]) data[k] = c[k];
-    add(plateOnly(c.plate, c.province), 'customer', ymOf(c.contractDate) || ymOf(c.policyStart), c.contractDate ? 1 : 2, data);
+    add(plateOnly(c.plate, c.province), 'customer', ymForVehicle(c), ymOf(c.policyStart) ? 1 : 2, data);
   }
   for (const f of files.filter(x => x.customerId === c.id && !x.vslot && !x.cslot)) {
     const p = plateFromName(f.name);
@@ -313,8 +322,8 @@ export function detectVehicles(c, files, vehicles = [], ai = {}) {
     if (!r?.plate) continue;
     const data = {};
     for (const k of VFIELDS) if (r[k] && k !== 'plate') data[k] = r[k];
-    const ym = ymOf(r.contractDate) || ymOf(r.policyStart);
-    assign[f.id] = add(plateOnly(r.plate, r.province), 'ai', ym, r.contractDate ? 1 : 2, data);
+    const ym = ymForVehicle(r);
+    assign[f.id] = add(plateOnly(r.plate, r.province), 'ai', ym, ymOf(r.policyStart) ? 1 : 2, data);
   }
   const out = [...V.values()].map(v => {
     const best = v.cands.sort((a, b) => a.rank - b.rank || b.ym.localeCompare(a.ym))[0];

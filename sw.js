@@ -2,9 +2,9 @@
 // Customer data never goes into this cache: API calls go to script.google.com (another origin) and are
 // never touched here, and only the files listed below are ever stored.
 // v5.2: pdf.js comes from cdnjs (another origin): never cached here; customer files are never cached either.
-const CACHE = 'bimeyar-v5.2.0';
+const CACHE = 'bimeyar-v5.3.0';
 const SHELL = ['./', 'index.html', 'css/app.css', 'css/print.css', 'js/glass.js', 'js/tabslide.js', 'js/motion.js', 'js/sections.js', 'js/viewer.js', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
-  'js/auth.js', 'js/assistant.js', 'js/demo.js', 'js/invoice.js', 'js/validate.js', 'js/ai.js', 'js/naming.js', 'js/device.js', 'js/vehicles.js', 'js/dates.js', 'js/prb.js', 'js/dash.js', 'js/appearance.js', 'manifest.webmanifest',
+  'js/auth.js', 'js/assistant.js', 'js/demo.js', 'js/invoice.js', 'js/validate.js', 'js/ai.js', 'js/aiconsent.js', 'js/aiask.js', 'js/naming.js', 'js/device.js', 'js/vehicles.js', 'js/dates.js', 'js/prb.js', 'js/dash.js', 'js/appearance.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'icons/favicon-64.png', 'assets/rich-mark-128.png', 'assets/rich-logo-320.png', 'assets/rich-mark-transparent.png', 'assets/rich-logo-transparent.png',
   // v5.1 built-in photo wallpapers (the owner's photos; app files, not customer data) and their picker thumbnails

@@ -82,8 +82,10 @@ export function loadBackend(extra = 'ACTIONS, descSplit') {
     }),
   };
   const gs = readFileSync(new URL('../backend/Code.gs', import.meta.url), 'utf8');
-  const B = new Function('Drive', 'PropertiesService', 'CacheService', 'DriveApp', 'LockService', 'Utilities', 'Session', `${gs}\nreturn { ${extra} };`)(Drive, PropertiesService, CacheService, DriveApp, LockService, Utilities, Session);
+  const logs = [];
+  const Logger = { log: value => logs.push(value) };
+  const B = new Function('Drive', 'PropertiesService', 'CacheService', 'DriveApp', 'LockService', 'Utilities', 'Session', 'Logger', `${gs}\nreturn { ${extra} };`)(Drive, PropertiesService, CacheService, DriveApp, LockService, Utilities, Session, Logger);
   const root = Drive.Files.create({ name: 'RICH INSURANSE', mimeType: FOLDER, appProperties: { bimeyar: 'root' } }).id;
   props.ROOT_ID = root;
-  return { B, Drive, props, cache, thumbs, root };
+  return { B, Drive, props, cache, thumbs, root, logs };
 }
