@@ -151,17 +151,19 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script deployment **Version 19** (v4.10.0 appearance, deployed 29 Nov 2026), same `/exec` URL.
-  Roll back: Manage deployments → edit → choose **Version 18** (v4.8.0). `backend/Code.gs` on `main` must stay identical
-  to Version 19 (compare before the next backend deploy). The v5.0.0 PR adds backend changes for **Version 20**
-  (see `backend/DEPLOY.md`; rollback = Version 19). Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
+- **Backend**: Apps Script deployment **Version 20** (v5.1.1 new design + backgrounds + customer folders, deployed
+  30 Nov 2026 14:55), same `/exec` URL. Roll back: Manage deployments → edit → choose **Version 19** (v4.10.0; roll back
+  the frontend to `v4.10.0-stable` together with it). `backend/Code.gs` on `main` must stay identical to Version 20
+  (compare before the next backend deploy). Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device
+  sessions), Version 17 = v4.7.x.
   Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
   Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v4.10.0 (`APP_VERSION` 4.10.0, SW cache `bimeyar-v4.10.0`); the v5.0.0 PR brings
-  `APP_VERSION` 5.0.0 / `bimeyar-v5.0.0`. Rollback tags of `main`: `v4.10.0-stable` (= v4.10.0, before the v5 redesign),
+- **Frontend**: `main` = v5.1.1 (`APP_VERSION` 5.1.1, SW cache `bimeyar-v5.1.1`, tag `v5.1.1`; PR #26 = v5.0.0 +
+  v5.1.0 + v5.1.1). Rollback: tag **`v4.10.0-stable`** (= v4.10.0, before the v5 redesign) + backend Version 19.
+  Older rollback tags of `main`:
   `v4.9.0-stable` (= v4.9.0), `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
   `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
   customer data from old commits/tests: commit ids before that date are no longer valid; use the tags. Never put real
