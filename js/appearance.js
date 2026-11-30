@@ -38,6 +38,23 @@ export function cleanPrefs(p = {}) {
   }
   return out;
 }
+/**
+ * v5.1.2 accent migration. Each theme owns its accent ('' = "From the theme"). A v4 account may still carry a v4
+ * accent (e.g. 'violet') that would sit on top of the Black + neon lime look. Settings saved by v5.1.2+ carry a marker;
+ * settings without it are v4 ones: their accent is dropped ONCE and saved once, an accent picked after that is kept.
+ * The backend keeps only whitelisted keys (prefsClean), so the marker uses the two v4-only keys v5 never reads:
+ * preset 'rose' + card 'solid' together (no backend change needed; only v4.10 would show them after a rollback).
+ */
+export const V5_MARK = { preset: 'rose', card: 'solid' };
+export const isV5Prefs = p => !!p && p.preset === V5_MARK.preset && p.card === V5_MARK.card;
+/** Settings as v5 saves them: cleaned + the marker. */
+export const markV5 = p => ({ ...cleanPrefs(p), ...V5_MARK });
+/** { prefs, changed }: changed = true when old settings were migrated and should be saved once. */
+export function migratePrefs(p) {
+  const c = cleanPrefs(p);
+  if (isV5Prefs(c)) return { prefs: c, changed: false };
+  return { prefs: { ...c, accent: '', ...V5_MARK }, changed: true };
+}
 export const DEFAULTS = cleanPrefs({});
 export const GLASS_DEFAULTS = Object.fromEntries(GLASS_KEYS.map(k => [k, PREF_NUMS[k][2]]));
 
@@ -117,7 +134,7 @@ export function applyLook(l, doc = globalThis.document) {
   const m = doc.querySelector?.('meta[name=theme-color]'); if (m) m.setAttribute('content', PAGE_BG[sc][th]);
 }
 export function cachedPrefs() {
-  try { return cleanPrefs(JSON.parse(localStorage.getItem(PREFS) || '{}')); } catch { return { ...DEFAULTS }; }
+  try { return migratePrefs(JSON.parse(localStorage.getItem(PREFS) || '{}')).prefs; } catch { return markV5(DEFAULTS); }
 }
 
 /* ---------- wallpapers (generated, like the approved glass lab) ---------- */

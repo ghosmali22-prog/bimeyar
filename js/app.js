@@ -500,7 +500,7 @@ function saveLookSoon() {
   if (store?.prefsSave && S.mode === 'cloud' && !S.gate) lookTimer = setTimeout(() => store.prefsSave(S.look).then(() => toast(t('look.saved'))).catch(handleError), 900);
 }
 function setLook(p, redraw = true) {
-  S.look = look.cleanPrefs(p);
+  S.look = look.markV5(p);   // v5.1.2: everything saved from Settings carries the v5 marker (the accent is then kept)
   applyLook();
   if (redraw && $('.sheet [data-act="look"]')) settingsSheet();
   saveLookSoon();
@@ -508,7 +508,8 @@ function setLook(p, redraw = true) {
 function syncPrefs(store) {
   store.prefsGet?.().then(p => {
     if (store !== S.store) return;
-    const c = look.cleanPrefs(p);
+    const { prefs: c, changed } = look.migratePrefs(p);   // v5.1.2: a v4 accent is dropped once and saved once
+    if (changed && store.prefsSave && S.mode === 'cloud' && !S.gate) store.prefsSave(c).catch(() => { });
     if (c.wall === 'photo') loadBg(store);
     if (JSON.stringify(c) === JSON.stringify(S.look)) return;
     S.look = c; applyLook();
@@ -3474,7 +3475,7 @@ let qT;
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.gk) {   // v5.0 glass sliders: live, saved a moment after the last move
-    const k = el.dataset.gk; S.look = look.cleanPrefs({ ...S.look, [k]: el.value }); applyLook();
+    const k = el.dataset.gk; S.look = look.markV5({ ...S.look, [k]: el.value }); applyLook();
     const o = $('#go-' + k); if (o) o.textContent = glassVal(k, S.look[k]);
     saveLookSoon(); return;
   }

@@ -1,6 +1,6 @@
 // v5.0 liquid glass renderer and sliding tabs: the pure parts (no browser needed).
 // Run: node tests/glass.test.mjs
-import { pickRects, effectiveBezel, MAX_RECTS } from '../js/glass.js';
+import { pickRects, effectiveBezel, MAX_RECTS, canvasBox, rectOnCanvas } from '../js/glass.js';
 import { springStep, stretchOf, nearest } from '../js/tabslide.js';
 import * as A from '../js/appearance.js';
 
@@ -20,6 +20,21 @@ eq(effectiveBezel(32, 36, 200, 100), 32, 'big card: the chosen bezel');
 eq(effectiveBezel(32, 20, 200, 100), 20, 'never wider than the corner radius');
 eq(Math.round(effectiveBezel(32, 22, 100, 22) * 10) / 10, 15.4, 'a pill: 70 % of its half height');
 eq(effectiveBezel(32, 0, 10, 1), 2, 'minimum 2 px');
+
+/* v5.1.2: canvases are sized from their own box (no scrollbar), rects are relative to that box */
+{
+  // measured live: innerWidth 581, canvas (clientWidth) 566 -> a 15 px scrollbar
+  const box = canvasBox({ left: 0, top: 0, width: 566, height: 800 }, 566, 800);
+  eq(box, { x: 0, y: 0, w: 566, h: 800 }, 'box = the canvas rect, not innerWidth');
+  const W = 566 * 2, H = 800 * 2, btn = { left: 500, top: 12, width: 44, height: 44 };
+  eq(rectOnCanvas(btn, box, W, H), [1000, 24, 88, 88], 'a top-bar button maps 1:1 (dpr 2), no squeeze, no shift');
+  eq(canvasBox({ left: 0, top: 0, width: 0, height: 0 }, 566, 700), { x: 0, y: 0, w: 566, h: 700 }, 'empty rect -> documentElement.clientWidth / clientHeight');
+  eq(canvasBox(null, 0, 0), { x: 0, y: 0, w: 1, h: 1 }, 'never zero');
+  eq(rectOnCanvas({ left: 30, top: 70, width: 10, height: 10 }, { x: 10, y: 20, w: 100, h: 100 }, 200, 200), [40, 100, 20, 20], 'offset canvas box');
+  const { readFileSync } = await import('node:fs'); const src = readFileSync(new URL('../js/glass.js', import.meta.url), 'utf8').replace(/\/\/.*|\/\*[\s\S]*?\*\//g, '');
+  eq(/innerWidth|innerHeight/.test(src), false, 'glass.js never sizes from innerWidth / innerHeight');
+  eq(/new ResizeObserver[\s\S]{0,80}observe\(document\.documentElement\)/.test(src), true, 'redraws when the scrollbar appears / disappears');
+}
 
 /* spring: reaches the target, overshoots a little (iOS feel), stretch grows with speed */
 let x = 0, v = 0, peak = 0;

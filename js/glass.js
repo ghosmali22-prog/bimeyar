@@ -23,6 +23,20 @@ export function pickRects(items, max = MAX_RECTS) {
 }
 /** Pure mirror of the shader: the bezel never exceeds the corner radius nor 70 % of the half height (keeps shapes round). */
 export function effectiveBezel(bezel, radius, halfW, halfH) { return Math.max(2, Math.min(bezel, radius, Math.min(halfW, halfH) * 0.7)); }
+/**
+ * Pure (v5.1.2): the box the canvases really cover, in CSS px. #wall / #glass are `position: fixed; width: 100%`, so they
+ * are as wide as the page WITHOUT the scrollbar (clientWidth), not innerWidth. rect = the canvas getBoundingClientRect();
+ * when it is empty (not laid out yet) the fallback is document.documentElement.clientWidth / clientHeight.
+ */
+export function canvasBox(rect, clientW, clientH) {
+  if (rect && rect.width >= 1 && rect.height >= 1) return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+  return { x: 0, y: 0, w: Math.max(1, clientW || 1), h: Math.max(1, clientH || 1) };
+}
+/** Pure (v5.1.2): an element rect (CSS px, viewport) → device px of a W × H canvas that covers `box`. */
+export function rectOnCanvas(b, box, W, H) {
+  const sx = W / box.w, sy = H / box.h;
+  return [(b.left - box.x) * sx, (b.top - box.y) * sy, b.width * sx, b.height * sy];
+}
 
 const VS = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
 const BLUR = 'precision mediump float;uniform sampler2D t;uniform vec2 d,res;void main(){vec2 uv=gl_FragCoord.xy/res;vec4 c=vec4(0.);float s=0.;for(int i=-10;i<=10;i++){float f=float(i);float w=exp(-f*f/32.);c+=texture2D(t,uv+d*f)*w;s+=w;}gl_FragColor=c/s;}';
@@ -66,7 +80,7 @@ gl_FragColor=vec4(col,1.);}`;
 
 const G = {
   on: false, gl: null, cv: null, wall: null, prog: null, blurProg: null, loc: {}, texA: null, texB: null, texC: null, fbB: null, fbC: null,
-  W: 0, H: 0, dpr: 1, raf: 0, until: 0, dirtyWall: true, dirtyBlur: true, marked: new Set(),
+  W: 0, H: 0, dpr: 1, box: { x: 0, y: 0, w: 1, h: 1 }, raf: 0, until: 0, dirtyWall: true, dirtyBlur: true, marked: new Set(),
   P: { ...GLASS_DEFAULTS, gtint: 'white' }, quality: 'liquid', wallOpt: { id: 'neon', scheme: 'dark', photo: null },
 };
 const root = () => document.documentElement;
@@ -104,7 +118,10 @@ function setupGL() {
 
 function resize() {
   G.dpr = Math.min(2, globalThis.devicePixelRatio || 1);
-  const w = Math.max(2, Math.round(innerWidth * G.dpr)), h = Math.max(2, Math.round(innerHeight * G.dpr));
+  // measured from the canvas itself (#wall is always laid out; #glass is display:none in Simple mode), never innerWidth
+  const de = document.documentElement;
+  G.box = canvasBox(G.wall.getBoundingClientRect(), de.clientWidth, de.clientHeight);
+  const w = Math.max(2, Math.round(G.box.w * G.dpr)), h = Math.max(2, Math.round(G.box.h * G.dpr));
   if (w === G.W && h === G.H && G.fbB) return;
   G.W = w; G.H = h;
   G.wall.width = w; G.wall.height = h;
@@ -136,17 +153,17 @@ function blurPass() {
   G.dirtyBlur = false;
 }
 
-function visible(el, vw, vh) {
+function visible(el, box) {
   const b = el.getBoundingClientRect();
-  if (b.width < 4 || b.height < 4 || b.bottom <= 0 || b.right <= 0 || b.top >= vh || b.left >= vw) return null;
+  if (b.width < 4 || b.height < 4 || b.bottom <= box.y || b.right <= box.x || b.top >= box.y + box.h || b.left >= box.x + box.w) return null;
   if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
   return b;
 }
 
 function collect() {
-  const vw = innerWidth, vh = innerHeight, items = [];
+  const items = [];
   for (const el of document.querySelectorAll('[data-glass]')) {
-    const b = visible(el, vw, vh); if (!b) continue;
+    const b = visible(el, G.box); if (!b) continue;
     items.push({ el, b, pri: +el.dataset.glass || 5, area: b.width * b.height });
   }
   return pickRects(items);
@@ -170,8 +187,8 @@ function frame(now) {
     const gl = G.gl, d = G.dpr, list = collect(), Rv = new Float32Array(64), Ra = new Float32Array(16);
     list.forEach((x, i) => {
       const b = x.b, rs = getComputedStyle(x.el).borderTopLeftRadius, rv = rs.endsWith('%') ? parseFloat(rs) / 100 * b.width : parseFloat(rs) || 0;
-      Rv.set([b.left * d, b.top * d, b.width * d, b.height * d], i * 4);
-      Ra[i] = Math.min(rv, b.width / 2, b.height / 2) * d;
+      Rv.set(rectOnCanvas(b, G.box, G.W, G.H), i * 4);   // relative to the canvas box, not the window (scrollbar)
+      Ra[i] = Math.min(rv, b.width / 2, b.height / 2) * (G.W / G.box.w);
     });
     mark(list);
     gl.useProgram(G.prog); gl.viewport(0, 0, G.W, G.H);
@@ -213,6 +230,8 @@ export function initGlass({ canvas, wall }) {
   addEventListener('scroll', () => invalidate(120), opt);
   addEventListener('resize', () => invalidate(200), { passive: true });
   globalThis.visualViewport?.addEventListener('resize', () => invalidate(200), { passive: true });
+  // v5.1.2: a scrollbar appearing / disappearing changes the canvas width without a window resize event
+  if (globalThis.ResizeObserver) { const ro = new ResizeObserver(() => invalidate(200)); ro.observe(document.documentElement); ro.observe(wall); }
   document.addEventListener('transitionrun', () => invalidate(700), opt);
   document.addEventListener('animationstart', () => invalidate(1100), opt);
   document.addEventListener('visibilitychange', () => invalidate());
