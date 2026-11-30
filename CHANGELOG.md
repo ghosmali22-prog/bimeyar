@@ -1,5 +1,72 @@
 # Changelog
 
+## v5.1.1 (2026-11-30) — photo wallpapers
+
+- The owner's photos in `assets/wallpapers/` are built-in wallpapers next to the generated ones: **Sky, Meadow, Moss
+  layers, Moss tiles, Glowing forest** (`wall` ids `sky`, `meadow`, `moss-layers`, `moss-tiles`, `glow-forest`,
+  whitelisted in `js/appearance.js` and `backend/Code.gs`). "My own photo" and Neon etc. stay.
+- Default per theme: Black & Lime = Moss layers, White & Blue = Sky, RICH Gold = Meadow, Graphite = Glowing forest.
+- Drawn "cover" (centre crop) into the glass wallpaper; loaded only when chosen, kept in memory, in the service-worker
+  app-shell list; Settings → Background shows the `-thumb` pictures.
+- Readability: the average brightness of the drawn photo decides a soft dark veil (dark scheme) or light veil (light
+  scheme), also for your own photo; text straight on the wallpaper gets a soft shadow.
+
+## v5.1.0 (2026-11-30) — dashboard and case file as in the approved design
+
+- **Dashboard** (`design-ref/1-dashboard-desktop.png`, `2-dashboard-phone.png`): time-based greeting with the first name,
+  date and "N things need your attention"; New customer + Smart upload. Exactly three equal chart cards, each opening its
+  own page: **Quotations** (Coming soon, `#quotations`), **Payments due** (this month, overdue pill, Now + weekly bars;
+  page `#payments` grouped overdue / 7 days / later, "Paid" kept), **Policies expiring** (Motor + Non‑Motor + พ.ร.บ.
+  within 30 days, expired pill, stacked bar + legend; the Renewals page now lists all three types grouped expired /
+  7 / 30 days). Phone: swipe carousel with dots.
+- Removed from the dashboard: the title, the overdue chip, the wide payments chart, the four stat cards (storage numbers
+  moved to Settings → All files) and the filter row.
+- **Customers panel**: count, search, All / Expiring / Expired chips, round +; rows numbered, no file count.
+- **Case file**: big profile photo with camera badge (tap to change), name + status pill, chips (vehicles, nickname,
+  phone), "…" menu (total files, folder size, policy expiry, invoice, camera, AI), edit, Upload file. **Customer box**
+  "saved once for all vehicles" with the customer details and three **customer-level folders** (ID card, company
+  certificate, Non‑Motor of the customer). **Vehicles N** with month chips as a filter; one list of vehicle cards with
+  type chips (Motor / Non‑Motor / พ.ร.บ.); the selected one is open with a lime border and the folder grid (3 columns,
+  2 on the phone); folders with files are green with a count, empty ones dim. Phone: the case file is its own screen with
+  "‹ Customers".
+- Smart upload / AI: an ID card or a company certificate is suggested for the customer-level folder (shown on the
+  review screen first; the folder can be changed).
+- **Backend (additive, same Version 20 as v5.0)**: customer folder → `00 เอกสารลูกค้า` (`bimeyar='cdocs'`) → `cslot`
+  folders `id` / `cert` / `nm`, created only by the first upload / move into them; `upload` / `moveFile` accept `cslot`;
+  `list` returns `cslot`; the move tool and Edit with AI never move those files. Existing files stay where they are.
+- Tests: `tests/cslot.test.mjs` (new), `tests/dash.test.mjs` (greeting, this month, expiring of all types).
+
+## v5.0.0 (2026-11-30) — new design system, liquid glass, app shell
+
+- **Complete redesign** (owner's decision, retires the "keep the v2 design" rule): Apple-style, minimal, token-based CSS
+  (`css/app.css` written from scratch). Default theme **Black & Lime** (`#C8F53C` on `#050607`); presets **White & Blue**,
+  **RICH Gold**, **Graphite**; Light / Dark / Auto; accent colour; text size; spacing. Large corners (cards 36 px),
+  spring motion (250–400 ms), 44 px touch targets, 16 px inputs. Thai always Noto Sans Thai Looped, Persian Vazirmatn.
+- **Liquid glass** (`js/glass.js`, ported from the approved glass lab, "iOS 26" preset): one WebGL canvas behind the
+  app draws the wallpaper and a refracting glass shape for each main surface (top bar, section tabs, phone tab bar,
+  chart cards, customers panel, case file, round buttons). Max 16 shapes, drawn only when something moves, DPR ≤ 2,
+  paused when hidden. Without WebGL or with **Glass quality: Simple** the CSS backdrop-filter glass is used.
+- **App shell**: transparent RICH logo (→ Dashboard), five section tabs with fixed labels in every language
+  (Motor · Non‑Motor · พ.ร.บ. · Invoices & Receipts · Payment), Search, Drive status chip, language, Settings, Lock.
+  Every page has its own address (`#home`, `#motor`, `#nonmotor`, `#prb`, `#invoices`, `#payment`, `#customers`,
+  `#files`, `#renewals`). Phone: compact top bar, section pills, floating glass tab bar (Home · Customers · Smart upload ·
+  Search · Alerts). Files → Settings → All files; Renewals → from the expiry card; Non‑Motor and Payment: "Coming soon".
+- **Sliding tabs (1.3b)** (`js/tabslide.js`): one accent pill per bar moves with a sub-stepped spring and stretches with
+  its speed; hover highlight; press and drag shows a liquid-glass lens (clamped in the bar) that snaps to the nearest tab;
+  ← / → keys; no spring with reduced motion.
+- **Settings → Appearance**: theme, Light / Dark / Auto, accent, text size, spacing; **Glass** sliders (refraction, bezel,
+  chromatic edge, blur, tint, specular, shadow, thickness, corner) + tint + Reset; **Background**: generated wallpapers
+  (Neon, Aurora, Ocean, Gold, White, Graphite) or your own photo (Choose from Photos / Files), made smaller on the device
+  (≤ 2560 px, WebP/JPEG ≤ 1.5 MB). Saved per account (same on phone and laptop), painted before the first frame.
+- Folder buttons that contain files are green; the open vehicle card is highlighted.
+- Invoice paper / print styles moved unchanged to `css/print.css` (always white).
+- **Backend (Version 20, additive)**: `PREF_LISTS` += `theme`, `scheme`, `wall`, `gq`, `gtint`, accent `lime`;
+  `PREF_NUMS` (glass values, clamped; only numbers count); new actions `bgGet` / `bgRemove` (viewer, own photo only), `bgSet` (editor):
+  root → `_app` → `backgrounds`, tag `bimeyar='bg'` + email hash, ≤ 1.5 MB, real image bytes only, max 10 per hour,
+  new photo saved before the old one is trashed; removing a person's access trashes their background.
+- Tests: `tests/theme.test.mjs` (rewritten for the token sets), `tests/glass.test.mjs`, `tests/background.test.mjs` (new),
+  `tests/appearance.test.mjs` (extended). `tools/dark-theme.py` removed (no generated CSS any more).
+
 ## v4.10.0 (2026-11-28)
 
 - **Profile photos** for customers (customer form → Profile photo): stored only in the root folder "_app/avatars"

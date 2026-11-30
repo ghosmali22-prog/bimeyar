@@ -3,11 +3,17 @@ import { uid } from './util.js';
 import { calcTotals } from './invoice.js';
 import { uniqueIn, extOf, withExt } from './naming.js';
 import { VFIELDS, VSLOTS, plateKey, ymForVehicle } from './vehicles.js';
-import { FOLDERS } from './config.js';
+import { FOLDERS, CSLOTS } from './config.js';
 import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 
 const ALL_SLOTS = Object.fromEntries(VSLOTS.map(s => [s.id, 1]));
 const nowIso = () => new Date().toISOString();
+const badCslot = () => Object.assign(new Error('Invalid customer document folder'), { code: 'bad_request' });
+function customerSlot(meta) {
+  if (meta.cslot === undefined || meta.cslot === '') return '';
+  if (!CSLOTS.some(s => s.slot === meta.cslot) || meta.vehicleId || meta.slot || meta.vslot || meta.folder || meta.invoice || meta.kind === 'invoice') throw badCslot();
+  return meta.cslot;
+}
 
 const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
@@ -31,7 +37,7 @@ export class LocalStore {
   async loadAll() {
     const customers = await rq(this.s('customers').getAll());
     for (const c of customers) c.folders ||= { policy: 1, docs: 1, prev: 1, pay: 1 };
-    const files = (await rq(this.s('files').getAll())).map(f => ({ folder: '', ...f }));
+    const files = (await rq(this.s('files').getAll())).map(f => ({ folder: '', cslot: '', ...f }));
     const vehicles = (await rq(this.s('vehicles').getAll())).map(v => ({ ...v, folders: ALL_SLOTS }));
     return { customers, files, invoices: await rq(this.s('invoices').getAll()), vehicles };
   }
@@ -53,7 +59,7 @@ export class LocalStore {
   }
   /** Names of the other files in the same folder (same rule as Drive: never the same name twice) */
   async taken(f) {
-    const same = x => x.customerId === f.customerId && (x.folder || '') === (f.folder || '') && (x.vehicleId || '') === (f.vehicleId || '') && (x.vslot || '') === (f.vslot || '');
+    const same = x => x.customerId === f.customerId && (x.folder || '') === (f.folder || '') && (x.vehicleId || '') === (f.vehicleId || '') && (x.vslot || '') === (f.vslot || '') && (x.cslot || '') === (f.cslot || '');
     return new Set((await rq(this.s('files').getAll())).filter(x => x.id !== f.id && same(x)).map(x => x.name));
   }
 
@@ -81,7 +87,10 @@ export class LocalStore {
     await rq(this.s('vehicles', 'readwrite').delete(id));
   }
   async addFile(blob, meta, onProgress) {
-    const f = { id: uid(), createdAt: new Date().toISOString(), size: blob.size, mime: blob.type || 'application/octet-stream', folder: '', ...meta };
+    const cslot = customerSlot(meta);
+    if (cslot && !await rq(this.s('customers').get(meta.customerId))) throw Object.assign(new Error('Customer not found'), { code: 'not_found' });
+    const f = { id: uid(), createdAt: new Date().toISOString(), size: blob.size, mime: blob.type || 'application/octet-stream', folder: '', ...meta, cslot };
+    if (cslot) { f.folder = ''; f.vehicleId = ''; f.vslot = ''; }
     if (meta.vehicleId) { f.vslot = meta.slot; f.folder = ''; }
     delete f.slot;
     f.name = uniqueIn(f.name, await this.taken(f));
@@ -93,7 +102,14 @@ export class LocalStore {
   async updateFile(f) { await rq(this.s('files', 'readwrite').put(f)); return f; }
   async moveFile(id, to) {
     const f = await rq(this.s('files').get(id));
-    if (typeof to === 'string') { f.folder = to; f.vehicleId = ''; f.vslot = ''; } else { f.folder = ''; f.vehicleId = to.vehicleId; f.vslot = to.slot; }
+    if (!f) throw Object.assign(new Error('File not found'), { code: 'not_found' });
+    const cslot = typeof to === 'string' ? '' : customerSlot(to);
+    if (cslot) {
+      if (f.invoice || f.kind === 'invoice') throw badCslot();
+      if (!await rq(this.s('customers').get(f.customerId))) throw Object.assign(new Error('Customer not found'), { code: 'not_found' });
+      f.cslot = cslot; f.folder = ''; f.vehicleId = ''; f.vslot = '';
+    } else if (typeof to === 'string') { f.cslot = ''; f.folder = to; f.vehicleId = ''; f.vslot = ''; }
+    else { f.cslot = ''; f.folder = ''; f.vehicleId = to.vehicleId; f.vslot = to.slot; }
     f.name = uniqueIn(f.name, await this.taken(f));
     return this.updateFile(f);
   }
@@ -104,6 +120,7 @@ export class LocalStore {
     for (const it of items) {
       const f = await rq(this.s('files').get(it.id));
       if (!f) { rows.push({ id: it.id, status: 'error' }); continue; }
+      if (f.cslot) { rows.push({ id: it.id, status: 'cslot' }); continue; }
       f.moved = { batch, folder: f.folder || '', vehicleId: f.vehicleId || '', vslot: f.vslot || '', old: f.name, first: !f.movedFrom };
       f.movedFrom ||= { folder: f.folder || '', vehicleId: f.vehicleId || '', vslot: f.vslot || '' };
       f.folder = ''; f.vehicleId = it.vehicleId; f.vslot = it.slot;
@@ -230,6 +247,7 @@ export class LocalStore {
     for (const it of items) {
       const f = await rq(this.s('files').get(it.id));
       if (!f || f.customerId !== customerId) { rows.push({ id: it.id, status: 'error' }); continue; }
+      if (f.cslot && (it.vehicleId || it.slot || it.folder || it.cslot)) { rows.push({ id: it.id, status: 'cslot' }); continue; }
       const before = loc(f);
       if (it.vehicleId) { f.folder = ''; f.vehicleId = it.vehicleId; f.vslot = it.slot; f.type = TYPE[it.slot] || f.type; }
       if (it.name) f.name = withExt(String(it.name).trim(), extOf(before.name));
@@ -287,6 +305,12 @@ export class LocalStore {
   async avatarRemove(customerId) { const a = this._av(); delete a[customerId]; localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId }; }
   async prefsGet() { try { return JSON.parse(localStorage.getItem('by_prefs') || '{}'); } catch { return {}; } }
   async prefsSave(prefs) { return prefs; }
+  async bgGet() { return this._bg ? { ...this._bg } : {}; }
+  async bgSet(data) {
+    const mime = data.startsWith('UklGR') ? 'image/webp' : data.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
+    this._bg = { v: new Date().toISOString(), data: 'data:' + mime + ';base64,' + data }; return { v: this._bg.v };
+  }
+  async bgRemove() { this._bg = null; return {}; }
 
   // Company settings are kept in this browser in demo mode
   async getSettings() { try { return { name: 'RICH INSURANS', prefix: 'DEMO', ...JSON.parse(localStorage.getItem('by_company') || '{}') }; } catch { return { name: 'RICH INSURANS', prefix: 'DEMO' }; } }
@@ -300,6 +324,7 @@ export class LocalStore {
     return next;
   }
   async createInvoice(inv) {
+    if (inv.cslot) throw badCslot();
     const t = calcTotals(inv.items, inv.discount, inv.vat, inv.paid);
     const year = (inv.issue || '').slice(0, 4);
     let n = 1;

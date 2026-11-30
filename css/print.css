@@ -1,0 +1,25 @@
+/* Invoice paper (preview) and print rules. Moved unchanged from the v4 css/app.css in v5.0:
+   the invoice always stays white paper, in every theme. The invoice itself is styled by INVOICE_CSS in js/invoice.js. */
+.inv-pv-wrap { border-radius: 20px; background: #fff; box-shadow: 0 16px 34px -20px rgba(60, 40, 140, .5); overflow: hidden; margin-bottom: 12px; color-scheme: light; }
+.inv-pv { padding: 18px; color: #1f2430; }
+.inv-pv .inv-page { font-size: 12px; }
+.inv-pv .inv-items { font-size: 11px; table-layout: fixed; }
+.inv-pv .inv-items th, .inv-pv .inv-items td { padding: 4px; overflow-wrap: anywhere; }
+.inv-pv .inv-items th:nth-child(1) { width: 7%; } .inv-pv .inv-items th:nth-child(2) { width: 37%; }
+.inv-pv .inv-items th:nth-child(3) { width: 12%; } .inv-pv .inv-items th:nth-child(4), .inv-pv .inv-items th:nth-child(5) { width: 22%; }
+.inv-pv .inv-items .n { white-space: normal; }
+@media (min-width: 560px) { .inv-pv .inv-items { font-size: 12px; } }
+.inv-pv .inv-tot { min-width: 0; width: min(100%, 300px); }
+
+/* print (invoice in "this device" mode) */
+#print-root { display: none; }
+@media print {
+  body.printing > *:not(#print-root) { display: none !important; }
+  body.printing #print-root { display: block; }
+  body.printing { background: #fff; padding: 0; }
+  html:has(body.printing) { background: #fff !important; }
+  #prbInvoicePrint { color: #000; padding: 16px; font: 12px Sarabun, sans-serif; }
+  #prbInvoicePrint .prb-wrap { overflow: visible; border: 0; background: #fff; }
+  #prbInvoicePrint .prb-table { font-size: 10px; color: #000; }
+  #prbInvoicePrint .prb-table th, #prbInvoicePrint .prb-table td { padding: 5px; }
+}

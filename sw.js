@@ -1,11 +1,13 @@
 // Caches ONLY the app shell (HTML, CSS, JS, icons) so the app opens fast like an installed app.
 // Customer data never goes into this cache: API calls go to script.google.com (another origin) and are
 // never touched here, and only the files listed below are ever stored.
-const CACHE = 'bimeyar-v4.10.0';
-const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
+const CACHE = 'bimeyar-v5.1.1';
+const SHELL = ['./', 'index.html', 'css/app.css', 'css/print.css', 'js/glass.js', 'js/tabslide.js', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
   'js/auth.js', 'js/assistant.js', 'js/demo.js', 'js/invoice.js', 'js/validate.js', 'js/ai.js', 'js/naming.js', 'js/device.js', 'js/vehicles.js', 'js/dates.js', 'js/prb.js', 'js/dash.js', 'js/appearance.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
-  'icons/favicon-64.png', 'assets/rich-mark-128.png', 'assets/rich-logo-320.png'];
+  'icons/favicon-64.png', 'assets/rich-mark-128.png', 'assets/rich-logo-320.png', 'assets/rich-mark-transparent.png', 'assets/rich-logo-transparent.png',
+  // v5.1 built-in photo wallpapers (the owner's photos; app files, not customer data) and their picker thumbnails
+  ...['sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'].flatMap(w => [`assets/wallpapers/${w}.webp`, `assets/wallpapers/${w}-thumb.webp`])];
 const SHELL_PATHS = new Set(SHELL.map(p => new URL(p, self.registration.scope).pathname));
 
 // cache: 'reload' = download fresh from the server, never from the browser's HTTP cache

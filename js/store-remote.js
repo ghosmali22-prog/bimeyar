@@ -106,11 +106,11 @@ export class ApiStore {
   async addFile(blob, meta, onProgress) {
     if (blob.size > MAX_UPLOAD_MB * 1048576) throw new ApiError('too_big', 'too_big');
     const data = await b64(blob);
-    return call('upload', { data, meta: { name: meta.name, orig: meta.orig || '', customerId: meta.customerId, type: meta.type, expiry: meta.expiry, note: meta.note, folder: meta.folder || '', vehicleId: meta.vehicleId || '', slot: meta.slot || '', mime: blob.type || 'application/octet-stream' } }, onProgress);
+    return call('upload', { data, meta: { name: meta.name, orig: meta.orig || '', customerId: meta.customerId, type: meta.type, expiry: meta.expiry, note: meta.note, folder: meta.folder || '', vehicleId: meta.vehicleId || '', slot: meta.slot || '', cslot: meta.cslot || '', mime: blob.type || 'application/octet-stream' } }, onProgress);
   }
   updateFile(f) { return call('updateFile', { file: { id: f.id, name: f.name, type: f.type, expiry: f.expiry, note: f.note } }); }
-  /** to = a v3 folder ('policy'…) or { vehicleId, slot } (v4) */
-  moveFile(id, to) { return call('moveFile', typeof to === 'string' ? { id, folder: to } : { id, vehicleId: to.vehicleId, slot: to.slot }); }
+  /** to = a v3 folder ('policy'…), { vehicleId, slot } (v4), or { cslot } */
+  moveFile(id, to) { return call('moveFile', typeof to === 'string' ? { id, folder: to } : 'cslot' in to ? { id, cslot: to.cslot } : { id, vehicleId: to.vehicleId, slot: to.slot }); }
   // Move tool (admin, v4): only moves; the old folder is kept for "Undo last move"
   moveNew(batch, items) { return call('moveNew', { batch, items }); }
   moveUndo() { return call('moveUndo'); }
@@ -160,6 +160,9 @@ export class ApiStore {
   avatarRemove(customerId) { return call('avatarRemove', { customerId }); }
   prefsGet() { return call('prefsGet'); }
   prefsSave(prefs) { return call('prefsSave', { prefs }); }
+  bgGet() { return call('bgGet'); }
+  bgSet(data) { return call('bgSet', { data }); }
+  bgRemove() { return call('bgRemove'); }
   saveSettings(s) { return call('saveSettings', { settings: s }); }
   async createInvoice(inv, dateFmt) { return call('createInvoice', { invoice: inv, dateFmt }); }
   async updateInvoice(id, inv, dateFmt) { const r = await call('updateInvoice', { id, invoice: inv, dateFmt }); this.blobCache.delete(id); this.thumbCache.delete(id); return r; }

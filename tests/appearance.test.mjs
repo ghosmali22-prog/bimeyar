@@ -7,7 +7,7 @@ let pass = 0, fail = 0;
 const eq = (a, b, msg) => { const ok = JSON.stringify(a) === JSON.stringify(b); ok ? pass++ : fail++; if (!ok) console.log('FAIL', msg, '\n  got     ', JSON.stringify(a), '\n  expected', JSON.stringify(b)); };
 const code = fn => { try { fn(); return 'ok'; } catch (e) { return e.code || e.message; } };
 
-const { B, Drive, props, root } = loadBackend('ACTIONS, PREF_LISTS, prefsClean, avatarIndex');
+const { B, Drive, props, root, cache } = loadBackend('ACTIONS, PREF_LISTS, PREF_NUMS, prefsClean, prefsKey, avatarIndex');
 const ed = { email: 'ed@example.com' }, vw = { email: 'view@example.com' };
 const c1 = B.ACTIONS.saveCustomer.run({ customer: { name: 'บริษัท ทดสอบ จำกัด' } }, ed);
 const c2 = B.ACTIONS.saveCustomer.run({ customer: { name: 'นาย ทดสอบ ระบบ' } }, ed);
@@ -83,15 +83,43 @@ eq(Object.values(B.ACTIONS.avatarList.run({}, vw))[0].v, r5.v, 'the version from
 eq(B.ACTIONS.avatarGet.run({ cids: Array(60).fill(c5.id) }, vw)[c5.id].data.startsWith('data:image/jpeg;base64,'), true, 'avatarGet still works with many ids (capped)');
 
 /* 5. display settings per person */
-eq(B.ACTIONS.prefsGet.run({}, vw), { preset: 'violet', accent: '', card: 'glass', fs: 'm', density: 'comfortable' }, 'defaults');
+const defaults = { preset: 'violet', accent: '', card: 'glass', fs: 'm', density: 'comfortable', theme: 'lime', scheme: 'dark', wall: '', gq: 'liquid', gtint: 'white', refr: 60, bezel: 32, ca: 30, blur: 5, tintA: 5, spec: 80, shadow: 55, thick: 85, corner: 36 };
+eq(B.ACTIONS.prefsGet.run({}, vw), defaults, 'defaults');
 eq(B.ACTIONS.prefsSave.run({ prefs: { preset: 'rich', accent: 'gold', card: 'solid', fs: 'xl', density: 'compact', evil: '<script>' } }, vw),
-  { preset: 'rich', accent: 'gold', card: 'solid', fs: 'xl', density: 'compact' }, 'saved, unknown keys dropped');
-eq(B.ACTIONS.prefsSave.run({ prefs: { preset: 'x', fs: '<b>' } }, ed), { preset: 'violet', accent: '', card: 'glass', fs: 'm', density: 'comfortable' }, 'invalid values -> defaults');
+  { ...defaults, preset: 'rich', accent: 'gold', card: 'solid', fs: 'xl', density: 'compact' }, 'saved, unknown keys dropped');
+eq(B.ACTIONS.prefsSave.run({ prefs: { preset: 'x', fs: '<b>' } }, ed), defaults, 'invalid values -> defaults');
+eq(B.prefsClean({ blur: 999, bezel: -5, corner: '36.6', refr: 'abc', accent: 'lime', theme: 'gold', wall: 'photo', extra: 'ignored' }),
+  { ...defaults, accent: 'lime', theme: 'gold', wall: 'photo', bezel: 6, blur: 40, corner: 37 }, 'numeric clamping, rounding, invalid defaults and new list values');
+eq(B.prefsClean({ wall: 'unknown' }).wall, '', 'unknown wallpaper -> default');
+eq(B.PREF_LISTS.wall, ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo', 'sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'], 'wallpaper whitelist preserves defaults and appends built-in photos');
+for (const [wall, expected] of [['moss-layers', 'moss-layers'], ['glow-forest', 'glow-forest'], ['moss', ''], ['../sky', '']]) {
+  eq(B.prefsClean({ wall }).wall, expected, wall + ': backend wallpaper whitelist');
+  eq(A.cleanPrefs({ wall }).wall, expected, wall + ': frontend wallpaper whitelist');
+}
+for (const value of [null, undefined, '', '   ', true, false, [], [1], {}, NaN, Infinity, -Infinity, '<b>']) {
+  eq(B.prefsClean(Object.fromEntries(Object.keys(B.PREF_NUMS).map(k => [k, value]))), defaults, 'missing/nonfinite numeric values -> defaults: ' + String(value));
+}
+for (const [key, raw, expected] of [['blur', true, 5], ['bezel', [], 32], ['corner', '   ', 36], ['refr', false, 60]]) {
+  const input = { [key]: raw };
+  eq(B.prefsClean(input)[key], expected, key + ': invalid numeric type uses default');
+  eq(A.cleanPrefs(input), B.prefsClean(input), key + ': frontend and backend reject the same invalid numeric value');
+}
+for (const [k, [min, max]] of Object.entries(B.PREF_NUMS)) {
+  eq([B.prefsClean({ [k]: -999 })[k], B.prefsClean({ [k]: 999 })[k]], [min, max], k + ': clamps both bounds');
+}
+eq(B.prefsClean({ refr: '0', ca: 0 }).refr, 0, 'numeric zero is not replaced by a default');
+eq(Object.keys(B.prefsClean({})), [...Object.keys(B.PREF_LISTS), ...Object.keys(B.PREF_NUMS)], 'list keys precede numeric keys');
+const legacy = { email: 'legacy@example.com' }, legacyJson = JSON.stringify({ preset: 'ocean', fs: 'l' });
+props[B.prefsKey(legacy.email)] = legacyJson;
+eq(B.ACTIONS.prefsGet.run({}, legacy), { ...defaults, preset: 'ocean', fs: 'l' }, 'old stored settings read with new defaults');
+eq(props[B.prefsKey(legacy.email)], legacyJson, 'reading old settings never rewrites them');
 eq(B.ACTIONS.prefsGet.run({}, vw).preset, 'rich', 'each person has their own settings');
 eq(Object.keys(props).filter(k => k.startsWith('PREFS_')).some(k => k.includes('example')), false, 'the email is not in the property name');
 const before5 = JSON.stringify(props);
+const cacheBefore5 = JSON.stringify(cache);
 B.ACTIONS.prefsSave.run({ prefs: { preset: 'rich', accent: 'gold', card: 'solid', fs: 'xl', density: 'compact' } }, vw);
 eq(JSON.stringify(props), before5, 'saving the same settings again writes nothing');
+eq(JSON.stringify(cache), cacheBefore5, 'unchanged settings do not consume the write quota');
 const sp = { email: 'spam@example.com' };
 let busy = '';
 for (let i = 0; i < 35 && !busy; i++) busy = code(() => B.ACTIONS.prefsSave.run({ prefs: { fs: i % 2 ? 'l' : 's' } }, sp)) === 'busy' ? 'busy' : '';
@@ -112,10 +140,8 @@ eq([vd2.vtype || '', vd2.vcolor || ''], ['', ''], 'unknown vtype / vcolor are re
 
 /* 7. frontend helpers (pure) */
 eq(A.PREF_LISTS, B.PREF_LISTS, 'frontend and backend lists match');
-eq(A.cleanPrefs({ preset: 'rich', fs: 'huge' }), { preset: 'rich', accent: '', card: 'glass', fs: 'm', density: 'comfortable' }, 'cleanPrefs = backend prefsClean');
-eq(A.resolve({ preset: 'violet' }).accent, null, 'default violet: no recolouring at all');
-eq([A.resolve({ preset: 'rich' }).ah, A.resolve({ preset: 'rich' }).nh], [42, 158], 'RICH = gold accent + green neutrals');
-eq(A.resolve({ preset: 'rich', accent: 'blue' }).ah, 218, 'an accent choice overrides the preset accent');
+eq(A.PREF_NUMS, B.PREF_NUMS, 'frontend and backend numeric settings match');
+eq(A.cleanPrefs({ preset: 'rich', fs: 'huge', blur: 99 }), B.prefsClean({ preset: 'rich', fs: 'huge', blur: 99 }), 'cleanPrefs = backend prefsClean');
 eq(A.guessType({ model: 'Isuzu D-Max' }), 'pickup', 'D-Max -> pickup');
 eq(A.guessType({ body: 'รถตู้' }), 'van', 'van');
 eq(A.guessType({ model: 'Honda Click 125' }), 'moto', 'motorcycle');

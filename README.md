@@ -10,6 +10,24 @@ It installs on an iPhone like a normal app (PWA) and works in **English**, **Tha
 > Changing the code? Read **[CLAUDE.md](CLAUDE.md)** first. This app stores real company data.
 > Deploying the backend? Follow **[backend/DEPLOY.md](backend/DEPLOY.md)**.
 
+## New in v5.0: design and liquid glass
+
+- Apple-style design with **liquid glass** (a WebGL lens behind the main surfaces; CSS glass on older devices or with
+  Settings → Glass quality: Simple). Default theme Black & Lime; White & Blue, RICH Gold, Graphite; Light / Dark / Auto.
+- Five section tabs, always in English/Thai as named: **Motor · Non‑Motor · พ.ร.บ. · Invoices & Receipts · Payment**,
+  each with its own address (`#motor` …). The selection pill slides with a spring; drag across the bar for a glass lens.
+- Phone: floating glass tab bar (Home · Customers · Smart upload · Search · Alerts).
+- Settings → Appearance: theme, accent, text size, spacing, glass sliders, built-in wallpapers or your own photo
+  (stored only in Drive `_app/backgrounds`, never in a customer folder). Saved with your account.
+
+## New in v5.1: dashboard and case file
+
+- Dashboard: greeting, three chart cards (Quotations · Payments due · Policies expiring for Motor, Non‑Motor and
+  พ.ร.บ.), each opening its own page; numbered customer list with search and status chips.
+- Case file: big profile photo, a **customer box saved once for all vehicles** with three customer-level folders
+  (ID card, company certificate, Non‑Motor of the customer, Drive folder `00 เอกสารลูกค้า`), vehicles filtered by month,
+  the open vehicle highlighted with its folder grid (green = has files).
+
 ## What it does (v4)
 
 - **Customers**: cards with a status badge (Active / Expiring within 30 days / Expired / Not set), search by name,
@@ -110,8 +128,12 @@ No build step and no dependencies: plain HTML, CSS and JavaScript modules.
 
 | File | Purpose |
 |---|---|
-| `index.html` | App shell (sidebar on desktop, tab bar on phone) |
-| `css/app.css` | Mobile-first design, light/dark mode |
+| `index.html` | App shell (top bar with section tabs on desktop, pills + floating tab bar on phone), look set before the first paint |
+| `css/app.css` | v5 design system: tokens per theme / scheme / accent, glass surfaces, phone layout |
+| `css/print.css` | Invoice paper preview and print rules (always white) |
+| `js/glass.js` | Liquid glass renderer (WebGL) with the CSS fallback |
+| `js/tabslide.js` | Sliding selection pill, hover highlight and drag lens of the tab bars |
+| `js/appearance.js` | Display settings, themes, generated wallpapers, background photo resize, vehicle card colours |
 | `js/app.js` | Screens, sheets, upload, AI review, invoices, settings |
 | `js/ai.js` | Prepares files for the AI, cleans the answer, folder suggestion, "old → new" changes |
 | `js/validate.js` | Thai phone, Thai ID checksum, dates (BE → CE), amounts, duplicate check |

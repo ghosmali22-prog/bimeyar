@@ -65,6 +65,18 @@ to a production system. Talk to the owner (Pejman) in Persian.
   in localStorage `by_prefs` / `by_look` and painted before the first frame by the script in `index.html`.
   Optional vehicle fields `vtype` (card icon) and `vcolor` (card colour index); without them the type is guessed and the
   colours are automatic and distinct per customer (`js/appearance.js`).
+  **v5.1 customer-level folders** (saved once for all vehicles): customer folder → `00 เอกสารลูกค้า`
+  (`bimeyar = 'cdocs'`) → folders `bimeyar = 'cslot'`, `slot` = `id` (สำเนาบัตรประชาชน) | `cert` (หนังสือรับรองบริษัท) | `nm`
+  (Non-Motor ของลูกค้า); names in `CSLOTS` (backend + `js/config.js`), found by tags only, created only by the first
+  `upload` / `moveFile` with `cslot` (customer verified before the lock). Files there carry `cslot` in `list`; never an
+  invoice; `moveNew` and `aiEditApply` never move them; `moveFile` writes no description (the restore tool reads
+  "Moved from:" lines). Old ID / certificate files stay where they are (5.5 etc.); the user may move single files.
+  **v5.0 display settings + background photo**: `PREF_LISTS` (old keys kept) += `theme`, `scheme`, `wall`, `gq`, `gtint`
+  and accent `lime`; `PREF_NUMS` = glass values clamped on the server (same lists in `js/appearance.js`, tested).
+  A person's own background photo lives ONLY in root → "_app" → "backgrounds" (`bimeyar = 'backgrounds'`, made by the
+  first `bgSet` only) as files tagged `bimeyar = 'bg'` + `uh` (hash of the email, never the email itself): `bgGet`
+  (viewer, own photo only), `bgSet` (editor; ≤ 1.5 MB, real JPEG/PNG/WebP bytes, max 10 per hour, new file saved before
+  the old one is trashed), `bgRemove` (viewer, trashes only the caller's own photo). `aclRemove` trashes the person's background. Kept in memory only on the device.
 - **AI** (v4.4): Claude first, Gemini as automatic fallback, called only from the backend (`aiExtract`, used by every AI feature).
   Keys are Script properties `CLAUDE_API_KEY` and `GEMINI_API_KEY`: never in the repo, never in the frontend, never in logs.
   Claude model: `CLAUDE_MODEL` (`claude-haiku-5-5` only, owner's decision: no Sonnet); PDFs as `document` blocks, photos as
@@ -139,14 +151,19 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script deployment **Version 18** (v4.8.0 sliding device sessions), same `/exec` URL.
-  Roll back: Manage deployments → edit → choose **Version 17**. `backend/Code.gs` on `main` must stay identical to
-  Version 18 (compare before the next backend deploy). Version 17 = v4.7.x. Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
+- **Backend**: Apps Script deployment **Version 20** (v5.1.1 new design + backgrounds + customer folders, deployed
+  30 Nov 2026 14:55), same `/exec` URL. Roll back: Manage deployments → edit → choose **Version 19** (v4.10.0; roll back
+  the frontend to `v4.10.0-stable` together with it). `backend/Code.gs` on `main` must stay identical to Version 20
+  (compare before the next backend deploy). Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device
+  sessions), Version 17 = v4.7.x.
+  Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
   Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v4.9.0 (`APP_VERSION` 4.9.0, SW cache `bimeyar-v4.9.0`). Rollback tags of `main`:
+- **Frontend**: `main` = v5.1.1 (`APP_VERSION` 5.1.1, SW cache `bimeyar-v5.1.1`, tag `v5.1.1`; PR #26 = v5.0.0 +
+  v5.1.0 + v5.1.1). Rollback: tag **`v4.10.0-stable`** (= v4.10.0, before the v5 redesign) + backend Version 19.
+  Older rollback tags of `main`:
   `v4.9.0-stable` (= v4.9.0), `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
   `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
   customer data from old commits/tests: commit ids before that date are no longer valid; use the tags. Never put real
@@ -158,29 +175,36 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/appearance.test.mjs` (v4.10 photos, prefs, vehicle colours), `node tests/theme.test.mjs` (v4.9 dark theme), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
+- Tests: `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers), `node tests/background.test.mjs` (v5 background photo),
+  `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)
 
-The app keeps the **original v2 design** (light glass look, top nav, stat cards, dark customer panel, purple case file)
-on laptop and phone. Do not redesign it. New features go inside that layout and reuse the v2 classes
-(`.card`, `.btn`, `.pill`, `.set-card`, `.tile`, …). The v2 part of `css/app.css` stays unchanged; new styles go in the
-"v3 features" section at the end. Phone: same design in one column,
-44px touch targets, 16px inputs. Check English, Thai and Persian (RTL) at 1440px and 390px, in light AND dark.
-**Dark theme (v4.9, owner's decision)**: Settings → Appearance = Light / Dark / Auto (default Auto = the phone's setting),
-localStorage `by_theme`. The inline script at the top of `index.html` sets `html[data-theme]` before the CSS loads (no white
-flash). The light rules are never changed for dark: the dark rules are only ADDED at the end of `css/app.css`:
-a block GENERATED by `python tools/dark-theme.py` (same selectors under `html[data-theme=dark]`, light surfaces -> dark
-violet-grey, dark text -> light, white text on violet stays, the invoice paper and print rules are skipped) followed by a
-hand-tuned block (tokens, page background, panel/nav, chips). New light CSS goes BEFORE the generated block; then run the
-generator again (`node tests/theme.test.mjs` fails when the block is out of date).
-**Accent recolour (v4.10)**: the same generator writes a third block: every violet of the design (light, dark and the
-hand-tuned dark rules) rebuilt as `hsl(var(--ah) …)` (accents) or `hsl(var(--nh) …)` (violet-tinted neutrals), under
-`html[data-accent]`; `--ald` darkens mid tones of light hues and `data-ondark` gives dark text on gold/green/teal/blue
-accents. Without `data-accent` (default "Violet") nothing changes. Presets (incl. "RICH" = gold + green of the logo),
-accents, card style (`data-card`), text size (`data-fs`, zoom of #app / #tabbar / #sheet-root / #toast-root, never the
-print sheet) and spacing (`data-density`) are set by `js/appearance.js`. The invoice preview / PDF stay white
-paper. Phone (v4.9): the พ.ร.บ. records table is one card per row (`.prb-cards`, cells carry `data-l` labels).
+- **30 Nov 2026**: Pejman asked for a **complete redesign** (Apple-style, minimal, liquid glass). The old "keep the v2
+  design" rule is retired. Plan and phases: `design-ref/PROMPT-RICH-v5-redesign.md` (reference images + the approved
+  glass lab `design-ref/glass-lab.html`, fake sample data only).
+- Default theme **Black + neon lime** (`#C8F53C` on `#050607`); presets White & Blue, RICH Gold, Graphite; Light / Dark /
+  Auto; liquid glass on the main surfaces.
+- **Wallpapers (v5.1.1)**: the owner's photos in `assets/wallpapers/` (`sky`, `meadow`, `moss-layers`, `moss-tiles`,
+  `glow-forest`, each with a `-thumb.webp`) plus the generated ones. Theme defaults: lime = moss-layers, blue = sky,
+  gold = meadow, graphite = glow-forest. Photos are drawn "cover" with a veil from their brightness (`veilFor`), loaded
+  only when chosen and listed in `sw.js`. New `wall` ids must be added to `PREF_LISTS.wall` in BOTH appearance.js and Code.gs.
+- **Tokens (v5.0)**: `css/app.css` is built from CSS custom properties: neutrals per `html[data-theme=dark|light]`, accent
+  per `html[data-look=lime|blue|gold|graphite]`, optional `html[data-acc=…]`, spacing `data-density`, text size `data-fs`
+  (zoom of #app / #tabbar / #sheet-root / #toast-root, never the print sheet). Never hard-code colours in new rules: use
+  the tokens (`--ink`, `--s1..3`, `--acc`, `--ok-ink` …). `node tests/theme.test.mjs` checks every token set. The inline
+  script at the top of `index.html` paints the cached look (`by_look`, `v: 5`) before the CSS loads (no flash).
+- **Glass**: main surfaces carry `data-glass="1".."9"` (priority) and are drawn by `js/glass.js` (WebGL, max 16 shapes,
+  topmost-first, idle when nothing moves). Long lists, rows and tiles use the cheap CSS style (`--s1`), never
+  `data-glass`. Approved defaults = the "iOS 26" preset; the bezel is always ≤ the corner radius and ≤ 70 % of the half
+  height. Sheets use strong CSS glass. The fixed phone tab bar also blurs the content under it.
+- **Tabs**: the five section tabs always read `Motor · Non‑Motor · พ.ร.บ. · Invoices & Receipts · Payment` in every
+  language; the selection slides (`js/tabslide.js`, section 1.3b of the plan).
+- Fonts: Inter first (Latin), then **Noto Sans Thai Looped** (Thai, every weight; -apple-system must never come before it,
+  or iOS shows a loopless Thai font), Vazirmatn (Persian). Phone: 44 px touch targets, 16 px inputs. Check English, Thai
+  and Persian (RTL) at 1440 px and 390 px, light AND dark, Liquid and Simple glass.
+- The invoice preview / PDF and print rules live in `css/print.css` and stay white paper. Phone: the พ.ร.บ. records
+  table is one card per row (`.prb-cards`, cells carry `data-l` labels).
 
 ## Rollback
 

@@ -73,6 +73,8 @@ const SUBFOLDERS = [
   { slot: 'pay', name: '04_หลักฐานการชำระเงิน' },      // payment receipts + invoices
 ];
 const SLOTS = SUBFOLDERS.map(s => s.slot);
+const CSLOTS = { id: 'สำเนาบัตรประชาชน', cert: 'หนังสือรับรองบริษัท', nm: 'Non-Motor ของลูกค้า' };
+const CDOCS_NAME = '00 เอกสารลูกค้า';
 
 /**
  * v4: the folders inside every plate folder. Found by `slot`, never by name; must match VSLOTS in js/vehicles.js.
@@ -289,6 +291,15 @@ const ACTIONS = {
         if (ids[cid] && SLOTS.indexOf(slot) >= 0) { subOf[s.id] = { customer: cid, slot }; ids[cid].folders[slot] = s.id; }
       });
       const tree = vehicleTree(ids);   // v4: customer -> month -> plate -> 5 folders
+      const cdocs = {}, cslotOf = {};
+      listAll(tagQuery('cdocs')).forEach(d => {
+        const cid = (d.parents || [])[0];
+        if (d.mimeType === FOLDER && ids[cid]) cdocs[d.id] = cid;
+      });
+      listAll(tagQuery('cslot')).forEach(s => {
+        const cid = cdocs[(s.parents || [])[0]], slot = tagOf(s, 'slot');
+        if (s.mimeType === FOLDER && cid && Object.prototype.hasOwnProperty.call(CSLOTS, slot)) cslotOf[s.id] = { customer: cid, slot };
+      });
       const files = [], invoices = [];
       all.forEach(f => {
         if (f.mimeType === FOLDER) return;
@@ -296,6 +307,7 @@ const ACTIONS = {
         let x = null;
         if (ids[p]) x = toFile(f, p, '');
         else if (subOf[p]) x = toFile(f, subOf[p].customer, subOf[p].slot);
+        else if (cslotOf[p]) x = toFile(f, cslotOf[p].customer, '', '', '', cslotOf[p].slot);
         else if (tree.slotOf[p] && tree.slotOf[p].slot !== '5') x = toFile(f, tree.slotOf[p].v.customerId, '', tree.slotOf[p].v.id, tree.slotOf[p].slot);
         if (!x) return;
         files.push(x);
@@ -405,6 +417,7 @@ const ACTIONS = {
     run: (req, user) => {
       const m = req.meta || {};
       assertCustomer(m.customerId);
+      const customerSlot = cslotRequest(m);
       if (!req.data) throw err('bad_request', 'No file data');
       const bytes = Utilities.base64Decode(req.data);
       if (bytes.length > MAX_BYTES) throw err('too_big', 'File is larger than 25 MB');
@@ -415,7 +428,10 @@ const ACTIONS = {
       // v4: a vehicle + one of its folders (1–4, 5.1–5.5). v3: a sub-folder slot.
       // Without either (old clients) the file goes into the customer folder, as before.
       let parent = m.customerId, own = { customer: m.customerId, slot: m.folder || '' };
-      if (m.vehicleId) {
+      if (customerSlot) {
+        parent = withLock(() => cslotDirVerified(m.customerId, customerSlot, true));
+        own = { customer: m.customerId, slot: '', cslot: customerSlot };
+      } else if (m.vehicleId) {
         const v = assertVehicle(m.vehicleId);
         if (v.customer !== m.customerId) throw err('bad_request', 'This vehicle belongs to another customer');
         if (VFILE_SLOTS.indexOf(m.slot) < 0) throw err('bad_request', 'Unknown folder');
@@ -456,7 +472,7 @@ const ACTIONS = {
 
   /**
    * Moves ONE file (the user confirmed it) into a folder of ITS OWN customer: a vehicle folder (v4: vehicleId + slot)
-   * or one of the 4 v3 sub-folders (folder). Nothing else is changed.
+   * a customer document folder (cslot), or one of the 4 v3 sub-folders (folder).
    */
   moveFile: {
     need: 'editor',
@@ -464,7 +480,12 @@ const ACTIONS = {
       const m = assertFile(req.id);
       const own = ownerOf(m);
       let target, to;
-      if (req.vehicleId) {
+      const customerSlot = cslotRequest(req);
+      if (customerSlot) {
+        if (tagOf(m, 'kind') === 'invoice') throw err('bad_request', 'Invoices cannot use customer document folders');
+        target = withLock(() => cslotDirVerified(own.customer, customerSlot, true));
+        to = { customer: own.customer, slot: '', cslot: customerSlot };
+      } else if (req.vehicleId) {
         const v = assertVehicle(req.vehicleId);
         if (v.customer !== own.customer) throw err('bad_request', 'This vehicle belongs to another customer');
         if (VFILE_SLOTS.indexOf(req.slot) < 0) throw err('bad_request', 'Unknown folder');
@@ -863,6 +884,7 @@ const ACTIONS = {
   createInvoice: {
     need: 'editor',
     run: (req, user) => {
+      if (req.cslot || (req.invoice || {}).cslot) throw err('bad_request', 'Invoices cannot use customer document folders');
       const inv = invoiceClean(req.invoice || {});
       assertCustomer(inv.customerId);
       // Number is taken under a lock, so two people can never get the same number.
@@ -931,6 +953,7 @@ const ACTIONS = {
       if (email === ownerEmail()) throw err('bad_request', 'The owner cannot be removed');
       withLock(() => { const acl = aclGet(); delete acl[email]; aclPut(acl); });
       PropertiesService.getScriptProperties().deleteProperty(prefsKey(email));   // v4.10 their display settings
+      try { bgTrash(email); } catch (e) { /* background cleanup must never prevent removing access */ }
       return aclView();
     },
   },
@@ -990,6 +1013,51 @@ const ACTIONS = {
       return { cid: cid };
     },
   },
+  // Personal backgrounds live ONLY in root/_app/backgrounds, tagged bg + a hash of the caller's email.
+  // Reads never create folders; replacing/removing a photo only moves older files to the trash.
+  bgGet: {
+    need: 'viewer',
+    run: (req, user) => {
+      const dir = backgroundsDir(false);
+      if (!dir) return {};
+      const f = bgFiles(dir, bgHash(user.email)).sort((a, b) => String(b.createdTime).localeCompare(String(a.createdTime)) || String(b.id).localeCompare(String(a.id)))[0];
+      if (!f) return {};
+      try {
+        const bytes = DriveApp.getFileById(f.id).getBlob().getBytes();
+        if (bytes.length > BG_MAX) return {};
+        const mime = avatarMime(bytes);
+        if (!mime) return {};
+        return { v: f.createdTime, data: 'data:' + mime + ';base64,' + Utilities.base64Encode(bytes) };
+      } catch (e) { return {}; }   // unreadable or trashed meanwhile
+    },
+  },
+  bgSet: {
+    need: 'editor',
+    run: (req, user) => {
+      const data = String(req.data || '');
+      if (data.length > Math.ceil(BG_MAX / 3) * 4 + 4) throw err('too_big', 'Photo too big');
+      const bytes = Utilities.base64Decode(data);
+      if (!bytes.length) throw err('bad_request', 'Missing photo');
+      if (bytes.length > BG_MAX) throw err('too_big', 'Photo too big');
+      const mime = avatarMime(bytes);
+      if (!mime) throw err('bad_request', 'Only JPEG, PNG or WebP photos');
+      const uh = bgHash(user.email), root = rootId();   // rootId may take the lock itself
+      return withLock(() => {
+        const cache = CacheService.getScriptCache(), ck = 'bw_' + uh, n = +(cache.get(ck) || 0);
+        if (n >= 10) throw err('busy', 'Too many changes, try again later');
+        cache.put(ck, String(n + 1), 3600);
+        const dir = backgroundsDir(true, root);
+        const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
+        const name = 'bg-' + uh + ext;
+        // Save first: a failed upload must leave the current background intact.
+        const f = Drive.Files.create({ name: name, mimeType: mime, parents: [dir], appProperties: { bimeyar: 'bg', uh: uh } },
+          Utilities.newBlob(bytes, mime, name), { fields: FIELDS });
+        bgFiles(dir, uh).filter(x => x.id !== f.id).forEach(x => Drive.Files.update({ trashed: true }, x.id));
+        return { v: f.createdTime };
+      });
+    },
+  },
+  bgRemove: { need: 'viewer', run: (req, user) => { bgTrash(user.email); return {}; } },
   // Display settings per signed-in person (never customer data): Script property PREFS_<hash of the email>
   prefsGet: { need: 'viewer', run: (req, user) => prefsRead(user.email) },
   prefsSave: {
@@ -1011,6 +1079,7 @@ const ACTIONS = {
 const AV_MAX = 64 * 1024;              // the app sends 320 px JPEGs (about 20-40 KB)
 const AV_BATCH_BYTES = 2 * 1024 * 1024; // per avatarGet answer
 const AV_ID = /^[\w-]{10,80}$/;
+const BG_MAX = 1572864;               // personal backgrounds: 1.5 MB
 /** image type from the first bytes (JPEG / PNG / WebP), or '' */
 function avatarMime(b) {
   const u = i => (b[i] + 256) % 256;
@@ -1026,17 +1095,28 @@ function avatarTrash(cid) {
     if (dir) avatarFiles(dir).filter(f => tagOf(f, 'cid') === cid).forEach(f => Drive.Files.update({ trashed: true }, f.id));
   });
 }
-/** Same lists as PREF_LISTS in js/appearance.js (tests/appearance.test.mjs checks they match); first value = default except fs. */
+/** Same lists as PREF_LISTS in js/appearance.js; first value = default. */
 const PREF_LISTS = {
   preset: ['violet', 'rich', 'ocean', 'emerald', 'rose'],
-  accent: ['', 'violet', 'blue', 'teal', 'green', 'gold', 'orange', 'rose'],
+  accent: ['', 'violet', 'blue', 'teal', 'green', 'gold', 'orange', 'rose', 'lime'],
   card: ['glass', 'tint', 'solid'],
   fs: ['m', 's', 'l', 'xl'],
   density: ['comfortable', 'compact'],
+  theme: ['lime', 'blue', 'gold', 'graphite'],
+  scheme: ['dark', 'light', 'auto'],
+  wall: ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo', 'sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'],
+  gq: ['liquid', 'simple'],
+  gtint: ['white', 'smoked', 'lime'],
 };
+const PREF_NUMS = { refr: [0, 100, 60], bezel: [6, 60, 32], ca: [0, 100, 30], blur: [0, 40, 5], tintA: [0, 50, 5], spec: [0, 100, 80], shadow: [0, 100, 55], thick: [0, 100, 85], corner: [12, 60, 36] }; // [min, max, default]
 function prefsClean(p) {
   const out = {};
   Object.keys(PREF_LISTS).forEach(k => { const v = String(p[k] == null ? '' : p[k]); out[k] = PREF_LISTS[k].indexOf(v) >= 0 ? v : PREF_LISTS[k][0]; });
+  Object.keys(PREF_NUMS).forEach(k => {
+    const [min, max, def] = PREF_NUMS[k], raw = p[k];
+    const n = (typeof raw === 'number' || typeof raw === 'string') && String(raw).trim() !== '' ? Number(raw) : NaN;
+    out[k] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
+  });
   return out;
 }
 function prefsKey(email) { return 'PREFS_' + dsHash('prefs:' + String(email || '').toLowerCase()).slice(0, 32); }
@@ -1060,6 +1140,23 @@ function avatarsDir(create, rootGiven) {
   return app ? appChild(app, 'avatars', 'avatars', create) : '';
 }
 function avatarFiles(dir) { return listAll("'" + dir + "' in parents and " + tagQuery('avatar')).filter(f => f.mimeType !== FOLDER); }
+/** root -> "_app" -> "backgrounds"; read/remove paths never create folders. */
+function backgroundsDir(create, rootGiven) {
+  const root = rootGiven || prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'backgrounds', 'backgrounds', create) : '';
+}
+function bgHash(email) { return dsHash('bg:' + String(email || '').toLowerCase()).slice(0, 32); }
+function bgFiles(dir, uh) { return listAll("'" + dir + "' in parents and " + tagQuery('bg')).filter(f => f.mimeType !== FOLDER && tagOf(f, 'uh') === uh); }
+function bgTrash(email) {
+  const root = prbAppRoot();   // resolve the existing root before taking the lock
+  if (!root) return;
+  withLock(() => {
+    const dir = backgroundsDir(false, root);
+    if (dir) bgFiles(dir, bgHash(email)).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+  });
+}
 /** { customerId: { id, v } } of the current photos (newest file wins). */
 function avatarIndex() {
   const dir = avatarsDir(false), out = {};
@@ -1222,7 +1319,7 @@ function assertFile(id) {
   return f;
 }
 /**
- * Returns { customer, slot, vehicle?, vslot? } for a file's parent, or throws if it is not inside a customer folder.
+ * Returns { customer, slot, vehicle?, vslot?, cslot? } for a file's parent, or throws if it is not inside a customer folder.
  * The parent may be: the customer folder (v2), a v3 sub-folder, or (v4) folder 1–4 of a plate folder or 5.1–5.5
  * inside its folder 5. Every step up must have the right tag and must not be in the trash, and the chain must end
  * at a customer folder inside the root folder; anything else is refused.
@@ -1231,6 +1328,15 @@ function ownerOf(f) {
   const p = (f.parents || [])[0];
   const pm = meta(p);
   const kind = tagOf(pm, 'bimeyar');
+  if (kind === 'cslot') {
+    const cslot = tagOf(pm, 'slot');
+    if (pm.trashed || pm.mimeType !== FOLDER || !Object.prototype.hasOwnProperty.call(CSLOTS, cslot)) throw err('not_found', 'File not found');
+    const up = meta((pm.parents || [])[0]);
+    if (up.trashed || up.mimeType !== FOLDER || tagOf(up, 'bimeyar') !== 'cdocs') throw err('not_found', 'File not found');
+    const cid = (up.parents || [])[0];
+    assertCustomer(cid);
+    return { customer: cid, slot: '', cslot };
+  }
   if (kind === 'sub') {
     const cid = (pm.parents || [])[0];
     assertCustomer(cid);
@@ -1256,6 +1362,26 @@ function ownerOf(f) {
 
 const tagOf = (f, k) => ((f && f.appProperties) || {})[k] || '';
 function tagQuery(v) { return "appProperties has { key='bimeyar' and value='" + v + "' } and trashed=false"; }
+/** Optional customer destination; empty strings are sent by older upload forms. */
+function cslotRequest(req) {
+  if (req.cslot === undefined || req.cslot === '') return '';
+  if (typeof req.cslot !== 'string' || !Object.prototype.hasOwnProperty.call(CSLOTS, req.cslot) || req.vehicleId || req.slot || req.folder || req.kind === 'invoice' || req.invoice) {
+    throw err('bad_request', 'Invalid customer document folder');
+  }
+  return req.cslot;
+}
+/** Caller must verify the customer before taking the folder-creation lock. */
+function cslotDirVerified(customerId, slot, create) {
+  if (typeof slot !== 'string' || !Object.prototype.hasOwnProperty.call(CSLOTS, slot)) throw err('bad_request', 'Unknown customer document folder');
+  const parent = appChild(customerId, 'cdocs', CDOCS_NAME, create === true);
+  if (!parent) return '';
+  const found = listAll("'" + parent + "' in parents and " + tagQuery('cslot') + " and appProperties has { key='slot' and value='" + slot + "' }")
+    .filter(f => f.mimeType === FOLDER)
+    .sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)) || String(a.id).localeCompare(String(b.id)));
+  if (found.length) return found[0].id;
+  if (create !== true) return '';
+  return Drive.Files.create({ name: CSLOTS[slot], mimeType: FOLDER, parents: [parent], appProperties: { bimeyar: 'cslot', slot } }, null, { fields: 'id' }).id;
+}
 function parseObj(s) { try { const o = JSON.parse(s || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch (e) { return {}; } }
 
 /** A plate folder inside a month folder inside a customer folder (all not trashed). Returns { id, month, customer, ym }. */
@@ -1435,10 +1561,12 @@ function aiLine(l) {
 }
 /** One file of aiEditApply */
 function aiEditOne(id, it, batch, cid) {
+  if (Object.prototype.hasOwnProperty.call(it, 'cslot')) throw err('bad_request', 'AI edit cannot use customer document folders');
   const m = assertFile(id);
   if (tagOf(m, 'kind') === 'invoice') return { id, status: 'invoice' };
   const own = ownerOf(m);
   if (own.customer !== cid) throw err('bad_request', 'This file belongs to another customer');
+  if (own.cslot && (it.vehicleId || it.slot || it.folder)) return { id, status: 'cslot' };
   const cur = Drive.Files.get(id, { fields: 'id,name,description,parents' });
   const from = (cur.parents || [])[0];
   let target = from, type = tagOf(m, 'type') || 'other';
@@ -1546,7 +1674,7 @@ function restoreOne(id, it, batch) {
   if (!want || want === e) return { id, status: 'empty' };
   const from = (cur.parents || [])[0];
   let target = from, note = '';
-  if (it && it.back && h.fromId && h.fromId !== from) {
+  if (!own.cslot && it && it.back && h.fromId && h.fromId !== from) {
     if (folderOfCustomer(h.fromId, own.customer)) target = h.fromId; else note = 'folder_gone';   // never re-created
   }
   return withLock(() => {
@@ -1582,6 +1710,7 @@ function undoRestoreOne(id) {
 /** One file of the move tool (see moveNew). */
 function moveOne(id, it, batch) {
   const m = assertFile(id), own = ownerOf(m);
+  if (own.cslot) return { id, status: 'cslot' };
   const v = assertVehicle(String((it && it.vehicleId) || ''));
   if (v.customer !== own.customer) throw err('bad_request', 'This vehicle belongs to another customer');
   const slot = String((it && it.slot) || '');
@@ -1681,9 +1810,9 @@ function toCustomer(x) {
   Object.keys(CFIELDS).forEach(k => { c[k] = d[k] || ''; });
   return c;
 }
-function toFileOf(x, own) { return toFile(x, own.customer, own.slot, own.vehicle, own.vslot); }
-/** slot = v3 sub-folder; vehicleId + vslot = v4 folder ('1'…'4', '5.1'…'5.5') */
-function toFile(x, customerId, slot, vehicleId, vslot) {
+function toFileOf(x, own) { return toFile(x, own.customer, own.slot, own.vehicle, own.vslot, own.cslot); }
+/** slot = v3 sub-folder; vehicleId + vslot = v4 folder; cslot = shared customer document folder. */
+function toFile(x, customerId, slot, vehicleId, vslot, cslot) {
   const ap = x.appProperties || {};
   const inv = ap.kind === 'invoice';
   const d = inv ? { note: '', meta: [] } : descSplit(x.description);
@@ -1694,6 +1823,7 @@ function toFile(x, customerId, slot, vehicleId, vslot) {
     invoice: inv ? (ap.invNo || x.name) : '',
     orig: orig ? orig.slice(ORIG.length) : '', shared: ap.link === '1',   // v3.2
     vehicleId: vehicleId || '', vslot: vslot || '',                       // v4
+    cslot: cslot || '',
     aib: ap.aib || '',                                                    // v4.3: last "Edit with AI" batch
   };
 }
