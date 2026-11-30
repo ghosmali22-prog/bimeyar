@@ -1,5 +1,16 @@
 # Changelog
 
+## v5.1.1 (2026-11-30) — photo wallpapers
+
+- The owner's photos in `assets/wallpapers/` are built-in wallpapers next to the generated ones: **Sky, Meadow, Moss
+  layers, Moss tiles, Glowing forest** (`wall` ids `sky`, `meadow`, `moss-layers`, `moss-tiles`, `glow-forest`,
+  whitelisted in `js/appearance.js` and `backend/Code.gs`). "My own photo" and Neon etc. stay.
+- Default per theme: Black & Lime = Moss layers, White & Blue = Sky, RICH Gold = Meadow, Graphite = Glowing forest.
+- Drawn "cover" (centre crop) into the glass wallpaper; loaded only when chosen, kept in memory, in the service-worker
+  app-shell list; Settings → Background shows the `-thumb` pictures.
+- Readability: the average brightness of the drawn photo decides a soft dark veil (dark scheme) or light veil (light
+  scheme), also for your own photo; text straight on the wallpaper gets a soft shadow.
+
 ## v5.1.0 (2026-11-30) — dashboard and case file as in the approved design
 
 - **Dashboard** (`design-ref/1-dashboard-desktop.png`, `2-dashboard-phone.png`): time-based greeting with the first name,

@@ -1104,7 +1104,7 @@ const PREF_LISTS = {
   density: ['comfortable', 'compact'],
   theme: ['lime', 'blue', 'gold', 'graphite'],
   scheme: ['dark', 'light', 'auto'],
-  wall: ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo'],
+  wall: ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo', 'sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'],
   gq: ['liquid', 'simple'],
   gtint: ['white', 'smoked', 'lime'],
 };

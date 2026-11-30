@@ -739,7 +739,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--acc); }
 .gl-ctl input[type=range] { grid-column: 1 / -1; width: 100%; height: 32px; accent-color: var(--acc); background: transparent; cursor: pointer; }
 .walls { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
 .wall-tile { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 8px; border-radius: var(--r-md); background: var(--s1); border: 1.5px solid var(--line); font-size: 12px; font-weight: 600; text-align: center; min-height: 44px; transition: transform var(--t-mid) var(--spring), border-color var(--t-fast); }
-.wall-tile canvas, .wall-tile .wall-auto { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 11px; }
+.wall-tile canvas, .wall-tile img, .wall-tile .wall-auto { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 11px; }
+.wall-tile img { object-fit: cover; background: var(--s2); }
 .wall-tile .wall-auto { display: grid; place-items: center; background: conic-gradient(from 200deg, #C8F53C, #2D6BFF, #E2B54E, #8E8E93, #C8F53C); color: #111; font-weight: 800; }
 .wall-tile.on { border-color: var(--acc-line); box-shadow: 0 0 0 3px rgba(var(--acc-rgb), .22); }
 .wall-tile:active { transform: scale(.96); }
@@ -1111,6 +1112,9 @@ html[data-theme=light] { --k-nonmotor: #0FA89C; --k-prb: #8E8E93; }
 
 /* greeting */
 .hello { align-items: center; margin-bottom: 22px; }
+/* text that sits straight on the wallpaper (no glass behind it): a soft shadow so it reads on bright photos */
+html[data-theme=dark] :is(.title-row h1, .title-row p, .vhead h3, .egroup) { text-shadow: 0 1px 3px rgba(0, 0, 0, .55), 0 0 18px rgba(0, 0, 0, .35); }
+html[data-theme=light] :is(.title-row h1, .title-row p, .vhead h3, .egroup) { text-shadow: 0 1px 2px rgba(255, 255, 255, .6), 0 0 16px rgba(255, 255, 255, .5); }
 .hello h1 { font-size: 38px; letter-spacing: -1px; }
 .hello p { font-size: 15px; }
 

@@ -1064,6 +1064,13 @@ const V5_TEXT = {
   'cf.call': ['Call', 'โทร', 'تماس'],
   'cf.upload': ['Upload file', 'อัปโหลดไฟล์', 'آپلود فایل'],
   'ex.sub30': ['Motor, Non‑Motor and พ.ร.บ. that expire within 30 days, and the ones already expired', 'Motor, Non‑Motor และ พ.ร.บ. ที่จะหมดอายุภายใน 30 วัน รวมถึงที่หมดอายุแล้ว', 'بیمه‌نامه‌های Motor، Non‑Motor و พ.ร.บ.‎ که در ۳۰ روز آینده منقضی می‌شوند و مواردی که قبلاً منقضی شده‌اند'],
+
+  // v5.1.1 photo wallpapers
+  'bg.sky': ['Sky', 'ท้องฟ้า', 'آسمان'],
+  'bg.meadow': ['Meadow', 'ทุ่งหญ้า', 'چمنزار'],
+  'bg.moss-layers': ['Moss layers', 'ชั้นมอส', 'لایه‌های خزه'],
+  'bg.moss-tiles': ['Moss tiles', 'แผ่นมอส', 'کاشی‌های خزه'],
+  'bg.glow-forest': ['Glowing forest', 'ป่าเรืองแสง', 'جنگل درخشان'],
 };
 for (const [key, values] of Object.entries(V5_TEXT)) {
   ['en', 'th', 'fa'].forEach((l, i) => { D[l][key] = values[i]; });

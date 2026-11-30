@@ -16,7 +16,7 @@ export const PREF_LISTS = {
   density: ['comfortable', 'compact'],
   theme: ['lime', 'blue', 'gold', 'graphite'],
   scheme: ['dark', 'light', 'auto'],
-  wall: ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo'],
+  wall: ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo', 'sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'],
   gq: ['liquid', 'simple'],
   gtint: ['white', 'smoked', 'lime'],
 };
@@ -43,11 +43,35 @@ export const GLASS_DEFAULTS = Object.fromEntries(GLASS_KEYS.map(k => [k, PREF_NU
 
 /** Theme presets: accent, the scheme it was designed for, its wallpaper and the swatch shown in Settings. */
 export const THEMES = {
-  lime: { scheme: 'dark', wall: 'neon', swatch: ['#C8F53C', '#050607'] },
-  blue: { scheme: 'light', wall: 'ocean', swatch: ['#2D6BFF', '#EEF2FA'] },
-  gold: { scheme: 'dark', wall: 'gold', swatch: ['#E2B54E', '#0B2418'] },
-  graphite: { scheme: 'dark', wall: 'graphite', swatch: ['#E5E5EA', '#1C1C1E'] },
+  lime: { scheme: 'dark', wall: 'moss-layers', swatch: ['#C8F53C', '#050607'] },
+  blue: { scheme: 'light', wall: 'sky', swatch: ['#2D6BFF', '#EEF2FA'] },
+  gold: { scheme: 'dark', wall: 'meadow', swatch: ['#E2B54E', '#0B2418'] },
+  graphite: { scheme: 'dark', wall: 'glow-forest', swatch: ['#E5E5EA', '#1C1C1E'] },
 };
+/** v5.1 built-in photo wallpapers (the owner's photos in assets/wallpapers; each has a -thumb for the picker). */
+export const PHOTO_WALLS = ['sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'];
+export const photoSrc = id => `assets/wallpapers/${id}.webp`;
+export const photoThumb = id => `assets/wallpapers/${id}-thumb.webp`;
+const photoCache = new Map();   // id -> Promise<HTMLImageElement> (memory only; the files themselves are app-shell files)
+/** Loads one built-in photo wallpaper only when it is used, once per session. */
+export function loadPhotoWall(id) {
+  if (!PHOTO_WALLS.includes(id)) return Promise.resolve(null);
+  if (!photoCache.has(id)) photoCache.set(id, new Promise(res => {
+    const img = new Image(); img.decoding = 'async';
+    img.onload = () => res(img); img.onerror = () => { photoCache.delete(id); res(null); };
+    img.src = photoSrc(id);
+  }));
+  return photoCache.get(id);
+}
+/**
+ * How much of a dark (dark scheme) or light (light scheme) veil a photo needs so text on glass stays readable.
+ * lum = mean relative luminance 0..1 of the drawn photo. Returns { color, alpha }.
+ */
+export function veilFor(lum, scheme) {
+  const L = Math.min(1, Math.max(0, +lum || 0));
+  if (scheme === 'light') return { color: '255,255,255', alpha: +Math.min(.55, Math.max(.15, (.85 - L) * 1.1)).toFixed(3) };
+  return { color: '0,0,0', alpha: +Math.min(.7, Math.max(.12, (L - .06) * 1.4)).toFixed(3) };
+}
 export const ACCENTS = { lime: '#C8F53C', blue: '#2D6BFF', gold: '#E2B54E', green: '#30D158', teal: '#40C8E0', violet: '#8F7CFF', orange: '#FF9F0A', rose: '#FF5C8A' };
 export const FONT_ZOOM = { s: 0.92, m: 1, l: 1.1, xl: 1.2 };
 /** Glass tint colours (rgb 0..1) for the shader. */
@@ -126,6 +150,16 @@ export const WALLS = {
 };
 export const WALL_IDS = Object.keys(WALLS);
 
+/** Mean relative luminance (0..1) of what is drawn on a 2D context, from a 16 × 16 sample. */
+function meanLum(x, W, H) {
+  try {
+    const c = (globalThis.document || {}).createElement?.('canvas'); if (!c) return .4;
+    c.width = 16; c.height = 16; const s = c.getContext('2d'); s.drawImage(x.canvas, 0, 0, W, H, 0, 0, 16, 16);
+    const d = s.getImageData(0, 0, 16, 16).data; let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += (.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]) / 255;
+    return sum / (d.length / 4);
+  } catch { return .4; }
+}
 /**
  * Draws a wallpaper (or a photo, cover-fitted) into a 2D canvas of w × h device pixels.
  * Deterministic (no random): the same id + size always gives the same picture.
@@ -135,12 +169,16 @@ export function drawWall(cv, { id = 'neon', scheme = 'dark', photo = null, dpr =
   if (!x || !W || !H) return;
   x.save();
   if (photo && photo.width && photo.height) {
+    // "cover" (centre crop), then a soft veil so text stays readable on bright photos (dark scheme) / dark ones (light)
     const s = Math.max(W / photo.width, H / photo.height), w = photo.width * s, h = photo.height * s;
-    x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+    x.fillStyle = scheme === 'light' ? '#fff' : '#000'; x.fillRect(0, 0, W, H);
     x.drawImage(photo, (W - w) / 2, (H - h) / 2, w, h);
+    const v = veilFor(meanLum(x, W, H), scheme);
+    x.fillStyle = `rgba(${v.color},${v.alpha})`; x.fillRect(0, 0, W, H);
     x.restore(); return;
   }
-  const k = (WALLS[id] || WALLS.neon)[scheme === 'light' ? 'light' : 'dark'];
+  if (!WALLS[id]) { x.fillStyle = scheme === 'light' ? '#eef1e6' : '#050607'; x.fillRect(0, 0, W, H); x.restore(); return; }   // photo still loading
+  const k = WALLS[id][scheme === 'light' ? 'light' : 'dark'];
   x.fillStyle = k.bg; x.fillRect(0, 0, W, H);
   for (const [cx, cy, r, c] of k.blobs) {
     const g = x.createRadialGradient(cx * W, cy * H, 0, cx * W, cy * H, r * Math.max(W, H));

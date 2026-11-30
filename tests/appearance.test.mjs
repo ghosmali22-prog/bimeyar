@@ -91,6 +91,11 @@ eq(B.ACTIONS.prefsSave.run({ prefs: { preset: 'x', fs: '<b>' } }, ed), defaults,
 eq(B.prefsClean({ blur: 999, bezel: -5, corner: '36.6', refr: 'abc', accent: 'lime', theme: 'gold', wall: 'photo', extra: 'ignored' }),
   { ...defaults, accent: 'lime', theme: 'gold', wall: 'photo', bezel: 6, blur: 40, corner: 37 }, 'numeric clamping, rounding, invalid defaults and new list values');
 eq(B.prefsClean({ wall: 'unknown' }).wall, '', 'unknown wallpaper -> default');
+eq(B.PREF_LISTS.wall, ['', 'neon', 'aurora', 'ocean', 'gold', 'white', 'graphite', 'photo', 'sky', 'meadow', 'moss-layers', 'moss-tiles', 'glow-forest'], 'wallpaper whitelist preserves defaults and appends built-in photos');
+for (const [wall, expected] of [['moss-layers', 'moss-layers'], ['glow-forest', 'glow-forest'], ['moss', ''], ['../sky', '']]) {
+  eq(B.prefsClean({ wall }).wall, expected, wall + ': backend wallpaper whitelist');
+  eq(A.cleanPrefs({ wall }).wall, expected, wall + ': frontend wallpaper whitelist');
+}
 for (const value of [null, undefined, '', '   ', true, false, [], [1], {}, NaN, Infinity, -Infinity, '<b>']) {
   eq(B.prefsClean(Object.fromEntries(Object.keys(B.PREF_NUMS).map(k => [k, value]))), defaults, 'missing/nonfinite numeric values -> defaults: ' + String(value));
 }

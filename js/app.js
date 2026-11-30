@@ -444,9 +444,16 @@ const BG = { img: null, v: '', busy: null };   // the person's own background ph
 function applyLook(p = S.look) {
   const c = look.apply(p), scheme = look.schemeOf(c);
   glass.setGlass(Object.fromEntries([...look.GLASS_KEYS, 'gtint'].map(k => [k, c[k]])), c.gq);
-  const photo = c.wall === 'photo' ? BG.img : null;
-  glass.setWall({ id: photo ? 'photo' : c.wall === 'photo' ? look.THEMES[c.theme].wall : look.wallOf(c), scheme, photo });
+  const id = c.wall === 'photo' ? (BG.img ? 'photo' : look.THEMES[c.theme].wall) : look.wallOf(c);
+  if (id === 'photo') return glass.setWall({ id, scheme, photo: BG.img });
+  if (look.PHOTO_WALLS.includes(id)) {   // v5.1 built-in photo: loaded only when chosen, kept in memory
+    glass.setWall({ id, scheme, photo: WALL_IMG.get(id) || null });
+    if (!WALL_IMG.has(id)) look.loadPhotoWall(id).then(img => { if (img) { WALL_IMG.set(id, img); applyLook(); } });
+    return;
+  }
+  glass.setWall({ id, scheme, photo: null });
 }
+const WALL_IMG = new Map();   // built-in photo wallpapers already decoded (memory only)
 const segRow = (k, vals, label, lbl = v => t(`look.${k}.${v}`)) => `<span class="lbl">${t(label)}</span><div class="seg look-seg" role="group" aria-label="${esc(t(label))}">${vals.map(v => `<button class="${S.look[k] === v ? 'on' : ''}" data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${S.look[k] === v}">${lbl(v)}</button>`).join('')}</div>`;
 function lookControls() {
   const p = S.look;
@@ -468,6 +475,7 @@ function lookControls() {
   <div class="set-card">
     <div class="walls" role="group" aria-label="${esc(t('bg.title'))}">
       <button class="wall-tile ${p.wall === '' ? 'on' : ''}" data-act="look" data-k="wall" data-v="" aria-pressed="${p.wall === ''}"><span class="wall-auto">A</span><span>${t('bg.auto')}</span></button>
+      ${look.PHOTO_WALLS.map(k => `<button class="wall-tile ${p.wall === k ? 'on' : ''}" data-act="look" data-k="wall" data-v="${k}" aria-pressed="${p.wall === k}"><img src="${look.photoThumb(k)}" alt="" loading="lazy" decoding="async"><span>${t('bg.' + k)}</span></button>`).join('')}
       ${look.WALL_IDS.map(k => `<button class="wall-tile ${p.wall === k ? 'on' : ''}" data-act="look" data-k="wall" data-v="${k}" aria-pressed="${p.wall === k}"><canvas data-wall="${k}" width="120" height="90"></canvas><span>${t('bg.' + k)}</span></button>`).join('')}
       ${BG.img ? `<button class="wall-tile ${p.wall === 'photo' ? 'on' : ''}" data-act="look" data-k="wall" data-v="photo" aria-pressed="${p.wall === 'photo'}"><canvas data-wall="photo" width="120" height="90"></canvas><span>${t('bg.photo')}</span></button>` : ''}
     </div>

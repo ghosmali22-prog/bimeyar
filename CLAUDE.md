@@ -183,6 +183,10 @@ to a production system. Talk to the owner (Pejman) in Persian.
   glass lab `design-ref/glass-lab.html`, fake sample data only).
 - Default theme **Black + neon lime** (`#C8F53C` on `#050607`); presets White & Blue, RICH Gold, Graphite; Light / Dark /
   Auto; liquid glass on the main surfaces.
+- **Wallpapers (v5.1.1)**: the owner's photos in `assets/wallpapers/` (`sky`, `meadow`, `moss-layers`, `moss-tiles`,
+  `glow-forest`, each with a `-thumb.webp`) plus the generated ones. Theme defaults: lime = moss-layers, blue = sky,
+  gold = meadow, graphite = glow-forest. Photos are drawn "cover" with a veil from their brightness (`veilFor`), loaded
+  only when chosen and listed in `sw.js`. New `wall` ids must be added to `PREF_LISTS.wall` in BOTH appearance.js and Code.gs.
 - **Tokens (v5.0)**: `css/app.css` is built from CSS custom properties: neutrals per `html[data-theme=dark|light]`, accent
   per `html[data-look=lime|blue|gold|graphite]`, optional `html[data-acc=…]`, spacing `data-density`, text size `data-fs`
   (zoom of #app / #tabbar / #sheet-root / #toast-root, never the print sheet). Never hard-code colours in new rules: use
