@@ -1920,7 +1920,10 @@ function cnoTrashedHas(n) {
 }
 /** Changes ONLY `no` in the customer's JSON (merged; name, tags and parents untouched) */
 function cnoWrite(id, n) {
-  const d = parseObj(Drive.Files.get(id, { fields: 'description' }).description);
+  const raw = Drive.Files.get(id, { fields: 'description' }).description || '';
+  const d = parseObj(raw);
+  // never overwrite a description that is not a JSON object (it would lose the customer's data)
+  if (raw.trim() && !Object.keys(d).length && raw.trim() !== '{}') throw err('bad_data', 'Customer data is not readable; number not changed');
   d.no = n;
   Drive.Files.update({ description: JSON.stringify(d) }, id);
 }
@@ -1947,14 +1950,15 @@ function cnoInit(req) {
     });
     let n = cnoTop(live);
     const done = [];
+    const skipped = [];
     missing.slice(0, CNO_INIT_MAX).forEach(x => {
+      try { cnoWrite(x.id, n + 1); } catch (e) { if (e.code === 'bad_data') { skipped.push(x.id); return; } throw e; }
       n += 1;
-      cnoWrite(x.id, n);
       done.push({ id: x.id, no: n });
       PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(n));   // after each write: never reused
     });
     PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(n));
-    return { done: done, more: missing.length - done.length, seq: n };
+    return { done: done, more: missing.length - done.length - skipped.length, seq: n, skipped: skipped };
   });
 }
 /** Gives customer `id` the number `to`; the live customer holding `to` (if any) gets id's old number */
