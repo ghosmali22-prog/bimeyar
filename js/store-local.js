@@ -6,6 +6,7 @@ import { VFIELDS, VSLOTS, plateKey, ymForVehicle, ymOf } from './vehicles.js';
 import { withConsent } from './aiconsent.js';
 import { FOLDERS, CSLOTS } from './config.js';
 import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
+import { noOf } from './custno.js';
 
 const ALL_SLOTS = Object.fromEntries(VSLOTS.map(s => [s.id, 1]));
 const nowIso = () => new Date().toISOString();
@@ -66,11 +67,53 @@ export class LocalStore {
     for (const c of customers) c.folders ||= { policy: 1, docs: 1, prev: 1, pay: 1 };
     const files = (await rq(this.s('files').getAll())).map(f => ({ folder: '', cslot: '', ...f }));
     const vehicles = (await rq(this.s('vehicles').getAll())).map(v => ({ ...v, folders: ALL_SLOTS }));
-    return { customers, files, invoices: await rq(this.s('invoices').getAll()), vehicles };
+    return { customers, files, invoices: await rq(this.s('invoices').getAll()), vehicles, cno: { ready: this._seq() !== null, last: this._last() } };
+  }
+  /* v5.4 customer numbers, same rules as the backend (by_cno_seq = highest number ever given, never reused) */
+  _seq() { try { return localStorage.getItem('by_cno_seq'); } catch { return null; } }
+  _last() { try { const o = JSON.parse(localStorage.getItem('by_cno_last') || 'null'); return o?.b ? o : null; } catch { return null; } }
+  async _cnoAll() { return rq(this.s('customers').getAll()); }
+  _top(all) { return all.reduce((m, c) => Math.max(m, noOf(c)), +(this._seq() || 0) || 0); }
+  async cnoInit(order = []) {
+    const all = await this._cnoAll(), pos = new Map(order.map((id, i) => [id, i]));
+    const miss = all.filter(c => !noOf(c)).sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity) || String(a.createdAt).localeCompare(String(b.createdAt)));
+    let n = this._top(all); const done = [];
+    for (const c of miss) { c.no = ++n; await rq(this.s('customers', 'readwrite').put(c)); done.push({ id: c.id, no: n }); }
+    localStorage.setItem('by_cno_seq', String(n));
+    return { done, more: 0, seq: n };
+  }
+  async cnoSwap(id, to, from, other = '') {
+    const all = await this._cnoAll(), me = all.find(c => c.id === id), fail = code => { throw Object.assign(new Error(code), { code }); };
+    if (!me) fail('not_found');
+    to = /^\d{1,6}$/.test(String(to)) ? +to : NaN;
+    if (!(to >= 1 && to <= this._top(all)) || !noOf(me) || to === noOf(me)) fail('bad_request');
+    if (noOf(me) !== +from) fail('changed');
+    const hs = all.filter(c => c.id !== id && noOf(c) === to);
+    if (hs.length > 1) fail('conflict');
+    if ((hs[0]?.id || '') !== (other || '')) fail('changed');
+    const old = noOf(me), a = [{ id, name: me.name, from: old, to }];
+    await rq(this.s('customers', 'readwrite').put({ ...me, no: to }));
+    if (hs[0]) { await rq(this.s('customers', 'readwrite').put({ ...hs[0], no: old })); a.push({ id: hs[0].id, name: hs[0].name, from: to, to: old }); }
+    const last = { b: 'cn' + Date.now(), at: new Date().toISOString(), a };
+    localStorage.setItem('by_cno_last', JSON.stringify(last));
+    return { b: last.b, a };
+  }
+  async cnoUndo() {
+    const last = this._last(); if (!last) throw Object.assign(new Error('undo_unavailable'), { code: 'undo_unavailable' });
+    const all = await this._cnoAll(), ids = last.a.map(e => e.id);
+    for (const e of last.a) {
+      const c = all.find(x => x.id === e.id);
+      if (!c || noOf(c) !== e.to || all.some(x => !ids.includes(x.id) && noOf(x) === e.from)) throw Object.assign(new Error('changed'), { code: 'changed' });
+    }
+    for (const e of last.a) await rq(this.s('customers', 'readwrite').put({ ...all.find(x => x.id === e.id), no: e.from }));
+    localStorage.removeItem('by_cno_last');
+    return { a: last.a.map(e => ({ ...e, from: e.to, to: e.from })) };
   }
   async saveCustomer(c) {
     const old = c.id ? await rq(this.s('customers').get(c.id)) : null;
+    delete c.no;   // v5.4: the number only changes through cnoSwap
     c = { ...(old || {}), ...c };
+    if (!c.id && this._seq() !== null) { const n = this._top(await this._cnoAll()) + 1; c.no = n; localStorage.setItem('by_cno_seq', String(n)); }
     c.id ||= uid();
     c.createdAt ||= new Date().toISOString();
     c.folders = { policy: 1, docs: 1, prev: 1, pay: 1 };

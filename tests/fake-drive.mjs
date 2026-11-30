@@ -11,6 +11,7 @@ export function fakeDrive() {
     q = q.trim();
     let m;
     if (q === 'trashed=false') return !f.trashed;
+    if (q === 'trashed=true') return !!f.trashed;
     if ((m = q.match(/^'([^']+)' in parents$/))) return (f.parents || []).includes(m[1]);
     if ((m = q.match(/^appProperties has \{ key='(\w+)' and value='([^']*)' \}$/))) return (f.appProperties || {})[m[1]] === m[2];
     if ((m = q.match(/^mimeType(!?=)'([^']+)'$/))) return (f.mimeType === m[2]) === (m[1] === '=');

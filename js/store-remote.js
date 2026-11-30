@@ -87,8 +87,13 @@ export class ApiStore {
     const r = await call('list');
     this.quotaInfo = r.quota || null;
     for (const f of r.files) f.thumb = this.thumbCache.get(f.id) || '';
-    return { customers: r.customers, files: r.files, invoices: r.invoices || [], vehicles: r.vehicles || [] };
+    // v5.4: cno = { ready, last } (null with a backend before Version 23: no numbering then)
+    return { customers: r.customers, files: r.files, invoices: r.invoices || [], vehicles: r.vehicles || [], cno: r.cno || null };
   }
+  /* v5.4 customer numbers (admin): one-time numbering in list order, change / swap, undo the last change */
+  cnoInit(order) { return call('cnoInit', { order }); }
+  cnoSwap(id, to, from, other) { return call('cnoSwap', { id, to, from, other: other || '' }); }
+  cnoUndo() { return call('cnoUndo'); }
   /** Only the keys present in `c` are sent, so fields the form does not show are never cleared. */
   saveCustomer(c) {
     const out = {};

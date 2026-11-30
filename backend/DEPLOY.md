@@ -210,7 +210,23 @@ No new scopes (`appsscript.json` unchanged), no `setup` run, no Script property 
 4. Rollback: Manage deployments → edit → **Version 20** → Deploy; frontend tag **`v5.1.3-stable`**. Saved files stay
    in Drive; the old frontend ignores the optional tags.
 
-## v5.3.0 update (Claude only unless allowed, month folder check) = Version 22 (pending deploy)
+## v5.4.0 update (fixed customer numbers + swap) = Version 23 (pending deploy)
+
+Each customer gets a fixed number `no` in its folder-description JSON (merged; nothing else changes). New admin actions
+`cnoInit` / `cnoSwap` / `cnoUndo`; `list` returns `cno`; `saveCustomer` gives a new customer the next number once
+Script property `CNO_SEQ` exists, and edits an existing customer under the lock. Script properties `CNO_SEQ` (highest
+number ever given) and `CNO_LAST` (last change, for Undo) are created by the app: do not add them by hand. No new
+scopes (`appsscript.json` unchanged), no `setup` run.
+
+1. Rollback tag `v5.3.0-stable` exists. Merge the frontend first: v5.4 works with Version 22 (old row numbers, no
+   "Change number").
+2. Paste `Code.gs` → **Deploy → Manage deployments → edit (pencil) → Version: New version**, description
+   `v5.4.0 customer numbers` → **Deploy** (Version 23). Same `/exec` URL.
+3. Open the app once as the owner (admin): the customers are numbered in the order the list shows (in the background;
+   the screen does not change). Script property `CNO_SEQ` = the number of customers.
+4. Rollback: Version 22 + frontend tag `v5.3.0-stable`. The `no` values stay in the JSON and are ignored.
+
+## v5.3.0 update (Claude only unless allowed, month folder check) = Version 22
 
 `aiExtract` calls Gemini only when the request carries `allowGemini: true` (the app sends it only after the user taps
 **Use Gemini this time** for that one document). Otherwise a Claude failure returns `claude_failed` and Gemini is never

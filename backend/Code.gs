@@ -314,6 +314,9 @@ const ACTIONS = {
         if (x.invoice) invoices.push(toInvoice(f, x.customerId));
       });
       const out = { customers, files, invoices, vehicles: tree.vehicles, v: 4 };
+      // v5.4 customer numbers: numbering done? + the last number change (admin: for "Undo")
+      out.cno = { ready: cnoSeq() !== null };
+      if (role === 'admin') { const l = cnoLast(); out.cno.last = l ? { b: l.b, at: l.at, a: l.a } : null; }
       if (role === 'admin') {
         try { const q = Drive.About.get({ fields: 'storageQuota' }).storageQuota; out.quota = { used: +q.usage || 0, limit: +q.limit || 0 }; } catch (err) { }
       }
@@ -327,27 +330,41 @@ const ACTIONS = {
       const c = req.customer || {};
       const name = clean(c.name, 120);
       if (!name) throw err('bad_request', 'Name is required');
-      let old = {};
+      // Merge: fields not sent by the client keep their old value; unknown old keys (incl. the v5.4 number `no`) are kept.
+      const merged = old => {
+        const d = Object.assign({}, old);
+        Object.keys(CFIELDS).forEach(k => {
+          if (!Object.prototype.hasOwnProperty.call(c, k)) return;
+          const v = CFIELDS[k] === 'date' ? date(c[k]) : clean(c[k], CFIELDS[k]);
+          if (v) d[k] = v; else delete d[k];
+        });
+        if (d.policyStart && d.policyExpiry && d.policyExpiry <= d.policyStart) throw err('bad_request', 'Expiry must be after start');
+        d.by = old.by || user.email;
+        return d;
+      };
       if (c.id) {
-        const m = assertCustomer(c.id);
-        try { old = JSON.parse(Drive.Files.get(c.id, { fields: 'description' }).description || '{}'); } catch (e) { old = {}; }
+        assertCustomer(c.id);
+        // v5.4: read + write under the lock, so a number change (cnoSwap) running at the same time is never overwritten
+        return withLock(() => {
+          const d = merged(parseObj(Drive.Files.get(c.id, { fields: 'description' }).description));
+          d.updBy = user.email;
+          return toCustomer(Drive.Files.update({ name, description: JSON.stringify(d) }, c.id, null, { fields: FIELDS }));
+        });
       }
-      // Merge: fields not sent by the client keep their old value; unknown old keys are kept as they are.
-      const d = Object.assign({}, old);
-      Object.keys(CFIELDS).forEach(k => {
-        if (!Object.prototype.hasOwnProperty.call(c, k)) return;
-        const v = CFIELDS[k] === 'date' ? date(c[k]) : clean(c[k], CFIELDS[k]);
-        if (v) d[k] = v; else delete d[k];
-      });
-      if (d.policyStart && d.policyExpiry && d.policyExpiry <= d.policyStart) throw err('bad_request', 'Expiry must be after start');
-      d.by = old.by || user.email;
-      if (c.id) d.updBy = user.email;
-      const description = JSON.stringify(d);
-      if (c.id) return toCustomer(Drive.Files.update({ name, description }, c.id, null, { fields: FIELDS }));
-      const f = Drive.Files.create({
-        name, description, mimeType: FOLDER, parents: [rootId()],
+      const root = rootId();
+      const first = merged({});
+      const make = () => Drive.Files.create({
+        name, description: JSON.stringify(first), mimeType: FOLDER, parents: [root],
         appProperties: { bimeyar: 'item', kind: 'customer', by: user.email.slice(0, 100) },
       }, null, { fields: FIELDS });
+      // v5.4: after the one-time numbering (CNO_SEQ set) a new customer gets the next number, never one used before
+      const f = cnoSeq() === null ? make() : withLock(() => {
+        const n = cnoTop(cnoLive()) + 1;
+        first.no = n;
+        const x = make();
+        PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(n));
+        return x;
+      });
       const out = toCustomer(f);
       out.folders = {};   // v4: folders are made per vehicle (saveVehicle), not the 4 old v3 folders
       return out;
@@ -401,6 +418,11 @@ const ACTIONS = {
     need: 'editor',
     run: req => { assertVehicle(req.id); Drive.Files.update({ trashed: true }, req.id); return true; },
   },
+
+  /* ---------- v5.4 customer numbers (admin) ---------- */
+  cnoInit: { need: 'admin', run: req => cnoInit(req) },
+  cnoSwap: { need: 'admin', run: (req, user) => cnoSwap(req, user) },
+  cnoUndo: { need: 'admin', run: () => cnoUndo() },
 
   deleteCustomer: {
     need: 'editor',
@@ -1867,7 +1889,132 @@ function toCustomer(x) {
   try { d = JSON.parse(x.description || '{}'); } catch (e) { }
   const c = { id: x.id, name: x.name, createdAt: x.createdTime, by: d.by || '' };
   Object.keys(CFIELDS).forEach(k => { c[k] = d[k] || ''; });
+  c.no = cnoOf(d);   // v5.4 fixed customer number (0 = not numbered yet)
   return c;
+}
+
+/* ---------- v5.4 customer numbers: `no` in the customer JSON; never reused (CNO_SEQ), swap + undo (CNO_LAST) ---------- */
+const CNO_INIT_MAX = 150;
+function cnoOf(d) {
+  const v = d && d.no;
+  const n = typeof v === 'number' ? v : /^\d{1,6}$/.test(String(v == null ? '' : v)) ? +v : 0;
+  return Number.isInteger(n) && n >= 1 && n <= 999999 ? n : 0;
+}
+function cnoSeq() { return PropertiesService.getScriptProperties().getProperty('CNO_SEQ'); }
+/** Live customers (tagged 'item', directly in the root) with their parsed JSON and number */
+function cnoLive() {
+  const root = rootId();
+  return listAll(tagQuery('item')).filter(f => f.mimeType === FOLDER && (f.parents || []).indexOf(root) >= 0).map(f => {
+    const d = parseObj(f.description);
+    return { id: f.id, name: f.name, createdTime: f.createdTime || '', d: d, no: cnoOf(d) };
+  });
+}
+/** Highest number ever given (CNO_SEQ) or held now */
+function cnoTop(live) {
+  return live.reduce((m, x) => Math.max(m, x.no), +(cnoSeq() || 0) || 0);
+}
+/** A customer in the Drive trash keeps its number: that number is not free */
+function cnoTrashedHas(n) {
+  const q = "'" + rootId() + "' in parents and trashed=true and appProperties has { key='bimeyar' and value='item' }";
+  return listAll(q).some(f => f.mimeType === FOLDER && cnoOf(parseObj(f.description)) === n);
+}
+/** Changes ONLY `no` in the customer's JSON (merged; name, tags and parents untouched) */
+function cnoWrite(id, n) {
+  const raw = Drive.Files.get(id, { fields: 'description' }).description || '';
+  const d = parseObj(raw);
+  // never overwrite a description that is not a JSON object (it would lose the customer's data)
+  if (raw.trim() && !Object.keys(d).length && raw.trim() !== '{}') throw err('bad_data', 'Customer data is not readable; number not changed');
+  d.no = n;
+  Drive.Files.update({ description: JSON.stringify(d) }, id);
+}
+function cnoLast() {
+  const o = parseObj(PropertiesService.getScriptProperties().getProperty('CNO_LAST'));
+  return o.b && Array.isArray(o.a) ? o : null;
+}
+function cnoInt(v) {
+  const s = String(v == null ? '' : v);
+  return /^\d{1,6}$/.test(s) ? +s : NaN;
+}
+/** One-time numbering in the order the app shows the list (req.order); numbered customers are never changed */
+function cnoInit(req) {
+  const order = (Array.isArray(req.order) ? req.order : []).filter(x => typeof x === 'string').slice(0, 5000);
+  const pos = {};
+  order.forEach((id, i) => { if (!(id in pos)) pos[id] = i; });
+  return withLock(() => {
+    const live = cnoLive();
+    const missing = live.filter(x => !x.no).sort((a, b) => {
+      const pa = a.id in pos ? pos[a.id] : Infinity, pb = b.id in pos ? pos[b.id] : Infinity;
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      if (a.createdTime !== b.createdTime) return a.createdTime < b.createdTime ? -1 : 1;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    let n = cnoTop(live);
+    const done = [];
+    const skipped = [];
+    missing.slice(0, CNO_INIT_MAX).forEach(x => {
+      try { cnoWrite(x.id, n + 1); } catch (e) { if (e.code === 'bad_data') { skipped.push(x.id); return; } throw e; }
+      n += 1;
+      done.push({ id: x.id, no: n });
+      PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(n));   // after each write: never reused
+    });
+    PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(n));
+    return { done: done, more: missing.length - done.length - skipped.length, seq: n, skipped: skipped };
+  });
+}
+/** Gives customer `id` the number `to`; the live customer holding `to` (if any) gets id's old number */
+function cnoSwap(req, user) {
+  const id = String(req.id || '');
+  assertCustomer(id);
+  return withLock(() => {
+    const live = cnoLive();
+    const me = live.filter(x => x.id === id)[0];
+    if (!me) throw err('not_found', 'Customer not found');
+    const to = cnoInt(req.to);
+    if (!(to >= 1 && to <= cnoTop(live))) throw err('bad_request', 'Number out of range');
+    if (!me.no) throw err('bad_request', 'Customer has no number yet');
+    if (me.no !== cnoInt(req.from)) throw err('changed', 'Number changed meanwhile');
+    if (to === me.no) throw err('bad_request', 'Same number');
+    const holders = live.filter(x => x.id !== id && x.no === to);
+    if (holders.length > 1) throw err('conflict', 'Number used twice');
+    const holder = holders[0] || null;
+    if ((holder ? holder.id : '') !== String(req.other || '')) throw err('changed', 'Number changed meanwhile');
+    if (!holder && cnoTrashedHas(to)) throw err('taken', 'Number kept by a customer in the trash');
+    const old = me.no;
+    cnoWrite(id, to);
+    if (holder) {
+      try { cnoWrite(holder.id, old); } catch (e) { cnoWrite(id, old); throw e; }
+    }
+    const a = [{ id: id, name: me.name, from: old, to: to }];
+    if (holder) a.push({ id: holder.id, name: holder.name, from: to, to: old });
+    const last = { b: 'cn' + Date.now(), at: new Date().toISOString(), by: user.email, a: a };
+    PropertiesService.getScriptProperties().setProperty('CNO_LAST', JSON.stringify(last));
+    return { b: last.b, a: a };
+  });
+}
+/** Puts the numbers of the last change back, only if nothing changed since */
+function cnoUndo() {
+  return withLock(() => {
+    const last = cnoLast();
+    if (!last) throw err('undo_unavailable', 'Nothing to undo');
+    const live = cnoLive(), byId = {};
+    live.forEach(x => { byId[x.id] = x; });
+    const ids = last.a.map(e => String(e.id));
+    last.a.forEach(e => {
+      const x = byId[String(e.id)];
+      if (!x || x.no !== +e.to) throw err('changed', 'Number changed meanwhile');
+      if (live.some(y => ids.indexOf(y.id) < 0 && y.no === +e.from)) throw err('changed', 'Number changed meanwhile');
+    });
+    const done = [];
+    try {
+      last.a.forEach(e => { cnoWrite(String(e.id), +e.from); done.push(e); });
+    } catch (ex) {
+      done.forEach(e => { try { cnoWrite(String(e.id), +e.to); } catch (e2) { } });
+      throw ex;
+    }
+    const p = PropertiesService.getScriptProperties();
+    if (p.deleteProperty) p.deleteProperty('CNO_LAST'); else p.setProperty('CNO_LAST', '');
+    return { a: last.a.map(e => ({ id: e.id, name: e.name, from: e.to, to: e.from })) };
+  });
 }
 function toFileOf(x, own) { return toFile(x, own.customer, own.slot, own.vehicle, own.vslot, own.cslot); }
 /** slot = v3 sub-folder; vehicleId + vslot = v4 folder; cslot = shared customer document folder. */
