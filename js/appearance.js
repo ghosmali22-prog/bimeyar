@@ -57,6 +57,21 @@ export function migratePrefs(p) {
 }
 export const DEFAULTS = cleanPrefs({});
 export const GLASS_DEFAULTS = Object.fromEntries(GLASS_KEYS.map(k => [k, PREF_NUMS[k][2]]));
+/**
+ * v5.1.3 one-tap glass presets (Settings → Liquid glass). Only the glass look; the corner radius is left as chosen.
+ * ios = the approved "iOS 26" defaults. Every value is inside PREF_NUMS (tested).
+ */
+export const GLASS_PRESETS = {
+  ios: { ...Object.fromEntries(GLASS_KEYS.filter(k => k !== 'corner').map(k => [k, GLASS_DEFAULTS[k]])), gtint: 'white' },
+  clear: { refr: 78, bezel: 26, ca: 38, blur: 0, tintA: 0, spec: 92, shadow: 42, thick: 78, gtint: 'white' },
+  frosted: { refr: 34, bezel: 22, ca: 10, blur: 20, tintA: 16, spec: 58, shadow: 48, thick: 60, gtint: 'white' },
+  strong: { refr: 100, bezel: 46, ca: 62, blur: 3, tintA: 6, spec: 100, shadow: 72, thick: 100, gtint: 'white' },
+};
+/** The preset id whose values the settings have now ('' = custom). */
+export function glassPresetOf(p) {
+  const c = cleanPrefs(p);
+  return Object.keys(GLASS_PRESETS).find(id => Object.entries(GLASS_PRESETS[id]).every(([k, v]) => c[k] === v)) || '';
+}
 
 /** Theme presets: accent, the scheme it was designed for, its wallpaper and the swatch shown in Settings. */
 export const THEMES = {

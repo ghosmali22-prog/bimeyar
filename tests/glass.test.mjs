@@ -66,5 +66,58 @@ eq(A.cleanPrefs({ bezel: 999, corner: 'x', wall: '../bad' }).bezel, 60, 'glass v
 eq(A.cleanPrefs({ wall: '../bad' }).wall, '', 'unknown wallpaper -> from the theme');
 for (const k of A.PREF_LISTS.theme) eq(!!A.THEMES[k] && !!A.PAGE_BG.dark[k] && !!A.PAGE_BG.light[k], true, `theme ${k} complete`);
 
+/* v5.1.3: reduced-motion easing, resize retargeting, and glass presets */
+{
+  const { motionFor, resizeInstant, easeOut, EASE_MS } = await import('../js/tabslide.js');
+  eq(motionFor({ instant: true }), 'snap', 'explicit instant move snaps');
+  eq(motionFor({ shown: false }), 'snap', 'first appearance snaps');
+  eq(motionFor({ reduced: true }), 'ease', 'reduced motion eases');
+  eq(motionFor(), 'spring', 'default motion is a spring');
+  eq(motionFor({ reduced: true, instant: true }), 'snap', 'instant wins over reduced motion');
+  eq(resizeInstant(true), false, 'resize while moving never snaps');
+  eq(resizeInstant(false), true, 'resize at rest is instant');
+  eq(easeOut(0), 0, 'ease starts at zero');
+  eq(easeOut(1), 1, 'ease ends at one');
+  eq(easeOut(-0.5), 0, 'ease clamps below zero');
+  eq(easeOut(1.5), 1, 'ease clamps above one');
+  for (let i = 1; i <= 10; i++) {
+    eq(easeOut(i / 10) > easeOut((i - 1) / 10), true, `ease increases from ${(i - 1) / 10} to ${i / 10}`);
+  }
+  eq(easeOut(0.5) > 0.5, true, 'ease-out advances more than halfway at midpoint');
+  eq(EASE_MS, 150, 'reduced-motion ease takes 150 ms');
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../js/tabslide.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, '');
+  eq(/new\s+ResizeObserver\s*\(\s*\(\s*\)\s*=>\s*sync\s*\(\s*true\s*\)\s*\)/.test(src), false, 'ResizeObserver never unconditionally calls sync(true)');
+
+  const ids = Object.keys(A.GLASS_PRESETS);
+  eq([...ids].sort(), ['clear', 'frosted', 'ios', 'strong'], 'four named glass presets');
+  for (const [id, preset] of Object.entries(A.GLASS_PRESETS)) {
+    eq(Object.hasOwn(preset, 'corner'), false, `${id}: leaves corner radius alone`);
+    eq(A.PREF_LISTS.gtint.includes(preset.gtint), true, `${id}: tint is whitelisted`);
+    for (const [key, value] of Object.entries(preset)) {
+      if (key === 'gtint') continue;
+      const range = A.PREF_NUMS[key];
+      eq(!!range && Number.isInteger(value) && value >= range[0] && value <= range[1], true, `${id}.${key}: integer inside preference limits`);
+    }
+  }
+  const { corner, ...glassDefaults } = A.GLASS_DEFAULTS;
+  const { gtint, ...iosValues } = A.GLASS_PRESETS.ios;
+  const sortedEntries = obj => Object.entries(obj).sort(([a], [b]) => a.localeCompare(b));
+  eq(sortedEntries(iosValues), sortedEntries(glassDefaults), 'iOS numeric values equal glass defaults without corner');
+  eq(gtint, A.DEFAULTS.gtint, 'iOS tint equals the default tint');
+  eq(A.glassPresetOf({ ...A.DEFAULTS }), 'ios', 'default preferences match iOS');
+  eq(A.glassPresetOf({ ...A.DEFAULTS, ...A.GLASS_PRESETS.frosted }), 'frosted', 'frosted preferences match frosted');
+  eq(A.glassPresetOf({ ...A.DEFAULTS, refr: 61 }), '', 'one changed value becomes custom');
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      eq(JSON.stringify(sortedEntries(A.GLASS_PRESETS[ids[i]])) === JSON.stringify(sortedEntries(A.GLASS_PRESETS[ids[j]])), false, `${ids[i]} and ${ids[j]} are distinct`);
+    }
+  }
+  const cleaned = A.cleanPrefs({ ...A.GLASS_PRESETS.strong });
+  for (const [key, value] of Object.entries(A.GLASS_PRESETS.strong)) {
+    eq(cleaned[key], value, `strong.${key}: survives preference cleaning and whitelist rules`);
+  }
+}
+
 console.log(fail ? `\n${fail} FAILED, ${pass} passed` : `All ${pass} glass tests passed.`);
 process.exit(fail ? 1 : 0);
