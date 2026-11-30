@@ -14,6 +14,12 @@ to a production system. Talk to the owner (Pejman) in Persian.
 - **Data**: all files are in the root folder (named **"RICH INSURANSE"** in Drive since v4, found only by `ROOT_ID`) in the owner's Google Drive and are owned by the owner.
   Customer = a folder inside "Bimeyar" (details as JSON in the folder description; all fields except the name are optional,
   see `CFIELDS` in `backend/Code.gs`). `saveCustomer` MERGES into the existing JSON: never write code that replaces it.
+  **v5.4 customer number**: `no` (integer) in that JSON, NOT in `CFIELDS` (the client can never set it; merges keep it).
+  Changed only by `cnoInit` (admin app, once, in the list's order; only customers without a number) / `cnoSwap` /
+  `cnoUndo` (admin, under the lock, check the numbers the app saw → `changed`), and by `saveCustomer` for a NEW customer
+  (next number) once Script property `CNO_SEQ` (highest number ever given) exists. Numbers are never reused; a trashed
+  customer keeps its number (`taken`). `CNO_LAST` = the last change for Undo. Pure app helpers: `js/custno.js`.
+  The existing-customer path of `saveCustomer` runs under the lock (so a swap is never overwritten).
   Sub-folders (v3) = 4 folders inside a customer folder, tagged `appProperties.bimeyar = 'sub'` + `slot` (`policy`, `docs`, `prev`, `pay`).
   They are found by `slot`, never by name. Names live in `SUBFOLDERS` (backend) and `FOLDERS` (`js/config.js`).
   File = a file inside a customer folder OR one of its sub-folders, tagged with `appProperties.bimeyar = 'item'` and with type, expiry, uploader (`by`) and date (`at`).
@@ -169,7 +175,15 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.3.0 (pending PR; backend Version 22 pending deploy)**: (1) one month rule everywhere: month folder = `policyStart`
+- **v5.4.0 (pending PR; backend Version 23 pending deploy)**: fixed customer numbers. Frontend **v5.4.0** (`APP_VERSION`
+  5.4.0, SW cache `bimeyar-v5.4.0`, shell adds `js/custno.js`) + backend **Version 23** (`cnoInit` / `cnoSwap` / `cnoUndo`,
+  `list` returns `cno`, `toCustomer` returns `no`). The list, the section pages (Motor / Non-Motor / พ.ร.บ.) and search
+  show the same fixed number and sort by it; before numbering, the shown numbers = the old row numbers (name order), so
+  nothing moves. The first admin load with Version 23 numbers every customer in that order (≤150 per call, repeated).
+  Admin "…" menu → "Change number" (swap with the holder, confirm with both names) and "Undo number change".
+  v5.4 works with Version 22 (no numbering: old row numbers, no menu rows). Tests: `node tests/custno.test.mjs`.
+  **Rollback**: Version 22 (numbers stay in the JSON, unused) + frontend tag **`v5.3.0-stable`**.
+- **v5.3.0 (frontend live, backend Version 22)**: (1) one month rule everywhere: month folder = `policyStart`
   (วันเริ่มคุ้มครอง), else `contractDate`, else the day added, BE→CE safe (`ymOf` backend, `ymForVehicle` js, tested in
   `tests/month.test.mjs`). Existing month folders are never moved automatically: admin tool "Check month folders"
   (`monthMismatches`, read only) + per-row `vehicleMonthMove` / `vehicleMonthUndo` (admin; moves ONLY that plate folder
@@ -182,18 +196,18 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 21** (v5.2.0 sections + viewer, optional insurance type tags; deployed
-  30 Nov 2026 21:19), same `/exec` URL. Roll back: Manage deployments → edit → choose **Version 20** (v5.1.1; v5.2 works
-  with it, the type tags are then not saved). `backend/Code.gs` on `main` must stay identical to Version 21 (compare before
-  the next backend deploy).
+- **Backend**: Apps Script deployment **Version 22** (v5.3.0) live; after the v5.4.0 merge → **Version 23**, same `/exec`
+  URL. Roll back: Manage deployments → edit → choose **Version 22** (then Version 21 = v5.2.0, Version 20 = v5.1.1).
+  `backend/Code.gs` on `main` must stay identical to the deployed version (compare before the next backend deploy).
   Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
   Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
   Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.2.0 (`APP_VERSION` 5.2.0, SW cache `bimeyar-v5.2.0`; PR #29, shell adds `js/sections.js` and
-  `js/viewer.js`). Rollback: tag **`v5.1.3-stable`** (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.
+- **Frontend**: `main` = v5.4.0 after this PR (live before it: v5.3.0). Rollback: tag **`v5.3.0-stable`** (= v5.3.0) +
+  backend **Version 22**; `v5.2.0-stable` + Version 21. v5.2.0 = PR #29 (shell adds `js/sections.js` and `js/viewer.js`);
+  `v5.1.3-stable` (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.
   Before the v5 redesign: tag **`v4.10.0-stable`** + backend Version 19. `v5.1.1-stable` = v5.1.1.
   Older rollback tags of `main`:
   `v4.9.0-stable` (= v4.9.0), `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
@@ -207,7 +221,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/sections.test.mjs` (v5.2 classification + backend tags), `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
+- Tests: `node tests/custno.test.mjs` (v5.4 customer numbers: migration order, next number, swap, undo, no duplicates), `node tests/sections.test.mjs` (v5.2 classification + backend tags), `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)

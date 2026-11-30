@@ -23,6 +23,7 @@ import { PTYPES, aiTypeOf, NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPe
 import { openViewer, closeViewer, viewerOpen, viewerDocked } from './viewer.js';
 import { setAiAsk } from './aiconsent.js';
 import { askClaudeFailed } from './aiask.js';
+import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -58,7 +59,11 @@ const narrow = () => matchMedia('(max-width: 820px)').matches;
 const PANEL_VIEWS = new Set(['dash', 'customers']);
 const SEC_VIEWS = new Set(['motor', 'nonmotor', 'prb']);
 const hasPanel = () => PANEL_VIEWS.has(S.view);
-const sortCustomers = () => S.customers.sort((a, b) => a.name.localeCompare(b.name, lang));
+/** v5.4: the list is sorted by the fixed customer number; not yet numbered = after them by name (the old order) */
+const byName = (a, b) => a.name.localeCompare(b.name, lang);
+function sortCustomers() { S.customers = sortByNo(S.customers, byName); S.cnos = custNos(S.customers, byName); }
+/** the number shown for a customer everywhere (main list, section pages, search) */
+const cnoText = id => S.cnos?.has(id) ? num(S.cnos.get(id)) : '';
 const canEdit = () => S.role === 'admin' || S.role === 'editor';
 const isAdmin = () => S.role === 'admin';
 const setMode = m => { S.mode = m; try { localStorage.setItem('by_mode', m); } catch { } };
@@ -147,8 +152,9 @@ function showGate(g, email = '') {
 }
 
 async function reload(remount = false) {
-  const { customers, files, invoices, vehicles } = await S.store.loadAll();
+  const { customers, files, invoices, vehicles, cno } = await S.store.loadAll();
   S.customers = customers; sortCustomers();
+  S.cno = cno || null;
   S.vehicles = vehicles || [];
   S.files = files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
@@ -161,6 +167,29 @@ async function reload(remount = false) {
   if (!S.company) S.store.getSettings().then(c => { S.company = c; }).catch(() => { });
   if (remount) mount(); else drawAll(false);
   loadPrbDash();
+  cnoNumberAll();
+}
+
+/**
+ * v5.4 one-time numbering: an admin's app gives the customers without a number exactly the numbers they show now
+ * (the list order), in the background. Only with a backend that knows numbers (cno in the list answer).
+ * Nothing on screen changes: the shown numbers were already these.
+ */
+let cnoBusy = null;
+function cnoNumberAll() {
+  const store = S.store;
+  if (cnoBusy === store || !isAdmin() || !S.cno || !store?.cnoInit || !S.customers.some(c => !noOf(c))) return;
+  cnoBusy = store;
+  (async () => {
+    for (let i = 0; i < 40; i++) {
+      const r = await store.cnoInit(S.customers.filter(c => !noOf(c)).map(c => c.id));
+      if (S.store !== store) return;
+      for (const d of r.done || []) { const c = cust(d.id); if (c) c.no = d.no; }
+      if (!r.more) break;
+    }
+    S.cno = { ...S.cno, ready: true };
+    sortCustomers(); drawAll(false);
+  })().catch(e => console.warn('customer numbering', e?.code || e)).finally(() => { if (cnoBusy === store) cnoBusy = null; });
 }
 
 // Optional dashboard data must never delay or block the customer dashboard.
@@ -876,7 +905,7 @@ function drawPanel(anim) {
     const sub = v ? `<bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${ymText(v.ym)}` : esc((nv > 1 ? [t('vh.count', { n: nv }), x.nick] : [vs[0]?.plate || x.car || x.phone, x.nick]).filter(Boolean).join(' · ') || t('p.noinfo'));
     const on = x.id === S.sel && (!v || v.id === S.openVeh);
     return `<li><button class="citem ${on ? 'on' : ''}" data-act="select" data-id="${esc(x.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} style="--i:${Math.min(i, 12)}">
-        <span class="cnum">${num(i + 1)}</span>${avaHtml(x)}
+        <span class="cnum">${cnoText(x.id)}</span>${avaHtml(x)}
         <span class="cmain"><b>${esc(x.name)}</b><small>${sub}</small></span>${pill}</button></li>`;
   }).join('');
   const chips = [['', t('p.all')], ['soon', t('p.expiring')], ['expired', t('st.expired')]].map(([k, l]) => `<button class="${st === k ? 'on' : ''}" data-act="cust-status" data-v="${k}" aria-pressed="${st === k}">${esc(l)} <i>${num(cnt[k])}</i></button>`).join('');
@@ -1005,14 +1034,70 @@ function caseMoreSheet() {
   const mine = S.files.filter(f => f.customerId === c.id), m = S.exp[c.id] || { st: 'none' };
   const row = (k, v) => `<div class="irow"><small>${k}</small><span>${v}</span></div>`;
   sheet({ title: esc(c.name), sub: t('cm.sub'), cls: 'small', body: `<div class="dinfo cm-info"><section>
-      ${row(t('p.total'), num(mine.length))}${row(t('p.size'), fmtSize(mine.reduce((a, f) => a + (f.size || 0), 0)))}
+      ${row(t('cn.no'), `#${cnoText(c.id)}`)}${row(t('p.total'), num(mine.length))}${row(t('p.size'), fmtSize(mine.reduce((a, f) => a + (f.size || 0), 0)))}
       ${row(t('cf.policyExpiry'), m.exp ? `${fmtDay(m.exp)} · ${daysText(m.d)}` : t('st.notSet'))}${row(t('vh.months'), num(byMonth(vehOf(c)).size))}</section></div>
     <div class="alist" data-need="edit">
       <button class="as-row" data-act="new-invoice" data-id="${esc(c.id)}"><span class="aico">${icon('invoice', 19)}</span><span><b>${t('inv.create')}</b><small>${esc(c.name)}</small></span>${icon('chev', 16)}</button>
       <button class="as-row" data-act="camera"><span class="aico">${icon('camera', 19)}</span><span><b>${t('btn.camera')}</b><small>${t('cm.camera')}</small></span>${icon('chev', 16)}</button>
       ${mine.some(aeReadable) ? `<button class="as-row" data-act="ae-cust" data-id="${esc(c.id)}"><span class="aico">${icon('wand', 19)}</span><span><b>${t('ae.cust')}</b><small>${t('cm.ai')}</small></span>${icon('chev', 16)}</button>` : ''}
       ${lastAib(c.id) ? `<button class="as-row" data-act="ae-undo" data-b="${esc(lastAib(c.id))}"><span class="aico">${icon('history', 19)}</span><span><b>${t('ae.undo')}</b><small>${t('cm.undo')}</small></span>${icon('chev', 16)}</button>` : ''}
-    </div>` });
+    </div>${cnoMenu(c)}` });
+}
+/** v5.4 admin rows of the "…" menu: Change number, and Undo when the last change involved this customer */
+function cnoMenu(c) {
+  if (!isAdmin() || !S.cno || !S.store?.cnoSwap) return '';
+  const last = S.cno.last, mine = last?.a?.some(e => e.id === c.id);
+  return `<div class="alist">
+      <button class="as-row" data-act="cn-change" data-id="${esc(c.id)}"><span class="aico">${icon('edit', 19)}</span><span><b>${t('cn.change')}</b><small>${t('cn.no')} #${cnoText(c.id)}</small></span>${icon('chev', 16)}</button>
+      ${mine ? `<button class="as-row" data-act="cn-undo"><span class="aico">${icon('history', 19)}</span><span><b>${t('cn.undo')}</b><small>${cnoLastText(last)}</small></span>${icon('chev', 16)}</button>` : ''}
+    </div>`;
+}
+const cnoLastText = last => last.a.map(e => `${esc(e.name || '')} #${num(e.from)} ${lang === 'fa' ? '←' : '→'} #${num(e.to)}`).join(' · ');
+/** v5.4 "Change number" sheet: type the new number; who has it now is shown live; Save asks with both names first */
+function cnoSheet(id) {
+  const c = cust(id); if (!c) return;
+  if (!noOf(c)) return toast(t('cn.notReady'), 'err');
+  const top = nextFreeInfo(S.customers, id, 0).top;
+  sheet({ title: esc(c.name), sub: t('cn.changeSub', { n: noOf(c) }), cls: 'small',
+    body: `<form class="form cn-form" id="cnForm" data-form="cn" data-id="${esc(id)}" autocomplete="off">
+      <label class="field"><span>${t('cn.new')}</span><input id="cnTo" type="text" inputmode="numeric" maxlength="6" dir="ltr" required aria-describedby="cnHint" placeholder="${esc(t('cn.range', { n: top }))}"></label>
+      <p class="cn-hint" id="cnHint" role="status">${esc(t('cn.range', { n: top }))}</p></form>`,
+    foot: `<span class="sp"></span><button class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" data-act="cn-save" id="cnSave" disabled>${t('cn.save')}</button>` });
+  requestAnimationFrame(() => $('#cnTo')?.focus());
+}
+const cnoParse = v => latinDigits(String(v || '')).trim();
+function cnoHint() {
+  const f = $('#cnForm'), inp = $('#cnTo'); if (!f || !inp) return null;
+  const to = cnoParse(inp.value), info = nextFreeInfo(S.customers, f.dataset.id, to), me = cust(f.dataset.id);
+  const h = $('#cnHint');
+  h.classList.toggle('bad', !!to && !info.ok);
+  h.textContent = !to ? t('cn.range', { n: info.top }) : !info.ok ? t('cn.bad', { n: info.top })
+    : info.holder ? t('cn.swapHint', { x: info.holder.name, a: num(+to), b: num(noOf(me)) }) : t('cn.freeHint', { a: num(+to) });
+  $('#cnSave').disabled = !info.ok;
+  return info.ok ? { me, to: +to, holder: info.holder } : null;
+}
+async function cnoSave() {
+  const x = cnoHint(); if (!x) return;
+  const { me, to, holder } = x, from = noOf(me);
+  const q = holder ? t('cn.swapQ', { x: esc(me.name), y: esc(holder.name), a: num(from), b: num(to) }) : t('cn.moveQ', { x: esc(me.name), a: num(from), b: num(to) });
+  if (!await confirmBox(q, t('cn.save'), false)) return;
+  try {
+    await S.store.cnoSwap(me.id, to, from, holder?.id || '');
+    await reload(); toast(t('cn.done'));
+  } catch (e) { cnoErr(e); }
+}
+async function cnoUndo() {
+  const last = S.cno?.last; if (!last) return;
+  if (!await confirmBox(t('cn.undoQ', { x: cnoLastText(last) }), t('cn.undo'), false)) return;
+  try { await S.store.cnoUndo(); await reload(); toast(t('cn.undone')); } catch (e) { cnoErr(e); }
+}
+async function cnoErr(e) {
+  if (['changed', 'conflict', 'undo_unavailable', 'taken'].includes(e?.code)) {
+    await reload().catch(() => { });
+    return toast(t(e.code === 'taken' ? 'cn.taken' : 'cn.changed'), 'err');
+  }
+  if (e?.code === 'bad_request') return toast(t('cn.bad', { n: nextFreeInfo(S.customers, '', 0).top }), 'err');
+  handleError(e);
 }
 
 function caseFile(c, mine) {
@@ -1152,7 +1237,8 @@ function secPeople(kind, q = '') {
       const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
       return { key: e.key, name: e.name, c: e.c, e, n: e.rows.length + e.files.length, sts, st: worstSt(sts) };
     }).filter(x => !nq || norm([x.name, ...x.e.rows.flatMap(r => [r.plate, r.prbNo, r.vin, r.barcode, r.model]), ...x.e.files.map(f => `${f.name} ${vehById(f.vehicleId)?.plate || ''}`)].join(' ')).includes(nq))
-      .sort((a, b) => a.name.localeCompare(b.name, lang));
+      // v5.4: customers by their fixed number, then insured people who are not customers (no number) by name
+      .sort((a, b) => (a.c ? S.cnos?.get(a.c.id) || 1e9 : 2e9) - (b.c ? S.cnos?.get(b.c.id) || 1e9 : 2e9) || a.name.localeCompare(b.name, lang));
   }
   const nm = kind === 'nonmotor' ? S.sec.nonmotor.nm : '';
   return customersWith(kind, S.customers, c => vehOf(c), S.files).map(c => {
@@ -1198,7 +1284,7 @@ function drawSection(anim) {
     const ava = x.c ? avaHtml(x.c) : `<span class="ava" style="--h:${hue(x.key)}">${esc(initial(x.name))}</span>`;
     const dot = x.st === 'expired' || x.st === 'soon' ? `<i class="sdot ${x.st === 'expired' ? 'bad' : 'warn'}" title="${esc(t(x.st === 'expired' ? 'st.expired' : 'p.renew'))}"></i>` : '';
     return `<li><button class="citem ${on ? 'on' : ''}" data-act="sec-pick" data-key="${esc(x.key)}" aria-current="${on}" style="--i:${Math.min(i, 12)}">
-      <span class="cnum">${num(i + 1)}</span>${ava}<span class="cmain"><b>${esc(x.name)}</b><small>${t('sec.cnt.' + kind, { n: x.n })}</small></span>${dot}${icon('chev', 16)}</button></li>`;
+      <span class="cnum">${x.c ? cnoText(x.c.id) : ''}</span>${ava}<span class="cmain"><b>${esc(x.name)}</b><small>${t('sec.cnt.' + kind, { n: x.n })}</small></span>${dot}${icon('chev', 16)}</button></li>`;
   }).join('') + (loading || (list.length ? '' : `<li class="none">${t(all.length ? 'p.nomatch' : 'sec.none')}</li>`));
   const main = $('#secMain');
   main.className = `sec-main ${anim ? 'anim' : ''}`;
@@ -3625,6 +3711,9 @@ const ACT = {
   /* v5.3: Check month folders (admin) */
   'month-check'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return monthCheckSheet(); },
   'mc-move'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); return monthMove(el.dataset.vid); },
+  'cn-change'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); cnoSheet(el.dataset.id); },
+  'cn-save'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return cnoSave(); },
+  'cn-undo'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return cnoUndo(); },
   'mc-undo'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); return monthUndo(el.dataset.vid); },
   /* v4.3: Edit with AI */
   'ae-file'(el) { const f = S.files.find(x => x.id === el.dataset.id); if (f) aiEditStart(f.customerId, [f.id]); },
@@ -3877,6 +3966,7 @@ document.addEventListener('submit', e => {
   run(async () => {
     if (kind === 'prb') return prbSave();
     if (kind === 'prb-invoice') return prbCreateInvoice(form);
+    if (kind === 'cn') return isAdmin() ? cnoSave() : undefined;
     if (kind === 'unlock') {
       const pin = form.pin.value;
       if (!pin) return;
@@ -3950,6 +4040,7 @@ document.addEventListener('input', e => {
     return;
   }
   if (el.closest('#prbForm')) { prbReviewHint(); return; }
+  if (el.id === 'cnTo') { cnoHint(); return; }
   if (el.dataset.pi !== undefined && PR?.batch) {
     const it = PR.items[+el.dataset.pi]; if (!it || it.state === 'saved') return;
     if (el.dataset.pk === 'ins_name') it.insured.name = el.value.trim(); else it.row[el.dataset.pk] = el.value.trim();

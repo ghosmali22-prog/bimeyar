@@ -1170,6 +1170,25 @@ const V53_TEXT = {
   'mc.undoFail': ['Cannot undo: the previous month folder is gone or already has this plate.', 'ย้อนกลับไม่ได้: โฟลเดอร์เดือนเดิมไม่มีแล้ว หรือมีทะเบียนนี้อยู่แล้ว', 'بازگشت ممکن نیست: پوشهٔ ماه قبلی دیگر نیست یا همین پلاک را دارد.'],
   'mc.done': ['Moved', 'ย้ายแล้ว', 'منتقل شد'],
   'mc.open': ['Check', 'ตรวจสอบ', 'بررسی'],
+  /* v5.4 fixed customer numbers */
+  'cn.no': ['Customer no.', 'เลขที่ลูกค้า', 'شمارهٔ مشتری'],
+  'cn.change': ['Change number', 'เปลี่ยนเลขที่', 'تغییر شماره'],
+  'cn.changeSub': ['Now #{n}. Swaps with the customer who has the new number.', 'ตอนนี้ #{n} จะสลับกับลูกค้าที่มีเลขใหม่นี้', 'الان #{n}. با مشتری‌ای که شمارهٔ جدید را دارد جابه‌جا می‌شود.'],
+  'cn.new': ['New number', 'เลขที่ใหม่', 'شمارهٔ جدید'],
+  'cn.range': ['From 1 to {n}', 'ตั้งแต่ 1 ถึง {n}', 'از ۱ تا {n}'],
+  'cn.swapHint': ['{x} has #{a} now and gets #{b}.', '{x} มี #{a} อยู่ตอนนี้ และจะได้ #{b}', '{x} الان #{a} دارد و #{b} می‌گیرد.'],
+  'cn.freeHint': ['#{a} is free.', '#{a} ว่างอยู่', '#{a} آزاد است.'],
+  'cn.bad': ['Choose another number from 1 to {n}.', 'เลือกเลขอื่นตั้งแต่ 1 ถึง {n}', 'شمارهٔ دیگری از ۱ تا {n} انتخاب کن.'],
+  'cn.swapQ': ['Swap the numbers?<br><b>{x}</b>: #{a} → #{b}<br><b>{y}</b>: #{b} → #{a}', 'สลับเลขที่?<br><b>{x}</b>: #{a} → #{b}<br><b>{y}</b>: #{b} → #{a}', 'شماره‌ها جابه‌جا شوند؟<br><b>{x}</b>: #{a} ← #{b}<br><b>{y}</b>: #{b} ← #{a}'],
+  'cn.moveQ': ['Change the number?<br><b>{x}</b>: #{a} → #{b}', 'เปลี่ยนเลขที่?<br><b>{x}</b>: #{a} → #{b}', 'شماره عوض شود؟<br><b>{x}</b>: #{a} ← #{b}'],
+  'cn.save': ['Change', 'เปลี่ยน', 'تغییر'],
+  'cn.done': ['Number changed. You can undo it in this menu.', 'เปลี่ยนเลขที่แล้ว ย้อนกลับได้ในเมนูนี้', 'شماره عوض شد. از همین منو قابل بازگشت است.'],
+  'cn.undo': ['Undo number change', 'ย้อนกลับการเปลี่ยนเลขที่', 'بازگرداندن تغییر شماره'],
+  'cn.undoQ': ['Put the numbers back?<br>{x}', 'คืนเลขที่เดิม?<br>{x}', 'شماره‌های قبلی برگردند؟<br>{x}'],
+  'cn.undone': ['Numbers put back.', 'คืนเลขที่เดิมแล้ว', 'شماره‌ها برگشتند.'],
+  'cn.changed': ['The numbers changed in the meantime. The list was refreshed: try again.', 'เลขที่มีการเปลี่ยนแปลงระหว่างนี้ รีเฟรชรายการแล้ว ลองอีกครั้ง', 'در این فاصله شماره‌ها عوض شدند. فهرست تازه شد؛ دوباره امتحان کن.'],
+  'cn.taken': ['This number belongs to a customer in the Drive trash. Choose another number.', 'เลขนี้เป็นของลูกค้าที่อยู่ในถังขยะ Drive กรุณาเลือกเลขอื่น', 'این شماره مال مشتری‌ای در سطل زبالهٔ Drive است. شمارهٔ دیگری انتخاب کن.'],
+  'cn.notReady': ['Customer numbers are being set up. Try again in a moment.', 'กำลังตั้งเลขที่ลูกค้า ลองอีกครั้งในอีกสักครู่', 'شماره‌گذاری مشتری‌ها در حال انجام است. کمی بعد دوباره امتحان کن.'],
 };
 Object.assign(V5_TEXT, V53_TEXT);
 for (const [key, values] of Object.entries(V5_TEXT)) {
