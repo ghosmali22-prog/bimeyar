@@ -67,11 +67,11 @@ export function attachSlider(bar, selector) {
       const dx = lx(e) - S.drag.x;
       if (!S.lens && Math.abs(dx) > 6) {   // the lens exists only while dragging
         S.lens = document.createElement('i'); S.lens.className = 'ts-lens'; S.lens.dataset.glass = '1'; S.lens.setAttribute('aria-hidden', 'true');
-        const g = geom(S.drag.from); S.lens.style.top = `${g.y - 3}px`; S.lens.style.height = `${g.h + 6}px`;
+        const g = geom(S.drag.from); S.lens.style.top = `${g.y - 2}px`; S.lens.style.height = `${g.h + 4}px`;   // as in the glass lab
         bar.append(S.lens); ind.classList.add('drag'); bar.classList.add('dragging'); hl.classList.remove('show');
       }
       if (S.lens) {
-        const w = S.drag.from.offsetWidth * 1.1, max = bar.scrollWidth - w, x = Math.max(0, Math.min(max, lx(e) - w / 2));
+        const w = S.drag.from.offsetWidth * 1.12, max = bar.scrollWidth - w, x = Math.max(0, Math.min(max, lx(e) - w / 2));
         S.lens.style.width = `${w}px`; S.lens.style.transform = `translateX(${x}px)`; S.drag.lx = x + w / 2;
         invalidate(150);
       }

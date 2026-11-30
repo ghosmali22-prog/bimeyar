@@ -35,6 +35,37 @@ export function paymentBuckets(items, today, weeks = 8) {
     days: Array.from({ length: 14 }, (_, i) => bucket(i, 1)) };
 }
 
+/* ---------- v5.1 dashboard ---------- */
+/** "morning" | "afternoon" | "evening" for the greeting (night counts as evening). */
+export function greetingOf(hour) { return hour >= 5 && hour < 12 ? 'morning' : hour >= 12 && hour < 17 ? 'afternoon' : 'evening'; }
+
+/** Payments still to pay whose due date is in the current calendar month (not overdue). */
+export function payThisMonth(items, today) { return items.filter(x => x.d >= 0 && String(x.due).slice(0, 7) === String(today).slice(0, 7)); }
+
+/**
+ * Policies expiring, all types together (v5.1). Motor = the vehicle policies (S.renew rows: { c, v, exp, d }),
+ * Non-Motor = files with an expiry in a vehicle's folder 2 or the customer-level Non-Motor folder (newest per vehicle /
+ * customer), พ.ร.บ. = the PRB section rows (newest per chassis / plate, see prbExpiring). Read only.
+ * Returns { rows (sorted by days left), soon (0..days), expired (< 0), counts: { motor, nonmotor, prb } of `soon` }.
+ */
+export function expiringAll({ renew = [], files = [], prbRows = [], today, days = 30 }) {
+  const rows = renew.map(x => ({ kind: 'motor', cid: x.c?.id || '', vid: x.v?.id || '', exp: x.exp, d: x.d }));
+  const nm = new Map();
+  for (const f of files) {
+    if (f.invoice || !f.expiry || !(f.vslot === '2' || f.cslot === 'nm')) continue;
+    const exp = parseDate(f.expiry); if (!exp) continue;
+    const key = f.vslot === '2' ? 'v:' + f.vehicleId : 'c:' + f.customerId;
+    if (!nm.has(key) || cmpIso(exp, nm.get(key).exp) > 0) nm.set(key, { kind: 'nonmotor', cid: f.customerId, vid: f.vslot === '2' ? f.vehicleId : '', fid: f.id, exp, d: daysBetween(today, exp) });
+  }
+  rows.push(...nm.values());
+  for (const x of prbExpiring(prbRows, today).items) rows.push({ kind: 'prb', insuredId: x.row.insuredId || '', row: x.row, exp: x.end, d: x.d });
+  const ok = rows.filter(x => Number.isFinite(x.d)).sort((a, b) => a.d - b.d);
+  const soon = ok.filter(x => x.d >= 0 && x.d <= days), expired = ok.filter(x => x.d < 0);
+  const counts = { motor: 0, nonmotor: 0, prb: 0 };
+  for (const x of soon) counts[x.kind]++;
+  return { rows: ok, soon, expired, counts };
+}
+
 export function prbExpiring(rows, today) {
   const newest = new Map();
   rows.forEach((row, i) => {
@@ -49,7 +80,7 @@ export function prbExpiring(rows, today) {
   });
   const items = [...newest.values()].sort((a, b) => cmpIso(a.end, b.end));
   const expired = items.filter(x => x.d < 0);
-  const result = { expired, expiredRows: expired };
+  const result = { items, expired, expiredRows: expired };
   for (const n of [7, 30, 60, 90]) result['d' + n] = items.filter(x => x.d >= 0 && x.d <= n).length;
   result.months = Array.from({ length: 6 }, (_, i) => {
     const ym = monthStart(today, i).slice(0, 7);

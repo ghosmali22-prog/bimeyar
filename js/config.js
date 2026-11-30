@@ -11,7 +11,7 @@ export const MAX_UPLOAD_MB = 25;
 // Largest total size sent to the AI in one go (photos are compressed first)
 export const MAX_AI_MB = 15;
 
-export const APP_VERSION = '5.0.0';
+export const APP_VERSION = '5.1.0';
 
 /**
  * The 4 sub-folders of every customer folder. Must match SUBFOLDERS in backend/Code.gs.
@@ -25,3 +25,9 @@ export const FOLDERS = [
 ];
 
 export const VAT_RATE = 7;
+
+export const CSLOTS = [
+  { slot: 'id', th: 'สำเนาบัตรประชาชน', en: 'ID card', icon: 'idcard', type: 'id' },
+  { slot: 'cert', th: 'หนังสือรับรองบริษัท', en: 'Company certificate', icon: 'file', type: 'other' },
+  { slot: 'nm', th: 'Non-Motor ของลูกค้า', en: 'Non-Motor (customer)', icon: 'shield', type: 'policy' },
+];

@@ -20,6 +20,14 @@ It installs on an iPhone like a normal app (PWA) and works in **English**, **Tha
 - Settings → Appearance: theme, accent, text size, spacing, glass sliders, built-in wallpapers or your own photo
   (stored only in Drive `_app/backgrounds`, never in a customer folder). Saved with your account.
 
+## New in v5.1: dashboard and case file
+
+- Dashboard: greeting, three chart cards (Quotations · Payments due · Policies expiring for Motor, Non‑Motor and
+  พ.ร.บ.), each opening its own page; numbered customer list with search and status chips.
+- Case file: big profile photo, a **customer box saved once for all vehicles** with three customer-level folders
+  (ID card, company certificate, Non‑Motor of the customer, Drive folder `00 เอกสารลูกค้า`), vehicles filtered by month,
+  the open vehicle highlighted with its folder grid (green = has files).
+
 ## What it does (v4)
 
 - **Customers**: cards with a status badge (Active / Expiring within 30 days / Expired / Not set), search by name,

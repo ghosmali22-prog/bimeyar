@@ -65,6 +65,12 @@ to a production system. Talk to the owner (Pejman) in Persian.
   in localStorage `by_prefs` / `by_look` and painted before the first frame by the script in `index.html`.
   Optional vehicle fields `vtype` (card icon) and `vcolor` (card colour index); without them the type is guessed and the
   colours are automatic and distinct per customer (`js/appearance.js`).
+  **v5.1 customer-level folders** (saved once for all vehicles): customer folder → `00 เอกสารลูกค้า`
+  (`bimeyar = 'cdocs'`) → folders `bimeyar = 'cslot'`, `slot` = `id` (สำเนาบัตรประชาชน) | `cert` (หนังสือรับรองบริษัท) | `nm`
+  (Non-Motor ของลูกค้า); names in `CSLOTS` (backend + `js/config.js`), found by tags only, created only by the first
+  `upload` / `moveFile` with `cslot` (customer verified before the lock). Files there carry `cslot` in `list`; never an
+  invoice; `moveNew` and `aiEditApply` never move them; `moveFile` writes no description (the restore tool reads
+  "Moved from:" lines). Old ID / certificate files stay where they are (5.5 etc.); the user may move single files.
   **v5.0 display settings + background photo**: `PREF_LISTS` (old keys kept) += `theme`, `scheme`, `wall`, `gq`, `gtint`
   and accent `lime`; `PREF_NUMS` = glass values clamped on the server (same lists in `js/appearance.js`, tested).
   A person's own background photo lives ONLY in root → "_app" → "backgrounds" (`bimeyar = 'backgrounds'`, made by the
@@ -167,7 +173,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers), `node tests/background.test.mjs` (v5 background photo),
+- Tests: `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)

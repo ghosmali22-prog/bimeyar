@@ -71,5 +71,27 @@ eq(['paid' in localRecord, localRecord.payDays, localRecord.paidDate], [false, '
 await store.saveVehicle({ id: v.id, payDays: '', paidDate: '' });
 eq(['payDays', 'paid', 'paidDate'].some(k => k in localRecord), false, 'local empty removes keys');
 
+/* v5.1 dashboard: greeting, payments this month, policies expiring of all types (read only) */
+const D = await import('../js/dash.js');
+eq([D.greetingOf(6), D.greetingOf(13), D.greetingOf(19), D.greetingOf(2)], ['morning', 'afternoon', 'evening', 'evening'], 'greeting by hour');
+eq(D.payThisMonth([{ d: 3, due: '2026-11-26' }, { d: 10, due: '2026-12-03' }, { d: -2, due: '2026-11-21' }], today).length, 1, 'this month, not overdue');
+const files = [
+  { id: 'f1', customerId: 'C1', vehicleId: 'V1', vslot: '2', expiry: '2026-12-10' },
+  { id: 'f2', customerId: 'C1', vehicleId: 'V1', vslot: '2', expiry: '2025-12-10' },   // older policy of the same vehicle
+  { id: 'f3', customerId: 'C1', cslot: 'nm', expiry: '2026-11-20' },                  // customer-level, expired
+  { id: 'f4', customerId: 'C1', vehicleId: 'V1', vslot: '1', expiry: '2026-12-01' },   // motor policy file: not Non-Motor
+  { id: 'f5', customerId: 'C1', vehicleId: 'V1', vslot: '2', expiry: '2026-12-05', invoice: true },
+];
+const renew = [{ c, v, exp: '2026-12-01', d: 8 }, { c, v: { id: 'V2' }, exp: '2027-03-01', d: 98 }];
+const prbRows = [{ id: 'p1', insuredId: 'I1', vin: 'VIN1', end: '2026-12-20' }, { id: 'p0', insuredId: 'I1', vin: 'VIN1', end: '2025-12-20' }];
+const before = JSON.stringify({ files, renew, prbRows });
+const ex = D.expiringAll({ renew, files, prbRows, today });
+eq(ex.counts, { motor: 1, nonmotor: 1, prb: 1 }, 'one of each type within 30 days');
+eq(ex.soon.map(x => x.kind), ['motor', 'nonmotor', 'prb'], 'sorted by days left');
+eq(ex.expired.map(x => x.fid), ['f3'], 'customer-level Non-Motor already expired');
+eq(ex.rows.filter(x => x.kind === 'nonmotor' && x.vid === 'V1').length, 1, 'newest Non-Motor file per vehicle only');
+eq(ex.rows.filter(x => x.kind === 'prb').length, 1, 'newest พ.ร.บ. per chassis only');
+eq(JSON.stringify({ files, renew, prbRows }), before, 'expiringAll never changes the records');
+
 console.log(`dash: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

@@ -1,5 +1,30 @@
 # Changelog
 
+## v5.1.0 (2026-11-30) — dashboard and case file as in the approved design
+
+- **Dashboard** (`design-ref/1-dashboard-desktop.png`, `2-dashboard-phone.png`): time-based greeting with the first name,
+  date and "N things need your attention"; New customer + Smart upload. Exactly three equal chart cards, each opening its
+  own page: **Quotations** (Coming soon, `#quotations`), **Payments due** (this month, overdue pill, Now + weekly bars;
+  page `#payments` grouped overdue / 7 days / later, "Paid" kept), **Policies expiring** (Motor + Non‑Motor + พ.ร.บ.
+  within 30 days, expired pill, stacked bar + legend; the Renewals page now lists all three types grouped expired /
+  7 / 30 days). Phone: swipe carousel with dots.
+- Removed from the dashboard: the title, the overdue chip, the wide payments chart, the four stat cards (storage numbers
+  moved to Settings → All files) and the filter row.
+- **Customers panel**: count, search, All / Expiring / Expired chips, round +; rows numbered, no file count.
+- **Case file**: big profile photo with camera badge (tap to change), name + status pill, chips (vehicles, nickname,
+  phone), "…" menu (total files, folder size, policy expiry, invoice, camera, AI), edit, Upload file. **Customer box**
+  "saved once for all vehicles" with the customer details and three **customer-level folders** (ID card, company
+  certificate, Non‑Motor of the customer). **Vehicles N** with month chips as a filter; one list of vehicle cards with
+  type chips (Motor / Non‑Motor / พ.ร.บ.); the selected one is open with a lime border and the folder grid (3 columns,
+  2 on the phone); folders with files are green with a count, empty ones dim. Phone: the case file is its own screen with
+  "‹ Customers".
+- Smart upload / AI: an ID card or a company certificate is suggested for the customer-level folder (shown on the
+  review screen first; the folder can be changed).
+- **Backend (additive, same Version 20 as v5.0)**: customer folder → `00 เอกสารลูกค้า` (`bimeyar='cdocs'`) → `cslot`
+  folders `id` / `cert` / `nm`, created only by the first upload / move into them; `upload` / `moveFile` accept `cslot`;
+  `list` returns `cslot`; the move tool and Edit with AI never move those files. Existing files stay where they are.
+- Tests: `tests/cslot.test.mjs` (new), `tests/dash.test.mjs` (greeting, this month, expiring of all types).
+
 ## v5.0.0 (2026-11-30) — new design system, liquid glass, app shell
 
 - **Complete redesign** (owner's decision, retires the "keep the v2 design" rule): Apple-style, minimal, token-based CSS

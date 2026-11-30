@@ -1,4 +1,4 @@
-import { APP_VERSION, API_URL, MAX_UPLOAD_MB, FOLDERS } from './config.js';
+import { APP_VERSION, API_URL, MAX_UPLOAD_MB, FOLDERS, CSLOTS } from './config.js';
 import { t, num, lang, setLang, applyDir, LANGS } from './i18n.js';
 import { $, $$, esc, digits, norm, fmtDay, dateFmt, setDateFmt, todayIso, addDays, monthKey, monthName, daysLeft, fmtSize, TYPES, typeLabel, isImage, isPdf, icon, hue, makeThumb, compressImage } from './util.js';
 import { LocalStore } from './store-local.js';
@@ -15,7 +15,7 @@ import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMo
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
-import { payDue, paymentItems, paymentBuckets, prbExpiring } from './dash.js';
+import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll } from './dash.js';
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 
@@ -32,7 +32,7 @@ try { savedMode = localStorage.getItem('by_mode'); } catch { }
 const S = {
   prbDash: null, prbDashStore: null, prbDashRequest: 0, payScale: 'weeks',
   view: 'dash', customers: [], files: [], invoices: [], vehicles: [], exp: {}, vexp: {}, renew: [], company: null, sel: null, store: null,
-  openVeh: '', openSlot: '',   // v4: the open vehicle card and folder in the case file
+  openVeh: '', openSlot: '', openCslot: '',   // v4: the open vehicle card and folder in the case file; v5.1 customer-level folder
   gate: null,            // null | 'loading' | 'signin' | 'expired' | 'deny' | 'config' | 'gis' | 'unlock' | 'setpin' (v3.3)
   pinLeft: null, pinMsg: '',   // unlock screen: wrong attempts left / message
   denied: '', role: 'admin', me: null,
@@ -164,7 +164,7 @@ function loadPrbDash() {
   Promise.resolve().then(() => store.prbList()).then(data => {
     if (S.store !== store || request !== S.prbDashRequest) return;
     S.prbDash = data; S.prbDashErr = false;
-    drawDues(); drawStats(false);
+    drawCharts(); if (S.view === 'exp') drawExp(); syncChrome();
   }).catch(() => {
     if (S.store === store && request === S.prbDashRequest) { S.prbDash = null; S.prbDashErr = true; drawDues(); drawStats(false); }
   });
@@ -212,7 +212,7 @@ async function run(fn) {
 const stOf = d => d == null ? 'none' : d < 0 ? 'expired' : d <= 30 ? 'soon' : 'active';
 function computeStatus() {
   const legacy = {};
-  for (const f of S.files) if (f.expiry && f.type === 'policy' && f.folder !== 'prev' && f.vslot !== '5.2' && !f.invoice && (!legacy[f.customerId] || f.expiry > legacy[f.customerId])) legacy[f.customerId] = f.expiry;
+  for (const f of S.files) if (f.expiry && f.type === 'policy' && f.folder !== 'prev' && f.vslot !== '5.2' && !f.cslot && !f.invoice && (!legacy[f.customerId] || f.expiry > legacy[f.customerId])) legacy[f.customerId] = f.expiry;
   S.exp = {}; S.vexp = {}; S.renew = [];
   for (const c of S.customers) {
     const all = vehOf(c), latest = latestOf(all);
@@ -269,7 +269,7 @@ const noFilters = () => ({ customer: '', type: '', period: '', q: '', status: ''
 const soonHtml = (ic, k) => `<section class="soon" data-glass="3"><div class="gate-ico">${icon(ic, 36)}</div><em class="soon-tag">${t('soon.tag')}</em><h2>${t(k + '.title')}</h2><p>${t(k + '.text')}</p>
   <div class="gate-actions"><button class="btn ghost" data-act="go" data-view="dash">${icon('home', 18)}<span>${t('tab.home')}</span></button></div></section>`;
 /* v5.0 pages have their own address (#motor …), so the browser back button and links work */
-const ROUTES = { home: 'dash', customers: 'customers', motor: 'motor', nonmotor: 'nonmotor', prb: 'prb', invoices: 'inv', payment: 'payment', files: 'files', renewals: 'exp' };
+const ROUTES = { home: 'dash', customers: 'customers', motor: 'motor', nonmotor: 'nonmotor', prb: 'prb', invoices: 'inv', payment: 'payment', files: 'files', renewals: 'exp', quotations: 'quotes', payments: 'dues' };
 const HASH_OF = Object.fromEntries(Object.entries(ROUTES).map(([h, v]) => [v, h]));
 const viewOfHash = () => { const k = location.hash.replace(/^#\/?/, ''); return Object.hasOwn(ROUTES, k) ? ROUTES[k] : null; };   // own keys only (#toString …)
 function routeSet() { const h = '#' + (HASH_OF[S.view] || 'home'); if (location.hash !== h) history.pushState(null, '', h); }
@@ -277,24 +277,23 @@ const titleRow = (k, actions = '', sub = '') => `<section class="title-row"><div
 const addBtn = () => `<button class="btn primary" data-act="upload">${icon('plus')}<span>${t('btn.addFile')}</span></button>`;
 const VIEWS = {
   prb: () => `${titleRow('prb', `<button class="btn ghost" data-act="prb-camera">${icon('camera')} ${t('btn.camera')}</button><button class="btn primary" data-act="prb-upload">${icon('plus')} ${t('btn.addFile')}</button>${isAdmin() ? `<button class="btn ghost" data-act="prb-import">${t('prb.import')}</button>` : ''}`)}<section id="prbView" aria-live="polite"></section>`,
-  dash: () => `${titleRow('dash', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
-    <section class="dues" id="dues"></section>
-    <section class="stats" id="stats"></section>
-    <section class="filters" id="filters"></section>
+  // v5.1 dashboard (design-ref/1-dashboard-desktop.png): greeting, three chart cards, the customers panel
+  dash: () => `<section class="title-row hello" id="hello"></section>
+    <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
     <section class="panel" id="panel" data-glass="3"></section>`,
+  quotes: () => `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,
+  dues: () => `${titleRow('pd')}<section id="duespage"></section>`,
   // v5.0: own pages for the sections (the content of Motor / Non-Motor / Payment comes in v5.2)
   customers: () => `${titleRow('cu', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
-    <section class="filters" id="filters"></section>
     <section class="panel" id="panel" data-glass="3"></section>`,
   motor: () => `${titleRow('motor', `<button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
-    <section class="filters" id="filters"></section>
     <section class="panel" id="panel" data-glass="3"></section>`,
   nonmotor: () => `${titleRow('nonmotor')}${soonHtml('shield', 'soon.nonmotor')}`,
   payment: () => `${titleRow('payment')}${soonHtml('wallet', 'soon.payment')}`,
   files: () => `${titleRow('files', `<button class="btn ghost" data-act="camera">${icon('camera')}<span>${t('btn.camera')}</span></button>${addBtn()}`)}
     <section class="filters" id="filters"></section>
     <section class="grid" id="grid"></section>`,
-  exp: () => `${titleRow('exp', '', t('ex.sub'))}
+  exp: () => `${titleRow('exp', '', t('ex.sub30'))}
     <section class="filters" id="filters"></section>
     <section class="explist" id="explist"></section>`,
   inv: () => {
@@ -329,6 +328,7 @@ function drawResults(anim) {
   if (hasPanel()) drawPanel(anim);
   if (S.view === 'files') drawGrid();
   if (S.view === 'exp') drawExp();
+  if (S.view === 'dues') drawDuesPage();
   if (S.view === 'inv') drawInv();
   loadThumbs();
 }
@@ -625,58 +625,69 @@ function duesBars(kind, title, buckets) {
     return b.n ? `<button type="button" data-act="dues-list" data-group="${duesGroup(kind, b.label, b.rows)}" title="${esc(label)}" aria-label="${esc(label)}">${bar}</button>` : `<div title="${esc(label)}">${bar}</div>`;
   }).join('')}</div>`;
 }
-function drawDues() {
-  const el = $('#dues'); if (!el || S.gate) return;
+/* ---------- v5.1 dashboard: greeting + three equal chart cards (design-ref/1-dashboard-desktop.png) ---------- */
+const dateLoc = () => lang === 'th' ? 'th-TH' : lang === 'fa' ? (dateFmt() === 'fa' ? 'fa-IR' : 'fa-IR-u-ca-gregory') : 'en-GB';
+/** First name of the signed-in person (from Google); remembered on this device for the device-password start */
+function firstName() {
+  if (S.mode !== 'cloud') return '';
+  let f = String(auth.user()?.name || '').trim().split(/\s+/)[0] || '';
+  try { if (f) localStorage.setItem('by_fname', f); else f = localStorage.getItem('by_fname') || ''; } catch { }
+  return f;
+}
+const prbRowsNow = () => S.prbDash && S.prbDashStore === S.store ? S.prbDash.rows || [] : [];
+const expNow = () => expiringAll({ renew: S.renew, files: S.files, prbRows: prbRowsNow(), today: isoToday() });
+const KIND_LABEL = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
+const kindChip = k => `<em class="kchip k-${k}" ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</em>`;
+function drawCharts() {
+  const el = $('#charts'), hl = $('#hello'); if (!el || S.gate || !S.store) return;
+  duesGroups = [];
+  const today = isoToday(), items = paymentItems(S.customers, S.vehicles, today), bk = paymentBuckets(items, today);
+  const overdue = bk.overdueRows, month = payThisMonth(items, today), ex = expNow(), n = alertRows().length, name = firstName();
+  if (hl) {
+    const g = greetingOf(new Date().getHours());
+    const date = new Intl.DateTimeFormat(dateLoc(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date());
+    hl.innerHTML = `<div><h1>${esc(name ? t('hi.' + g, { x: name }) : t('hi.' + g + '0'))}</h1><p>${esc(date)} · ${esc(n ? t('hi.attn', { n }) : t('hi.attn0'))}</p></div>
+      <div class="title-actions" data-need="edit"><button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button></div>`;
+  }
+  const head = (ic, tone, title, sub, subTh) => `<header class="ch-h"><span class="ch-ico ${tone}">${icon(ic, 18)}</span><span class="ch-t"><b>${title}</b><small ${subTh ? 'lang="th"' : ''}>${sub}</small></span><span class="mini-btn" aria-hidden="true">${icon('out', 15)}</span></header>`;
+  // payments: "Now" = overdue (red), then the next 7 weeks
+  const bars = duesBars('pay', t('pay.title'), [{ n: overdue.length, rows: overdue, label: t('pay.overdue'), short: t('ch.now'), tone: 'bad' },
+    ...bk.weeks.slice(0, 7).map(b => ({ ...b, label: `${fmtDay(b.start)} – ${fmtDay(b.end)}`, short: fmtDayShort(b.start), tone: '' }))]);
+  const tot = Math.max(1, ex.soon.length), seg = k => ex.counts[k] ? `<i class="k-${k}" style="flex:${Math.max(ex.counts[k] / tot, .06)}"></i>` : '';
+  el.innerHTML = `
+  <article data-glass="4" class="card chart c-quote" data-act="go" data-view="quotes" style="--i:0">
+    ${head('file', 'lime', t('ch.quotes'), lang === 'th' ? '' : 'ใบเสนอราคา', true)}
+    <div class="ch-big"><i class="ch-dash"></i><span>${t('ch.notSet')}</span><em class="soon-tag">${t('soon.tag')}</em></div>
+    <div class="ch-skel" aria-hidden="true"><i></i><i></i><i></i></div>
+    <p class="ch-foot">${t('ch.quotesFoot')}</p>
+  </article>
+  <article data-glass="4" class="card chart c-pay" data-act="go" data-view="dues" style="--i:1">
+    ${head('wallet', 'warn', t('pay.title'), t('ch.paySub'))}
+    <div class="ch-big"><b>${num(month.length)}</b><span>${t('ch.payMonth')}</span>${overdue.length ? `<button type="button" class="pill bad dotted" data-act="dues-list" data-group="${duesGroup('pay', t('pay.overdue'), overdue)}">${esc(t('ch.overdue', { n: overdue.length }))}</button>` : ''}</div>
+    ${bars}
+  </article>
+  <article data-glass="4" class="card chart c-exp" data-act="go" data-view="exp" style="--i:2">
+    ${head('clock', 'bad', t('ch.exp'), '<bdi dir="ltr">Motor · Non‑Motor · <span lang="th">พ.ร.บ.</span></bdi>')}
+    <div class="ch-big"><b>${num(ex.soon.length)}</b><span>${t('ch.next30')}</span>${ex.expired.length ? `<em class="pill bad dotted">${esc(t('ch.expired', { n: ex.expired.length }))}</em>` : ''}</div>
+    <div class="stack" aria-hidden="true">${seg('motor')}${seg('nonmotor')}${seg('prb')}${ex.soon.length ? '' : '<i class="k-none" style="flex:1"></i>'}</div>
+    <ul class="legend">${['motor', 'nonmotor', 'prb'].map(k => `<li><i class="k-${k}"></i><span ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</span><b>${num(ex.counts[k])}</b></li>`).join('')}</ul>
+  </article>`;
+  const dots = $('#chartDots');
+  if (dots) dots.innerHTML = [0, 1, 2].map(i => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('');
+  el.onscroll = () => {   // phone carousel: the dot of the card in view
+    const w = (el.firstElementChild?.offsetWidth || 1) + 12, k = Math.min(2, Math.round(Math.abs(el.scrollLeft) / w));
+    $$('i', dots || document.createElement('div')).forEach((d, j) => d.classList.toggle('on', j === k));
+  };
+}
+const drawDues = drawCharts;
+/** Payments due page (from the chart): overdue, the next 7 days, later */
+function drawDuesPage() {
+  const el = $('#duespage'); if (!el) return;
   duesGroups = [];
   const today = isoToday(), items = paymentItems(S.customers, S.vehicles, today);
-  const buckets = paymentBuckets(items, today), overdue = buckets.overdueRows;
-  const near = items.filter(x => x.d === 0 || x.d === 1), alerts = overdue.length + near.length;
-  // slim alert pill: one line, icon + text + count; hidden when there is nothing to alert
-  let pill = '';
-  if (alerts) {
-    const one = near.length === 1 && !overdue.length ? near[0] : null;
-    const text = one ? t('pay.' + one.state, { c: one.c.name, p: one.v.plate || '' }) : !near.length ? t('pay.overdueN', { n: overdue.length }) : t('pay.alerts', { n: alerts });
-    pill = `<button type="button" class="due-pill ${overdue.length ? 'bad' : 'warn'}" data-act="dues-list" data-group="${duesGroup('pay', t('pay.alertsTitle'), [...overdue, ...near])}">${icon('alert', 16)}<span>${esc(text)}</span><b>${num(alerts)}</b></button>`;
-  }
-  const scale = S.payScale, list = buckets[scale], upcoming = list.reduce((a, b) => a + b.n, 0);
-  const next = items.find(x => x.d >= 0);
-  const big = overdue.length
-    ? `<button type="button" class="big due-big bad" data-act="dues-list" data-group="${duesGroup('pay', t('pay.overdue'), overdue)}"><b>${num(overdue.length)}</b><small>${t('pay.unitOverdue')}</small></button>`
-    : `<div class="big"><b>${num(upcoming)}</b><small>${t(scale === 'days' ? 'pay.unitDays' : 'pay.unitWeeks')}</small></div>`;
-  const delta = overdue.length ? `<p class="delta">${upcoming ? t(scale === 'days' ? 'pay.moreDays' : 'pay.moreWeeks', { n: upcoming }) : t('pay.noUpcoming')}</p>`
-    : `<p class="delta good">${icon('check', 13)} ${esc(next ? t('pay.next', { d: fmtDay(next.due), c: next.c.name }) : t('pay.allClear'))}</p>`;
-  const bars = duesBars('pay', t('pay.title'), list.map((b, i) => ({ ...b,
-    label: scale === 'days' ? fmtDay(b.start) : `${fmtDay(b.start)} – ${fmtDay(b.end)}`,
-    short: scale === 'days' ? num(+b.start.slice(8, 10)) : fmtDayShort(b.start),
-    tone: b.rows.some(x => x.d <= 1) ? 'warn' : '' })));
-  el.innerHTML = `${pill}<article data-glass="4" class="card pay-card" style="--i:0">
-    <header><span class="pay-h"><i class="badge-ico ${overdue.length ? 'bad' : alerts ? 'warn' : 'ok'}">${icon(overdue.length || alerts ? 'alert' : 'calendar', 15)}</i>${t('pay.title')}</span>
-      <span class="seg pay-seg" role="group" aria-label="${esc(t('pay.title'))}">${['weeks', 'days'].map(x => `<button type="button" class="${scale === x ? 'on' : ''}" data-act="dues-scale" data-scale="${x}" aria-pressed="${scale === x}">${t(x === 'days' ? 'dash.daily' : 'dash.weeks')}</button>`).join('')}</span></header>
-    <div class="pay-body"><div class="pay-main">${big}${delta}</div>${bars}</div>
-  </article>`;
-}
-/* v4.7.1: the พ.ร.บ. stat card (replaces "Files stored"): expiring in 30 days, expired, next expiry, bars per month */
-function prbStatCard(big) {
-  const ok = S.prbDash && S.prbDashStore === S.store;
-  if (!ok) return `<article data-glass="4" class="card c-prb" data-act="dash-prb-card" style="--i:1">
-    <header><span lang="th">พ.ร.บ.</span><i class="badge-ico">${icon('shield', 15)}</i></header>
-    <div class="big"><b class="muted">${S.prbDashErr ? '—' : '…'}</b></div><p class="delta">${S.prbDashErr ? '' : t('team.loading')}</p></article>`;
-  const today = isoToday(), prb = prbExpiring(S.prbDash.rows || [], today);
-  const nextRow = prb.months.flatMap(m => m.rows).find(x => x.d >= 0);
-  const nextTxt = nextRow ? t('dash.prbNext', { d: fmtDay(nextRow.end) }) : '';
-  const allOk = !prb.d30 && !prb.expired.length;
-  const sub = !(S.prbDash.rows || []).length ? t('dash.prbNone')
-    : allOk ? `${icon('check', 13)} ${esc(t('dash.prbAllOk') + (nextTxt ? ' · ' + nextTxt : ''))}`
-    : esc([prb.expired.length ? t('dash.prbExpiredN', { n: prb.expired.length }) : '', nextTxt].filter(Boolean).join(' · '));
-  const chips = [[prb.d7, 7], [prb.d60, 60], [prb.d90, 90]].filter(([n, d]) => n > 0 && (d === 7 || n > (d === 60 ? prb.d30 : prb.d60)));
-  const maxM = Math.max(1, ...prb.months.map(m => m.n));
-  return `<article data-glass="4" class="card c-prb" data-act="dash-prb-card" data-st="${prb.d30 ? 'soon' : prb.expired.length ? 'expired' : ''}" style="--i:1">
-    <header><span lang="th">พ.ร.บ.</span><i class="badge-ico ${prb.expired.length ? 'bad' : prb.d30 ? 'warn' : 'ok'}">${icon(prb.expired.length || prb.d30 ? 'alert' : 'check', 15)}</i></header>
-    <div class="big">${allOk ? `<b class="ok-mark">${icon('check', 26)}</b><small>${t('dash.prbValid')}</small>` : `${big(prb.d30)}<small>${t('dash.prbUnit')}</small>`}</div>
-    <p class="delta ${prb.expired.length ? 'bad' : 'good'}">${sub}</p>
-    ${chips.length ? `<p class="prb-chips">${chips.map(([n, d]) => `<em><span>${t('dash.days', { n: d })}</span><b>${num(n)}</b></em>`).join('')}</p>` : ''}
-    <div class="bars">${prb.months.map((m, i) => `<div title="${esc(fmtYm(m.ym))}: ${num(m.n)}"><i class="${i === 0 ? 'now' : ''}" style="--h:${Math.max(7, (m.n / maxM) * 100)}%;--i:${i}"></i><small>${esc(fmtYm(m.ym, true))}</small></div>`).join('')}</div>
-  </article>`;
+  const groups = [['overdue', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['later', x => x.d > 7]];
+  el.innerHTML = items.length ? groups.map(([k, fn]) => { const g = items.filter(fn); return g.length ? `<h2 class="egroup g-${k === 'overdue' ? 'expired' : k}">${t('pd.' + k)}<span>${num(g.length)}</span></h2><div class="dues-list frost-list">${g.map(dueRow).join('')}</div>` : ''; }).join('')
+    : `<div class="empty"><div class="gate-ico">${icon('check', 34)}</div><h3>${t('pay.allClear')}</h3></div>`;
 }
 function duesList(index) {
   const group = duesGroups[index]; if (!group) return;
@@ -685,9 +696,12 @@ function duesList(index) {
       const name = S.prbDash?.insured?.find(i => i.id === x.row.insuredId)?.name || x.row.insuredName || '';
       return `<button class="dues-row dues-row-main" data-act="dues-prb" data-id="${esc(x.row.insuredId || '')}"><b><bdi>${esc(x.row.plate || '—')}</bdi> · ${esc(name)}</b><small>${fmtDay(x.end)} · ${daysText(x.d)}</small></button>`;
     }
-    return `<div class="dues-row"><button class="dues-row-main" data-act="open-customer" data-id="${esc(x.c.id)}" data-veh="${esc(x.v.id)}"><b>${esc(x.c.name)} · <bdi>${esc(x.v.plate || '—')}</bdi></b><small>${t('pay.start')}: ${fmtDay(parseDate(x.v.policyStart))} · ${t('pay.due')}: ${fmtDay(x.due)}</small><small>${t('pay.term', { n: payDue(x.v).days })} · ${daysText(x.d)}</small><em class="pill ${x.d < 0 ? 'bad' : x.d <= 1 ? 'warn' : 'ok'}">${t('pay.state.' + x.state)}</em></button>
-      ${canEdit() ? `<button class="btn ghost" data-act="dues-paid" data-id="${esc(x.v.id)}">${t('cf.paid')}</button>` : ''}</div>`;
+    return dueRow(x);
   }).join('') || `<p class="muted">${t('dash.empty')}</p>`}</div>` });
+}
+function dueRow(x) {
+  return `<div class="dues-row">${avaHtml(x.c)}<button class="dues-row-main" data-act="open-customer" data-id="${esc(x.c.id)}" data-veh="${esc(x.v.id)}"><b>${esc(x.c.name)} · <bdi>${esc(x.v.plate || '—')}</bdi></b><small>${t('pay.start')}: ${fmtDay(parseDate(x.v.policyStart))} · ${t('pay.due')}: ${fmtDay(x.due)}</small><small>${t('pay.term', { n: payDue(x.v).days })} · ${daysText(x.d)}</small><em class="pill ${x.d < 0 ? 'bad' : x.d <= 1 ? 'warn' : 'ok'}">${t('pay.state.' + x.state)}</em></button>
+      ${canEdit() ? `<button class="btn ghost sm" data-act="dues-paid" data-id="${esc(x.v.id)}">${t('cf.paid')}</button>` : ''}</div>`;
 }
 async function duesPaid(el) {
   if (!canEdit() || el.disabled) return;
@@ -700,75 +714,14 @@ async function duesPaid(el) {
   } finally { el.disabled = false; }
 }
 
-function drawStats(anim) {
-  const el = $('#stats'); if (!el) return;
-  const soon = S.renew.filter(m => m.d <= 30).length;   // v4: counted per vehicle
-  const expired = S.renew.filter(m => m.d < 0).length;
-
-  // v4.7.1: the "Files stored" card was replaced by the พ.ร.บ. card (prbStatCard)
-  const now = Date.now();
-  const pts = Array.from({ length: 8 }, (_, i) => S.customers.filter(c => new Date(c.createdAt) <= now - (7 - i) * 7 * 864e5).length);
-  const maxP = Math.max(1, ...pts), minP = Math.min(...pts);
-  const xy = pts.map((p, i) => [8 + i * (184 / 7), 60 - ((p - minP) / Math.max(1, maxP - minP)) * 46]);
-  const line = xy.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-  const newC = S.customers.filter(c => now - new Date(c.createdAt) < 30 * 864e5).length;
-
+/** v5.1: storage numbers (moved from the old dashboard card to Settings → All files) */
+function storageLine() {
   const bytes = S.files.reduce((a, f) => a + (f.size || 0), 0);
-  const nPdf = S.files.filter(isPdf).length, nImg = S.files.filter(isImage).length, nOther = S.files.length - nPdf - nImg;
-  const cloud = S.store.kind === 'cloud';
-  const qLine = cloud && S.quota?.limit ? t('s4.quota', { a: fmtSize(S.quota.used), b: fmtSize(S.quota.limit) }) : t(cloud ? 's4.drive' : 's4.local');
-  const big = n => `<b ${anim ? `data-count="${n}"` : ''}>${num(anim ? 0 : n)}</b>`;
-  const root = S.me?.root;
-
-  el.innerHTML = `
-  <article data-glass="4" class="card c-exp" data-act="go" data-view="exp" style="--i:0">
-    <header><span>${t('s1.title')}</span><i class="badge-ico ${soon ? 'warn' : 'ok'}">${icon(soon ? 'alert' : 'check', 15)}</i></header>
-    <div class="big">${big(soon)}<small>${t('s1.unit')}</small></div>
-    <p class="delta ${expired ? 'bad' : 'good'}">${expired ? t('s1.expired', { n: expired }) : t('s1.none')}</p>
-    <div class="car-art" aria-hidden="true">
-      <svg viewBox="0 0 204 96"><defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--car-1, #a493ff)"/><stop offset="1" style="stop-color:var(--car-2, #5a3fe0)"/></linearGradient><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" style="stop-color:var(--car-w, #d9d2ff)" stop-opacity=".7"/></linearGradient></defs>
-      <ellipse cx="102" cy="86" rx="86" ry="6" style="fill:var(--car-s, #3a2a9a)" opacity=".16"/>
-      <path d="M10 62Q10 48 26 46L52 42Q70 20 96 20L128 20Q150 20 164 42L182 46Q194 49 194 62L194 66Q194 71 189 71L15 71Q10 71 10 66Z" fill="url(#cg)"/>
-      <path d="M60 42Q74 27 96 27L107 27L107 42Z M114 27L128 27Q144 27 155 42L114 42Z" fill="url(#wg)"/>
-      <path d="M14 56Q60 50 190 56" stroke="#fff" stroke-opacity=".35" stroke-width="2" fill="none"/>
-      <g fill="#1b192c"><circle cx="54" cy="71" r="14"/><circle cx="150" cy="71" r="14"/></g><g style="fill:var(--car-h, #cfc8ff)"><circle cx="54" cy="71" r="6"/><circle cx="150" cy="71" r="6"/></g></svg>
-    </div>
-  </article>
-
-  ${prbStatCard(big)}
-
-  <article data-glass="4" class="card" data-act="${canEdit() ? 'new-customer' : 'go'}" data-view="dash" style="--i:2">
-    <header><span>${t('s3.title')}</span><i class="badge-ico">${icon('users', 15)}</i></header>
-    <div class="big">${big(S.customers.length)}<small>${t('s3.unit')}</small></div>
-    <p class="delta good">${newC ? t('s3.new', { n: newC }) : canEdit() ? t('s3.tap') : ''}</p>
-    <svg class="spark" viewBox="0 0 200 70"><defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent)" stop-opacity=".28"/><stop offset="1" style="stop-color:var(--accent)" stop-opacity="0"/></linearGradient></defs>
-      <path class="area" d="${line} L192 70 L8 70 Z" fill="url(#sg)"/><path class="ln" d="${line}" pathLength="1"/>
-      ${xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === 7 ? 4 : 2.6}" style="--i:${i}"/>`).join('')}</svg>
-  </article>
-
-  <article data-glass="4" class="card c-store" style="--i:3">
-    <header><span>${t('s4.title')}</span>${root ? `<button class="mini-btn" data-act="open-root" title="${t('s4.openRoot')}">${icon('arrow', 16)}</button>` : `<button class="mini-btn" data-act="settings" title="${t('s4.storage')}">${icon('arrow', 16)}</button>`}</header>
-    <div class="big"><b class="sz">${fmtSize(bytes)}</b></div>
-    <p class="delta">${qLine}</p>
-    <div class="kinds">
-      <div><b>${num(nPdf)}</b><small>PDF</small></div>
-      <div class="hi"><b>${num(nImg)}</b><small>${t('kind.photo')}</small></div>
-      <div><b>${num(nOther)}</b><small>${t('kind.other')}</small></div>
-      <button class="btn dark" data-act="add" data-need="edit">${t('btn.quick')}</button>
-    </div>
-  </article>`;
-  if (anim) countUp(el);
+  const nPdf = S.files.filter(isPdf).length, nImg = S.files.filter(isImage).length;
+  const q = S.store?.kind === 'cloud' && S.quota?.limit ? ' · ' + t('s4.quota', { a: fmtSize(S.quota.used), b: fmtSize(S.quota.limit) }) : '';
+  return `${t('p.nfiles', { n: S.files.length })} · ${fmtSize(bytes)} · PDF ${num(nPdf)} · ${t('kind.photo')} ${num(nImg)}${q}`;
 }
-
-function countUp(root) {
-  const els = $$('[data-count]', root), t0 = performance.now(), D = 1100;
-  const tick = now => {
-    const p = Math.min(1, (now - t0) / D), e = p === 1 ? 1 : 1 - Math.pow(2, -10 * p);
-    for (const el of els) el.textContent = num(Math.round(el.dataset.count * e));
-    if (p < 1) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
+const drawStats = () => { };   // v5.1: the old stat cards are gone (charts: drawCharts)
 
 /* ---------- filter row ---------- */
 function drawFilters(force = false) {
@@ -792,7 +745,7 @@ function ftBadge(f, size = 26, cls = '') {
 }
 const linkFlag = () => `<em class="link-flag" title="${t('sh.on')}">${icon('link', 12)}</em>`;
 const thumbImg = (src, ic) => `<img class="th" src="${esc(src)}" alt="" loading="lazy" decoding="async" data-ic="${ic}">`;
-const folderName = f => VSLOT[f.vslot] ? `${esc(vehById(f.vehicleId)?.plate || '')} · ${slotName(f.vslot)}` : FOLDER[f.folder] ? t('fo.' + f.folder) : t('fo.other');
+const folderName = f => f.cslot && CSLOT_LABEL[f.cslot] ? iso(CSLOT_LABEL[f.cslot]) : VSLOT[f.vslot] ? `${esc(vehById(f.vehicleId)?.plate || '')} · ${slotName(f.vslot)}` : FOLDER[f.folder] ? t('fo.' + f.folder) : t('fo.other');
 function fileTile(f, i, light = false) {
   const ty = TYPES[f.type] || TYPES.other, c = light ? cust(f.customerId) : null;
   const left = f.expiry && !f.invoice ? daysLeft(f.expiry) : null;
@@ -848,46 +801,44 @@ function drawPanel(anim) {
       ${S.store.kind === 'local' ? `<button class="btn glassy" data-act="seed">${t('p.empty.demo')}</button>` : ''}</div></div>`;
     return;
   }
-  const F = S.filters, q = F.q.trim();
-  const list = S.customers.filter(c => (!F.status || S.exp[c.id]?.st === F.status)
-    && (!q || custMatch(c, q) || S.files.some(f => f.customerId === c.id && matchFile(f, { skipCustomer: true, skipType: true }))));
+  // v5.1 (design-ref/1-dashboard-desktop.png): header with count, search, All / Expiring / Expired, round +; rows numbered
+  const F = S.filters, q = F.q.trim(), st = F.status === 'soon' || F.status === 'expired' ? F.status : '';
+  const found = S.customers.filter(c => !q || custMatch(c, q) || S.files.some(f => f.customerId === c.id && matchFile(f, { skipCustomer: true, skipType: true })));
+  const cnt = { '': found.length, soon: found.filter(c => S.exp[c.id]?.st === 'soon').length, expired: found.filter(c => S.exp[c.id]?.st === 'expired').length };
+  const list = found.filter(c => !st || S.exp[c.id]?.st === st);
   if (list.length && !list.some(c => c.id === S.sel)) S.sel = list[0].id;
   const c = list.length ? cust(S.sel) : null;
   const mine = c ? S.files.filter(f => f.customerId === c.id) : [];
-  // tabs: all, one per month of this customer, and the old (v2/v3) folders when files are still there
-  const months = c ? [...byMonth(vehOf(c)).keys()] : [];
-  const old = mine.filter(f => !f.vslot);
-  const counts = { '': mine.length, old: old.length };
-  for (const ym of months) counts['m:' + ym] = mine.filter(f => f.vslot && vehById(f.vehicleId)?.ym === ym).length;
-  if (S.folderTab && !(S.folderTab in counts && (S.folderTab !== 'old' || old.length))) S.folderTab = '';
-  const tabs = [['', t('p.all')], ...months.map(ym => ['m:' + ym, ymText(ym)]), ...(old.length ? [['old', t('vh.oldFolders')]] : [])];
   // v4 search: one row per vehicle ("customer · plate · July 2026")
   const hits = q ? searchVehicles(q, list, S.vehicles) : [];
   const hitIds = new Set(hits.map(h => h.c.id));
   const rowsHtml = (q && hits.length ? [...hits.map(h => ({ x: h.c, v: h.v })), ...list.filter(x => !hitIds.has(x.id)).map(x => ({ x }))] : list.map(x => ({ x }))).map(({ x, v }, i) => {
-    const n = S.files.filter(f => f.customerId === x.id && (!v || f.vehicleId === v.id)).length;
     const m = v ? S.vexp[v.id] || { st: 'none' } : S.exp[x.id] || { st: 'none' };
     const pill = m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
-    const nv = vehOf(x).length;
-    const sub = v ? `<bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${ymText(v.ym)}` : esc([x.nick, nv > 1 ? t('vh.count', { n: nv }) : vehOf(x)[0]?.plate || x.car || x.phone].filter(Boolean).join(' · ') || t('p.noinfo'));
+    const vs = vehOf(x), nv = vs.length;
+    const sub = v ? `<bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${ymText(v.ym)}` : esc((nv > 1 ? [t('vh.count', { n: nv }), x.nick] : [vs[0]?.plate || x.car || x.phone, x.nick]).filter(Boolean).join(' · ') || t('p.noinfo'));
     const on = x.id === S.sel && (!v || v.id === S.openVeh);
     return `<li><button class="citem ${on ? 'on' : ''}" data-act="select" data-id="${esc(x.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} style="--i:${Math.min(i, 12)}">
-        ${avaHtml(x)}
-        <span class="cmain"><b>${esc(x.name)}</b><small>${sub}</small></span>
-        ${pill}<em class="pill">${t('p.nfiles', { n })}</em></button></li>`;
+        <span class="cnum">${num(i + 1)}</span>${avaHtml(x)}
+        <span class="cmain"><b>${esc(x.name)}</b><small>${sub}</small></span>${pill}</button></li>`;
   }).join('');
-
+  const chips = [['', t('p.all')], ['soon', t('p.expiring')], ['expired', t('st.expired')]].map(([k, l]) => `<button class="${st === k ? 'on' : ''}" data-act="cust-status" data-v="${k}" aria-pressed="${st === k}">${esc(l)} <i>${num(cnt[k])}</i></button>`).join('');
+  const body = `<ul class="clist">${rowsHtml || `<li class="none">${t('p.nomatch')}</li>`}</ul>
+    <div class="detail ${anim ? 'anim' : ''}" id="detail">${c ? caseFile(c, mine) : `<div class="empty dark"><p>${t(list.length ? 'p.pick' : 'p.nomatch')}</p></div>`}</div>`;
+  el.classList.toggle('case-open', !!(S.mobileDetail && c));
+  // phone: the open case file is its own screen without the outer glass panel (3-case-file-phone.png)
+  if (narrow() && S.mobileDetail && c) el.removeAttribute('data-glass'); else el.setAttribute('data-glass', '3');
+  // typing in the search box: keep the box (and the keyboard) — only the chips and the list change
+  const typing = document.activeElement?.id === 'custQ' && el.contains(document.activeElement);
+  if (typing && $('.panel-body', el)) { $('.pchips', el).innerHTML = chips; $('.panel-head h3 span', el).textContent = num(list.length); const pb = $('.panel-body', el); pb.className = `panel-body ${S.mobileDetail ? 'show-detail' : ''}`; pb.innerHTML = body; return; }
   el.innerHTML = `
   <header class="panel-head">
     <h3>${t('p.customers')} <span>${num(list.length)}</span></h3>
-    <div class="tabs">${tabs.map(([k, l]) => `<button class="${S.folderTab === k ? 'on' : ''}" data-act="tab" data-folder="${k}">${l}<i>${num(counts[k] || 0)}</i></button>`).join('')}</div>
-    <button class="icon-btn onDark" data-act="new-customer" data-need="edit" title="${t('btn.newCustomer')}">${icon('userplus', 18)}</button>
+    <label class="psearch">${icon('search', 18)}<input id="custQ" data-f="q" type="search" enterkeyhint="search" placeholder="${esc(t('c.search2'))}" value="${esc(F.q)}" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="${esc(t('c.search2'))}"></label>
+    <div class="pchips" role="group" aria-label="${esc(t('f.allStatus'))}">${chips}</div>
+    <button class="icon-btn add-round" data-act="new-customer" data-need="edit" title="${t('btn.newCustomer')}" aria-label="${t('btn.newCustomer')}">${icon('plus', 20)}</button>
   </header>
-  <div class="panel-body ${S.mobileDetail ? 'show-detail' : ''}">
-    <ul class="clist">${rowsHtml || `<li class="none">${t('p.nomatch')}</li>`}</ul>
-    <div class="detail ${anim ? 'anim' : ''}" id="detail">${c ? caseFile(c, mine) : `<div class="empty dark"><p>${t(list.length ? 'p.pick' : 'p.nomatch')}</p></div>`}
-    </div>
-  </div>`;
+  <div class="panel-body ${S.mobileDetail ? 'show-detail' : ''}">${body}</div>`;
 }
 
 /** One folder button of a vehicle card (1–4, 5, 5.1–5.5) with its file count */
@@ -896,101 +847,122 @@ function slotBtn(v, s, files, open) {
   return `<button class="vslot ${open ? 'on' : ''} ${n ? 'has' : ''} ${s.in ? 'sub' : ''}" data-act="veh-slot" data-veh="${esc(v.id)}" data-slot="${s.id}" aria-expanded="${open}">
     <span class="fico">${icon(s.icon, 15)}</span><b>${iso(s.th)}</b><em class="cnt">${num(n)}</em></button>`;
 }
-/** A vehicle (one plate in one month) inside the case file: details, the 5 folders, the open folder's files */
+/** A vehicle (one plate in one month) inside the case file (v5.1: design-ref/1-dashboard-desktop.png): plate + type
+ *  chips, the folder grid (1–4 and 5.1–5.5; folders with files are green), the open folder's files, details */
 function vehicleCard(c, v, mine, i) {
   const files = mine.filter(f => f.vehicleId === v.id && f.vslot);
   const open = S.openVeh === v.id;
   const m = S.vexp[v.id] || { st: 'none' };
   const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
-  const what = [[v.brand, v.model].filter(Boolean).join(' '), v.insurer, v.policyExpiry ? `${t('e.expiry')} ${fmtDay(v.policyExpiry)}` : ''].filter(Boolean).join(' · ');
+  const what = [[v.brand, v.model].filter(Boolean).join(' '), v.insurer, v.policyExpiry ? t('vh.until', { d: fmtDay(v.policyExpiry) }) : ''].filter(Boolean).join(' · ');
+  const has = s => files.some(f => f.vslot === s);
+  const kinds = [has('1') || v.policyNo ? 'motor' : '', has('2') ? 'nonmotor' : '', has('3') ? 'prb' : ''].filter(Boolean);
   let body = '';
   if (open) {
-    const slot = S.openSlot;
-    const tiles = slot && slot !== '5' ? files.filter(f => f.vslot === slot) : [];
+    const slot = FILE_SLOTS.includes(S.openSlot) ? S.openSlot : '';
+    const tiles = slot ? files.filter(f => f.vslot === slot) : [];
     body = `<div class="vbody">
-      <div class="vinfo">${infoRows(v, ['vin', 'engineNo', 'year', 'color', 'body', 'province', 'policyNo', 'policyType', 'premium', 'contractDate', 'policyStart', 'policyExpiry'])}</div>
-      ${v.legacy ? `<p class="dnote">${icon('info', 15)}<span>${t('vh.legacyNote')}</span></p>` : ''}
-      <div class="vslots">${VSLOTS.filter(s => !s.in).map(s => slotBtn(v, s, files, slot === s.id || (s.id === '5' && VSLOT[slot]?.in === '5'))).join('')}</div>
-      ${slot === '5' || VSLOT[slot]?.in === '5' ? `<div class="vslots sub">${VSLOTS.filter(s => s.in === '5').map(s => slotBtn(v, s, files, slot === s.id)).join('')}</div>` : ''}
-      ${slot && slot !== '5' ? `<div class="tiles" data-veh="${esc(v.id)}" data-slot="${slot}">${tiles.map((f, j) => fileTile(f, j)).join('')}
+      <div class="vslots g3">${VSLOTS.filter(s => FILE_SLOTS.includes(s.id)).map(s => slotBtn(v, s, files, slot === s.id)).join('')}</div>
+      ${slot ? `<div class="tiles" data-veh="${esc(v.id)}" data-slot="${slot}">${tiles.map((f, j) => fileTile(f, j)).join('')}
         <button class="tile add" data-act="add-file" data-veh="${esc(v.id)}" data-slot="${slot}" data-need="edit">${icon('plus', 22)}<b>${t('btn.addFile')}</b><small>${t('p.drop')}</small></button></div>` : ''}
+      <details class="vmore"><summary>${icon('info', 15)}<span>${t('vh.details')}</span></summary>
+        <div class="vinfo">${infoRows(v, ['vin', 'engineNo', 'year', 'color', 'body', 'province', 'policyNo', 'policyType', 'premium', 'contractDate', 'policyStart', 'policyExpiry']) || `<p class="muted">${t('g.notFilled')}</p>`}</div>
+        ${v.legacy ? `<p class="dnote">${icon('info', 15)}<span>${t('vh.legacyNote')}</span></p>` : ''}</details>
       <div class="vactions" data-need="edit">
-        <button class="btn glassy sm" data-act="veh-edit" data-id="${esc(v.id)}">${icon('edit', 15)}<span>${t('vh.edit')}</span></button>
-        <button class="btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-veh="${esc(v.id)}">${icon('invoice', 15)}<span>${t('q.invoice')}</span></button>
-        <button class="btn white sm" data-act="add-file" data-veh="${esc(v.id)}" data-slot="${FILE_SLOTS.includes(slot) ? slot : ''}">${icon('plus', 15)}<span>${t('btn.upload')}</span></button></div>
+        <button class="btn ghost sm" data-act="veh-edit" data-id="${esc(v.id)}">${icon('edit', 15)}<span>${t('vh.edit')}</span></button>
+        <button class="btn ghost sm" data-act="new-invoice" data-id="${esc(c.id)}" data-veh="${esc(v.id)}">${icon('invoice', 15)}<span>${t('q.invoice')}</span></button>
+        <button class="btn primary sm" data-act="add-file" data-veh="${esc(v.id)}" data-slot="${slot}">${icon('plus', 15)}<span>${t('btn.upload')}</span></button></div>
     </div>`;
   }
   const vc = look.VEH_COLORS[look.vehicleColors(vehOf(c))[v.id] ?? 0];   // v4.10 distinct colour per card + type icon
   return `<article class="vcard vc ${open ? 'open' : ''}" data-veh="${esc(v.id)}" style="--i:${Math.min(i, 12)};--vc:${vc}">
     <button class="vcard-h" data-act="veh-open" data-id="${esc(v.id)}" aria-expanded="${open}">
-      <span class="fico vtype" title="${esc(t('vc.t.' + look.guessType(v)))}">${icon(look.guessType(v), 18)}</span>
-      <span class="cmain"><b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b><small>${esc(what) || t('g.notFilled')}</small></span>
-      ${pill}<em class="cnt">${num(files.length)}</em>${icon('chev', 16)}</button>${body}</article>`;
+      <span class="fico vtype" title="${esc(t('vc.t.' + look.guessType(v)))}">${icon(look.guessType(v), 20)}</span>
+      <span class="cmain"><span class="vplate"><b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b>${kinds.map(kindChip).join('')}</span><small>${esc(what) || t('g.notFilled')}</small></span>
+      ${pill}${icon('chev', 18)}</button>${body}</article>`;
+}
+/** v5.1 customer-level folder button (ID card, company certificate, Non-Motor of the customer) */
+function cslotBtn(x, mine) {
+  const n = mine.filter(f => f.cslot === x.slot).length, on = S.openCslot === x.slot;
+  return `<button class="vslot ${n ? 'has' : ''} ${on ? 'on' : ''}" data-act="cslot" data-slot="${x.slot}" aria-expanded="${on}"><span class="fico">${icon(x.icon, 15)}</span><b>${iso(CSLOT_LABEL[x.slot])}</b><em class="cnt">${num(n)}</em></button>`;
+}
+/** v5.1 "…" menu of the case file: the numbers of the old footer and the less used actions */
+function caseMoreSheet() {
+  const c = cust(S.sel); if (!c) return;
+  const mine = S.files.filter(f => f.customerId === c.id), m = S.exp[c.id] || { st: 'none' };
+  const row = (k, v) => `<div class="irow"><small>${k}</small><span>${v}</span></div>`;
+  sheet({ title: esc(c.name), sub: t('cm.sub'), cls: 'small', body: `<div class="dinfo cm-info"><section>
+      ${row(t('p.total'), num(mine.length))}${row(t('p.size'), fmtSize(mine.reduce((a, f) => a + (f.size || 0), 0)))}
+      ${row(t('cf.policyExpiry'), m.exp ? `${fmtDay(m.exp)} · ${daysText(m.d)}` : t('st.notSet'))}${row(t('vh.months'), num(byMonth(vehOf(c)).size))}</section></div>
+    <div class="alist" data-need="edit">
+      <button class="as-row" data-act="new-invoice" data-id="${esc(c.id)}"><span class="aico">${icon('invoice', 19)}</span><span><b>${t('inv.create')}</b><small>${esc(c.name)}</small></span>${icon('chev', 16)}</button>
+      <button class="as-row" data-act="camera"><span class="aico">${icon('camera', 19)}</span><span><b>${t('btn.camera')}</b><small>${t('cm.camera')}</small></span>${icon('chev', 16)}</button>
+      ${mine.some(aeReadable) ? `<button class="as-row" data-act="ae-cust" data-id="${esc(c.id)}"><span class="aico">${icon('wand', 19)}</span><span><b>${t('ae.cust')}</b><small>${t('cm.ai')}</small></span>${icon('chev', 16)}</button>` : ''}
+      ${lastAib(c.id) ? `<button class="as-row" data-act="ae-undo" data-b="${esc(lastAib(c.id))}"><span class="aico">${icon('history', 19)}</span><span><b>${t('ae.undo')}</b><small>${t('cm.undo')}</small></span>${icon('chev', 16)}</button>` : ''}
+    </div>` });
 }
 
 function caseFile(c, mine) {
   const m = S.exp[c.id] || { st: 'none' };
   const invs = S.invoices.filter(i => i.customerId === c.id);
+  const custRows = infoRows(c, FIELD_GROUPS.customer.filter(k => k !== 'name'));
+  const all = vehOf(c), months = [...byMonth(all).keys()];
+  const oldFiles = mine.filter(f => !f.vslot && !f.cslot);
+  if (S.folderTab && !(S.folderTab === 'old' ? oldFiles.length : months.includes(S.folderTab.slice(2)))) S.folderTab = '';
   const tab = S.folderTab;
-  const custRows = infoRows(c, FIELD_GROUPS.customer.filter(k => k !== 'name' && k !== 'phone'));
-  const all = vehOf(c), months = byMonth(all);
-  // v4 tree: month cards -> vehicle (plate) cards -> the 5 folders -> 5.1–5.5 inside folder 5
-  const monthHtml = [...months].filter(([ym]) => !tab || tab === 'm:' + ym).map(([ym, list]) => `
-    <section class="dsec vmonth">
-      <header class="dsec-h"><span class="fico">${icon('calendar', 16)}</span><div><b>${iso(ymFolder(ym))}</b><small>${t('vh.count', { n: list.length })}</small></div>
-        <em class="cnt">${num(mine.filter(f => f.vslot && list.some(v => v.id === f.vehicleId)).length)}</em></header>
-      <div class="vcards">${list.map((v, i) => vehicleCard(c, v, mine, i)).join('')}</div></section>`).join('');
+  // v5.1: one list of vehicle cards (no month headings); the months are filter chips
+  const vlist = tab === 'old' ? [] : all.filter(v => !tab || tab === 'm:' + v.ym);
+  // the selected vehicle is open (as in the design); the first one until the user picks or closes one
+  if (!S.vehClosed && vlist.length && !vlist.some(v => v.id === S.openVeh)) { S.openVeh = vlist[0].id; S.openSlot = ''; }
+  const mchips = [['', t('p.all')], ...months.map(ym => ['m:' + ym, ymText(ym)]), ...(oldFiles.length ? [['old', t('vh.oldFolders')]] : [])]
+    .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="tab" data-folder="${k}" aria-pressed="${tab === k}">${esc(l)}</button>`).join('');
+  const nv = latestOf(all).length;
+  const stp = m.st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
+  const cs = CSLOT[S.openCslot] ? S.openCslot : '';
   // files that are still in the old v3 folders / directly in the customer folder (v2)
   const oldSec = F => {
-    const list = mine.filter(f => !f.vslot && f.folder === F.slot);
+    const list = mine.filter(f => !f.vslot && !f.cslot && f.folder === F.slot);
     return list.length ? `<section class="dsec" data-folder="${F.slot}">
       <header class="dsec-h"><span class="fico">${icon(F.icon, 16)}</span><div><b>${iso(F.th)}</b><small>${t('fo.' + F.slot)}</small></div><em class="cnt">${num(list.length)}</em></header>
       <div class="tiles">${list.map((f, i) => fileTile(f, i)).join('')}</div></section>` : '';
   };
-  const loose = mine.filter(f => !f.vslot && !FOLDER[f.folder]);
-  const oldHtml = mine.some(f => !f.vslot) ? `<div class="vold"><p class="dsec-hint">${icon('info', 13)} ${t('vh.oldHint')}</p>${FOLDERS.map(oldSec).join('')}
+  const loose = mine.filter(f => !f.vslot && !f.cslot && !FOLDER[f.folder]);
+  const oldHtml = oldFiles.length ? `<div class="vold"><p class="dsec-hint">${icon('info', 13)} ${t('vh.oldHint')}</p>${FOLDERS.map(oldSec).join('')}
     ${loose.length ? `<section class="dsec"><header class="dsec-h"><span class="fico">${icon('folder', 16)}</span><div><b>ไม่ระบุ</b><small>${t('fo.other')}</small></div><em class="cnt">${num(loose.length)}</em></header>
       <div class="tiles">${loose.map((f, i) => fileTile(f, i)).join('')}</div></section>` : ''}</div>` : '';
-  const files = tab === 'old' ? oldHtml : monthHtml + (tab ? '' : oldHtml);
-
   return `
-      <div class="dcard" data-glass="3" data-customer="${esc(c.id)}">
-        <header>
-          <button class="icon-btn glassy back" data-act="back" title="${t('btn.back')}">${icon('chev', 18)}</button>
-          <div class="dname"><small>${t('p.file')}</small><h2>${esc(c.name)}</h2>${c.nameEn ? `<small>${esc(c.nameEn)}</small>` : ''}</div>
-          <div class="dmeta"><span class="st-chip"><i class="dot ${m.st === 'expired' ? 'bad' : m.st === 'soon' ? 'warn' : m.st === 'active' ? 'ok' : ''}"></i>${t('st.' + m.st)}${m.exp ? ` · ${fmtDay(m.exp)}` : ''}${m.plate ? ` · <bdi dir="ltr">${esc(m.plate)}</bdi>` : ''}</span>
-            ${c.nick ? `<span>${icon('users', 15)}${esc(c.nick)}</span>` : ''}${c.phone ? `<a href="tel:${esc(c.phone)}">${icon('phone', 15)}<bdi>${esc(digits(c.phone))}</bdi></a>` : ''}</div>
-          <button class="icon-btn glassy" data-act="edit-customer" data-need="edit" title="${t('p.edit')}">${icon('edit', 17)}</button>
+      <div class="dcard" ${narrow() ? '' : 'data-glass="3"'} data-customer="${esc(c.id)}">
+        <div class="cf-top"><button class="cf-back" data-act="back">${icon('chev', 18)}<span>${t('p.customers')}</span></button><span class="sp"></span>
+          <button class="icon-btn" data-act="cf-more" title="${esc(t('cm.title'))}" aria-label="${esc(t('cm.title'))}">${icon('more', 18)}</button>
+          <button class="icon-btn" data-act="edit-customer" data-need="edit" title="${t('p.edit')}" aria-label="${t('p.edit')}">${icon('edit', 17)}</button></div>
+        <header class="cf-head">
+          <label class="cf-ava ${canEdit() ? 'can' : ''}" title="${esc(t('av.photo'))}">${avaHtml(c)}${canEdit() ? `<span class="cam">${icon('camera', 14)}</span><input type="file" accept="image/*" data-av-file data-id="${esc(c.id)}" hidden>` : ''}</label>
+          <div class="cf-id"><h2><span class="cf-name">${esc(c.name)}</span>${stp}</h2>${c.nameEn ? `<small class="cf-en">${esc(c.nameEn)}</small>` : ''}
+            <div class="cf-chips">${nv ? `<span>${icon('truck2', 15)}<span class="d-only">${t('vh.count', { n: nv })}</span><span class="p-only">${num(nv)}</span></span>` : ''}${c.nick ? `<span>${icon('users', 15)}${esc(c.nick)}</span>` : ''}${c.phone ? `<a href="tel:${esc(c.phone)}">${icon('phone', 15)}<bdi class="d-only">${esc(digits(c.phone))}</bdi><span class="p-only">${t('cf.call')}</span></a>` : ''}</div></div>
+          <div class="cf-acts">
+            <button class="icon-btn" data-act="cf-more" title="${esc(t('cm.title'))}" aria-label="${esc(t('cm.title'))}">${icon('more', 18)}</button>
+            <button class="icon-btn" data-act="edit-customer" data-need="edit" title="${t('p.edit')}" aria-label="${t('p.edit')}">${icon('edit', 17)}</button>
+            <button class="btn primary" data-act="upload" data-need="edit">${icon('upload', 18)}<span>${t('cf.upload')}</span></button></div>
         </header>
-        <div class="dinfo two">
-          <section><h4>${icon('users', 14)}${t('g.customer')}</h4>${custRows || `<p class="none">${t('g.notFilled')}</p>`}</section>
-          <section><h4>${icon('car', 14)}${t('vh.title')}</h4>
-            <div class="irow"><small>${t('vh.vehicles')}</small><span>${num(latestOf(all).length)}</span></div>
-            <div class="irow"><small>${t('vh.months')}</small><span>${num(months.size)}</span></div>
-            <div class="irow"><small>${t('cf.policyExpiry')}</small><span>${m.exp ? `${fmtDay(m.exp)} · ${daysText(m.d)}` : t('st.notSet')}</span></div>
-            ${m.legacy ? `<small class="src">${t('st.fromFile')}</small>` : ''}</section>
-        </div>
-        <div class="vadd" data-need="edit">
-          ${lastAib(c.id) ? `<button class="btn glassy sm" data-act="ae-undo" data-b="${esc(lastAib(c.id))}">${icon('history', 15)}<span>${t('ae.undo')}</span></button>` : ''}
-          ${mine.some(aeReadable) ? `<button class="btn glassy sm" data-act="ae-cust" data-id="${esc(c.id)}">${icon('wand', 15)}<span>${t('ae.cust')}</span></button>` : ''}
-          <button class="btn glassy sm" data-act="veh-add" data-id="${esc(c.id)}">${icon('plus', 15)}<span>${t('vh.add')}</span></button></div>
+        <section class="cbox" ${narrow() ? 'data-glass="4"' : ''}>
+          <h4>${icon('users', 16)}<b>${t('g.customer')}</b><small>${t('cb.once')}</small></h4>
+          <div class="cgrid">${custRows || `<p class="none">${t('g.notFilled')}</p>`}</div>
+          <div class="vslots cslots">${CSLOTS.map(x => cslotBtn(x, mine)).join('')}</div>
+          ${cs ? `<div class="tiles" data-slot="c:${cs}">${mine.filter(f => f.cslot === cs).map((f, j) => fileTile(f, j)).join('')}
+            <button class="tile add" data-act="add-file" data-slot="c:${cs}" data-need="edit">${icon('plus', 22)}<b>${t('btn.addFile')}</b><small>${esc(CSLOT_LABEL[cs])}</small></button></div>` : ''}
+        </section>
+        <div class="vhead"><h3>${t('vh.title')} <span>${num(all.length)}</span></h3><span class="sp"></span>
+          ${months.length > 1 || oldFiles.length ? `<div class="mchips" role="group">${mchips}</div>` : ''}
+          <button class="icon-btn sm" data-act="veh-add" data-id="${esc(c.id)}" data-need="edit" title="${t('vh.add')}" aria-label="${t('vh.add')}">${icon('plus', 16)}</button></div>
         ${all.length ? '' : `<p class="dnote">${icon('info', 15)}<span>${t('vh.none')}</span></p>`}
-        ${files}
+        <div class="vcards">${vlist.map((v, i) => vehicleCard(c, v, mine, i)).join('')}</div>
+        ${!tab || tab === 'old' ? oldHtml : ''}
         <section class="dsec">
           <header class="dsec-h"><span class="fico">${icon('invoice', 16)}</span><div><b>${t('inv.title')}</b></div><em class="cnt">${num(invs.length)}</em>
             <button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button></header>
           <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="open-invoice" data-id="${esc(inv.id)}">
             <span class="cmain"><b dir="ltr">${esc(inv.no)}</b><small>${fmtDay(inv.issue)}${inv.veh?.plate ? ` · <bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''}</small></span><b class="amt">${baht(inv.t?.total || 0)}</b>${invPillDark(inv.status)}</button>`).join('') : `<p class="none">${t('inv.noneHere')}</p>`}</div>
         </section>
-        <footer>
-          <div><small>${t('p.total')}</small><b>${num(mine.length)}</b></div>
-          <div><small>${t('p.size')}</small><b>${fmtSize(mine.reduce((a, f) => a + (f.size || 0), 0))}</b></div>
-          <div><small>${t('cf.policyExpiry')}</small><b>${m.exp ? fmtDay(m.exp) : '—'}</b></div>
-          <span class="sp"></span>
-          <button class="icon-btn glassy" data-act="camera" data-need="edit" title="${t('btn.camera')}">${icon('camera', 17)}</button>
-          <button class="btn glassy" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit">${icon('invoice', 18)}<span>${t('q.invoice')}</span></button>
-          <button class="btn white" data-act="upload" data-need="edit">${icon('plus', 18)}<span>${t('btn.upload')}</span></button>
-        </footer>
       </div>`;
 }
 const invPillDark = s => `<em class="pill ${INV_CLS[s] === 'ok' ? 'ok' : INV_CLS[s] === 'bad' ? 'bad' : 'warn'}">${t('is.' + s)}</em>`;
@@ -1013,20 +985,29 @@ function drawExp() {
     const vs = searchVehicles(q, [x.c], S.vehicles);
     return x.v && vs.length ? vs.some(h => h.v.id === x.v.id) || vs.every(h => h.c.id === x.c.id) && vs.length === vehOf(x.c).length : custMatch(x.c, q);
   };
-  const rows = S.renew.filter(x => (!F.customer || x.c.id === F.customer) && hit(x) && x.d <= 60).sort((a, b) => a.d - b.d);
-  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7 && x.d <= 30], ['d60', x => x.d > 30]];
+  // v5.1: all types together (Motor + Non-Motor + พ.ร.บ.), from 30 days before the expiry; grouped expired / 7 / 30 days
+  const ins = id => S.prbDash?.insured?.find(i => i.id === id);
+  const rows = expNow().rows.filter(x => x.d <= 30).map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
+    if (x.kind === 'prb') { if (F.customer) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
+    return x.c && (!F.customer || x.c.id === F.customer) && (x.kind === 'motor' ? hit(x) : !q || custMatch(x.c, q));
+  });
+  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7]];
   let i = 0;
+  const one = x => {
+    const { c, v, exp, d } = x;
+    if (x.kind === 'prb') return `<div class="erow frost" style="--i:${Math.min(i++, 14)}"><span class="ft">${icon('shield', 20)}</span>
+      <button class="emain" data-act="dues-prb" data-id="${esc(x.insuredId)}"><b>${esc(ins(x.insuredId)?.name || x.row.insuredName || '—')}${x.row.plate ? ` · <bdi dir="ltr">${esc(x.row.plate)}</bdi>` : ''}</b><small>${kindChip('prb')} ${esc(x.row.prbNo || x.row.policyNo || '')}</small></button>
+      <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span><em class="pill st ${d < 0 ? 'bad' : 'warn'}">${daysText(d)}</em></div>`;
+    return `<div class="erow frost" style="--i:${Math.min(i++, 14)}">${avaHtml(c)}
+      <button class="emain" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}><b>${esc(c.name)}${v?.plate ? ` · <bdi dir="ltr">${esc(v.plate)}</bdi>` : ''}</b><small>${kindChip(x.kind)} ${esc([v?.insurer, v?.policyNo].filter(Boolean).join(' · ') || c.phone || '')}</small></button>
+      <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span>
+      <em class="pill st ${d < 0 ? 'bad' : 'warn'}">${daysText(d)}</em>
+      ${c.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
+      <button class="icon-btn" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} title="${t('a.open')}">${icon('chev', 17)}</button></div>`;
+  };
   el.innerHTML = rows.length ? groups.map(([k, fn]) => {
     const g = rows.filter(fn); if (!g.length) return '';
-    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(({ c, v, exp, d }) => `
-      <div class="erow card" style="--i:${Math.min(i++, 14)}">
-        ${avaHtml(c)}
-        <button class="emain" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}><b>${esc(c.name)}${v?.plate ? ` · <bdi dir="ltr">${esc(v.plate)}</bdi>` : ''}</b><small>${esc([v ? ymText(v.ym) : '', v?.insurer, v?.policyNo].filter(Boolean).join(' · ') || c.phone || '')}</small></button>
-        <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span>
-        <em class="pill st ${d <= 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
-        ${c.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
-        <button class="icon-btn" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} title="${t('a.open')}">${icon('chev', 17)}</button>
-      </div>`).join('')}`;
+    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(one).join('')}`;
   }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.empty')}</h3><p>${t('ex.emptyText')}</p></div>`;
 }
 
@@ -1058,7 +1039,7 @@ addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !==
 /** Shows a customer's case file on the dashboard */
 function openCustomer(id, vid = '') {
   closeSheet();
-  if (S.sel !== id || vid) { S.openVeh = vid || ''; S.openSlot = ''; S.folderTab = ''; }
+  if (S.sel !== id || vid) { S.openVeh = vid || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; S.vehClosed = false; }
   if (!hasPanel()) S.view = 'dash';
   S.sel = id; S.mobileDetail = true; routeSet();
   const st = S.exp[id]?.st;
@@ -1345,6 +1326,18 @@ function vehChoices(cid) {
   return list;
 }
 const rowVeh = it => it.vkey ? vehChoices(it.cid).find(v => v.id === it.vkey) || null : null;
+/* v5.1 customer-level folders (saved once for all vehicles): row slot 'c:id' | 'c:cert' | 'c:nm', no vehicle needed */
+const isC = s => /^c:(id|cert|nm)$/.test(String(s || ''));
+const CSLOT = Object.fromEntries(CSLOTS.map(x => [x.slot, x]));
+const CSLOT_LABEL = { id: 'บัตรประชาชน · ID card', cert: 'หนังสือรับรองบริษัท', nm: 'Non‑Motor (customer)' };
+/** ID card / company certificate read by the AI → the customer-level folder (shown on the review screen first) */
+function cslotFromAi(n) {
+  if (!n) return '';
+  if (n.docType === 'id_card') return 'c:id';
+  if (/หนังสือรับรอง|company certificate|certificate of (incorporation|registration)|DBD/i.test(`${n.docName || ''} ${n.values?.docName || ''}`)) return 'c:cert';
+  return '';
+}
+const slotText = s => isC(s) ? CSLOT_LABEL[s.slice(2)] : VSLOT[s]?.th || '';
 function newRow(file, { cid = '', vid = '', slot = '' } = {}) {
   return { file, name: file.name, cid, vkey: vid, slot, touched: !!vid, picked: { cid: !!cid, veh: !!vid, slot: !!slot },
     cconf: cid ? 'high' : 'none', vconf: vid ? 'high' : 'none', sconf: slot ? 'high' : 'none', conf: 'none',
@@ -1354,11 +1347,12 @@ function newRow(file, { cid = '', vid = '', slot = '' } = {}) {
 function autoName(it) {
   if (it.nameEdited) return;
   const c = rowCust(it), v = rowVeh(it);
+  if (isC(it.slot)) { it.name = c?.name ? withExt(safeName(`${c.name} - ${CSLOT[it.slot.slice(2)].th}`), extOf(it.file.name)) : it.file.name; return; }
   it.name = c && v && it.slot ? vehicleFileName({ vehicle: v, customer: c, slot: it.slot, ext: extOf(it.file.name) }) : it.file.name;
 }
 function rowConf(it) {
   if (it.conf === 'hint' && !it.picked.cid && !it.picked.veh) return 'hint';
-  const r = Math.min(CONF_RANK[it.picked.cid ? 'high' : it.cconf] ?? 0, CONF_RANK[it.picked.veh ? 'high' : it.vconf] ?? 0, CONF_RANK[it.picked.slot ? 'high' : it.sconf] ?? 0);
+  const r = Math.min(CONF_RANK[it.picked.cid ? 'high' : it.cconf] ?? 0, CONF_RANK[it.picked.veh || isC(it.slot) ? 'high' : it.vconf] ?? 0, CONF_RANK[it.picked.slot ? 'high' : it.sconf] ?? 0);
   return ['none', 'low', 'mid', 'high'][r];
 }
 /** A new customer suggested from what the AI read (made only when the user ticks it) */
@@ -1385,7 +1379,7 @@ function placeRow(it) {
   if (U.smart && isPrbDoc(it.n) && it.prbRoute === undefined) it.prbRoute = true;
   if (it.prbRoute) return;
   const v = it.n?.values || {};
-  if (!it.picked.slot) { const s = slotFromAi(it.n); if (s) { it.slot = s; it.sconf = FILE_SLOTS.includes(it.n?.slot) ? 'high' : 'mid'; } }
+  if (!it.picked.slot) { const s = cslotFromAi(it.n) || slotFromAi(it.n); if (s) { it.slot = s; it.sconf = FILE_SLOTS.includes(it.n?.slot) ? 'high' : 'mid'; } }
   if (!it.picked.cid && !U.fixedCid) {
     const m = findCustomer(v, S.customers, allVehicles(S.customers, S.vehicles));
     if (m) { it.cid = m.cid; it.cconf = m.conf; it.how = m.how; }
@@ -1399,7 +1393,7 @@ function placeRow(it) {
     const dn = v.insuredName || v.name || '', fc = cust(U.fixedCid);
     it.nameDiff = fc && nameKey(dn).length >= 3 && ![fc.name, fc.nameEn, fc.nick].some(x => x && nameKey(x) === nameKey(dn)) ? dn : '';
   }
-  if (!it.picked.veh && it.cid) {
+  if (!it.picked.veh && it.cid && !isC(it.slot)) {
     const f = findVehicle(v, it.slot, vehChoices(it.cid));
     if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; }
     else if (f.add) { it.vkey = newVehFor(it.cid, v, f.ym || ymForVehicle(v, todayIso())); it.vconf = 'new'; it.renew = f.renew || ''; }
@@ -1423,7 +1417,7 @@ function startUpload(fileList, { cid = '', vid = '', slot = '', smart = false } 
   if (vid && !vehOf(cid).some(v => v.id === vid)) vid = '';
   U = { smart, fixedCid: smart ? '' : cid, busy: false, items: [], newCust: {}, newVeh: {}, toggles: {} };
   U.items = files.map(f => newRow(f, { cid: smart ? '' : cid, vid, slot }));
-  if (!smart) for (const it of U.items) { const list = vehOf(cid); if (!it.vkey && list.length === 1) { it.vkey = list[0].id; it.vconf = 'high'; } it.conf = rowConf(it); autoName(it); }
+  if (!smart) for (const it of U.items) { const list = vehOf(cid); if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vkey = list[0].id; it.vconf = 'high'; } it.conf = rowConf(it); autoName(it); }
   sheet({ title: smart ? t('su.title') : t('u.title'), sub: smart ? t('su.sub') : esc(cust(cid).name), cls: 'xwide',
     body: `${smart && !aiOn() ? `<p class="note warn">${icon('alert', 15)}<span>${S.mode === 'local' ? t('ai.localOnly') : t('ai.off')} ${t('su.byHand')}</span></p>` : ''}
       <div id="upNew"></div><div class="up-list" id="upList"></div><div id="upDiff"></div>`,
@@ -1467,7 +1461,7 @@ function uploadDiff() {
   for (const it of U.items) {
     if (!it.n || !it.slot || it.done || it.prbRoute) continue;
     const folder = it.slot === '5.2' ? 'prev' : it.slot === '5.4' ? 'pay' : 'policy';
-    const v = rowVeh(it);
+    const v = isC(it.slot) ? null : rowVeh(it);
     if (v && !v.isNew) for (const d of diff(v, it.n, folder)) if (VFIELDS.includes(d.key) && d.key !== 'plate') {
       const k = 'V|' + v.id + '|' + d.key;
       if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: `${v.plate} · ${ymText(v.ym)}` };
@@ -1500,7 +1494,7 @@ const opt = (v, l, cur, extra = '') => `<option value="${esc(v)}" ${String(cur) 
 /** New customers / vehicles this upload would make: shown on top, each with its own "make it" box */
 function drawPending() {
   const el = $('#upNew'); if (!el) return;
-  const used = new Set(U.items.filter(x => !x.done && !x.prbRoute).flatMap(x => [x.cid, x.vkey]));
+  const used = new Set(U.items.filter(x => !x.done && !x.prbRoute).flatMap(x => [x.cid, isC(x.slot) ? '' : x.vkey]));
   const cs = Object.values(U.newCust).filter(n => used.has('C:' + n.key));
   const vs = Object.values(U.newVeh).filter(n => used.has('N:' + n.key));
   el.innerHTML = cs.length || vs.length ? `<section class="su-new">
@@ -1522,8 +1516,8 @@ function drawUpload() {
   el.innerHTML = U.items.map((it, i) => {
     const route = U.smart && isPrbDoc(it.n) ? `<label class="prb-route"><input type="checkbox" data-prb-route="${i}" ${it.prbRoute ? 'checked' : ''}>${t('prb.route')}</label>` : '';
     if (it.prbRoute) return `<div class="up-row" data-i="${i}"><div class="up-main"><b>${esc(it.file.name)}</b>${route}<p>${t('prb.routeHint')}</p><p>${esc(rowFromAi(it.n).insured.name)}</p></div><button class="icon-btn" data-act="up-remove" aria-label="${t('u.remove')}">${icon('x')}</button></div>`;
-    const c = rowCust(it), v = rowVeh(it), list = vehChoices(it.cid);
-    const missing = !it.cid || !it.vkey || !it.slot;
+    const c = rowCust(it), cs = isC(it.slot), v = cs ? null : rowVeh(it), list = vehChoices(it.cid);
+    const missing = !it.cid || !it.slot || (!cs && !it.vkey);
     return `
     <div class="up-row su-row ${it.done ? 'done' : ''} ${missing && !it.done ? 'need' : ''}" data-i="${i}" style="--i:${Math.min(i, 8)}">
       <span class="up-th">${it.url ? `<img src="${it.url}" alt="">` : ftBadge({ mime: it.file.type, name: it.file.name }, 22)}</span>
@@ -1535,9 +1529,9 @@ function drawUpload() {
         <div class="su-grid">
           ${U.fixedCid ? '' : `<label>${t('u.customer')}<select data-u="cid">${opt('', t('su.choose'), it.cid)}${S.customers.map(x => opt(x.id, x.name + (x.nick ? ` (${x.nick})` : ''), it.cid)).join('')}
             ${Object.values(U.newCust).map(n => opt('C:' + n.key, `${t('su.newCust')}: ${n.data.name}`, it.cid)).join('')}${opt('__new', '+ ' + t('su.newCust') + '…', '')}</select></label>`}
-          <label>${t('vh.vehicle')}<select data-u="vkey" ${it.cid ? '' : 'disabled'}>${opt('', t('su.choose'), it.vkey)}${list.map(x => opt(x.id, (x.isNew ? t('su.newVeh') + ': ' : '') + vehLabel(x), it.vkey)).join('')}${it.cid ? opt('__new', '+ ' + t('vh.add') + '…', '') : ''}</select></label>
+          <label>${t('vh.vehicle')}<select data-u="vkey" ${it.cid && !cs ? '' : 'disabled'}>${cs ? opt('', t('cb.allVeh'), '') : opt('', t('su.choose'), it.vkey)}${list.map(x => opt(x.id, (x.isNew ? t('su.newVeh') + ': ' : '') + vehLabel(x), it.vkey)).join('')}${it.cid ? opt('__new', '+ ' + t('vh.add') + '…', '') : ''}</select></label>
           <label>${t('vh.month')}<input value="${v ? esc(ymText(v.ym)) : '—'}" readonly tabindex="-1"></label>
-          <label>${t('fo.choose')}<select data-u="slot">${opt('', t('su.choose'), it.slot)}${FILE_SLOTS.map(s => opt(s, VSLOT[s].th, it.slot)).join('')}</select></label>
+          <label>${t('fo.choose')}<select data-u="slot">${opt('', t('su.choose'), it.slot)}<optgroup label="${esc(t('cb.title'))}">${CSLOTS.map(x => opt('c:' + x.slot, CSLOT_LABEL[x.slot], it.slot)).join('')}</optgroup><optgroup label="${esc(t('vh.vehicle'))}">${FILE_SLOTS.map(s => opt(s, VSLOT[s].th, it.slot)).join('')}</optgroup></select></label>
         </div>
         <label class="su-name">${t('u.fileName')}<input data-u="name" maxlength="200" value="${esc(it.name)}" aria-label="${t('u.fileName')}"></label>
         ${it.done ? `<p class="ai-line ok">${icon('check', 14)}${t('u.saved')}</p>` : missing ? `<p class="ai-line err">${icon('alert', 14)}${t('su.pick')}</p>` : ''}
@@ -1558,13 +1552,13 @@ function rowPick(it, k, val) {
     it.picked.cid = true; it.touched = true; it.cconf = 'high';
     it.vkey = ''; it.picked.veh = false; it.vconf = 'none';
     const list = vehChoices(it.cid);
-    if (it.n) { const f = findVehicle(it.n.values, it.slot, list); if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; } else if (f.add) { it.vkey = newVehFor(it.cid, it.n.values, f.ym || ymForVehicle(it.n.values, todayIso())); it.vconf = 'new'; } }
-    if (!it.vkey && list.length === 1) { it.vkey = list[0].id; it.vconf = 'high'; }
+    if (it.n && !isC(it.slot)) { const f = findVehicle(it.n.values, it.slot, list); if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; } else if (f.add) { it.vkey = newVehFor(it.cid, it.n.values, f.ym || ymForVehicle(it.n.values, todayIso())); it.vconf = 'new'; } }
+    if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vkey = list[0].id; it.vconf = 'high'; }
   } else if (k === 'vkey') {
     if (val === '__new') it.vkey = newVehFor(it.cid, it.n?.values?.plate ? it.n.values : {}, ymForVehicle(it.n?.values || {}, todayIso()));
     else it.vkey = val;
     it.picked.veh = true; it.touched = true; it.vconf = 'high';
-  } else if (k === 'slot') { it.slot = val; it.picked.slot = true; it.sconf = 'high'; }
+  } else if (k === 'slot') { it.slot = val; it.picked.slot = true; it.sconf = 'high'; if (isC(val)) { it.vkey = ''; it.picked.veh = false; it.vconf = 'none'; } }
   it.conf = rowConf(it);
   for (const x of U.items) autoName(x);
   drawUpload();
@@ -1575,10 +1569,10 @@ async function doUpload(btn) {
   if (U.items.some(it => it.ai === 'busy' || it.ai === 'wait')) return toast(t('ai.reading'));
   const prbItems = U.items.filter(it => !it.done && it.prbRoute).map(it => ({ file: it.file, n: it.n, ...rowFromAi(it.n) }));
   const todo = U.items.filter(it => !it.done && !it.prbRoute);
-  const missing = todo.find(it => !it.cid || !it.vkey || !it.slot);
+  const missing = todo.find(it => !it.cid || !it.slot || (!isC(it.slot) && !it.vkey));
   if (missing) { toast(t('su.pickAll'), 'err'); $(`.up-row[data-i="${U.items.indexOf(missing)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   const nc = [...new Set(todo.map(it => it.cid).filter(x => x.startsWith('C:')))].map(k => U.newCust[k.slice(2)]);
-  const nv = [...new Set(todo.map(it => it.vkey).filter(x => x.startsWith('N:')))].map(k => U.newVeh[k.slice(2)]);
+  const nv = [...new Set(todo.filter(it => !isC(it.slot)).map(it => it.vkey).filter(x => x.startsWith('N:')))].map(k => U.newVeh[k.slice(2)]);
   const notOk = [...nc, ...nv].find(n => !n.ok);
   if (notOk) { toast(t('su.confirmNew'), 'err'); $('#upNew')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (nc.some(n => !n.data.name.trim())) return toast(t('su.needName'), 'err');
@@ -1612,7 +1606,7 @@ async function doUpload(btn) {
     for (const [i, it] of u.items.entries()) {
       if (it.done || it.prbRoute) continue;
       btn.textContent = t('su.making');
-      const vid = await vehOfRow(it), cid = realCid(it.cid);
+      const cs = isC(it.slot), vid = cs ? '' : await vehOfRow(it), cid = realCid(it.cid);
       let blob = it.file;
       if (compressible(blob)) { btn.textContent = t('u.compressing'); blob = await compressImage(blob); }
       if (blob.size > MAX) { toast(t('u.tooBig', { x: it.file.name, n: MAX_UPLOAD_MB }), 'err'); continue; }
@@ -1620,11 +1614,14 @@ async function doUpload(btn) {
       const vals = it.n?.values || {};
       // v4.4.1: the file's expiry is the date the user saw and corrected on the review card (same as the vehicle header);
       // a doubtful AI date (end not after start, or years later: BE/CE mix-up) is not used for the file
-      const nv = it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
+      const nv = !cs && it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
       let exp = it.n?.notes?.policyExpiry ? '' : vals.policyExpiry || '';
       if (nv && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
-      const meta = { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
-        expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note: it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '' };
+      const note = it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '';
+      // v5.1: customer-level folder (ID card, company certificate, Non-Motor of the customer): no vehicle
+      const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
+        : { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
+        expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note };
       const thumb = await makeThumb(blob);
       if (S.store.kind === 'local') meta.thumb = thumb;
       const bar = $(`.up-row[data-i="${i}"] .prog i`);
@@ -1664,11 +1661,11 @@ async function openFile(id) {
   const by = f.by ? ` · ${t('up.by', { x: esc(f.by) })}` : '';
   const inv = f.invoice ? S.invoices.find(i => i.id === f.id) : null;
   const vs = vehOf(f.customerId);
-  const where = f.vslot ? `${esc(vehLabel(vehById(f.vehicleId)))} · ${slotName(f.vslot)}` : FOLDER[f.folder] ? iso(FOLDER[f.folder].th) : 'ไม่ระบุ · ' + t('fo.other');
+  const where = f.cslot && CSLOT_LABEL[f.cslot] ? `${t('cb.title')} · ${iso(CSLOT_LABEL[f.cslot])}` : f.vslot ? `${esc(vehLabel(vehById(f.vehicleId)))} · ${slotName(f.vslot)}` : FOLDER[f.folder] ? iso(FOLDER[f.folder].th) : 'ไม่ระบุ · ' + t('fo.other');
   sheet({ title: esc(f.name), sub: `${esc(c.name)} · ${fmtSize(f.size)} · ${fmtDay(f.createdAt)}${by}`, cls: 'wide',
     body: `<div class="preview" id="preview"><div class="spin"></div></div>
     <p class="in-folder">${t('fo.in')}: <b>${where}</b><span id="shState" ${f.shared ? '' : 'style="display:none"'}> · ${icon('link', 13)} ${t('sh.on')}</span></p>
-    ${canEdit() && !inv && vs.length ? `<details class="move" ${f.vslot ? '' : 'open'}><summary>${icon('move', 16)}${t('fo.move')}</summary>
+    ${canEdit() && !inv && vs.length ? `<details class="move" ${f.vslot || f.cslot ? '' : 'open'}><summary>${icon('move', 16)}${t('fo.move')}</summary>
       <label class="fld mv-veh"><span class="fl">${t('vh.vehicle')}</span><select id="mvVeh">${vs.map(v => opt(v.id, vehLabel(v), f.vehicleId || vs[0].id)).join('')}</select></label>
       ${slotPicker(f.vslot)}<p class="muted">${t('fo.moveNote')}</p></details>` : ''}
     ${inv ? `<button class="btn ghost block" data-act="open-invoice" data-id="${esc(inv.id)}">${icon('invoice', 18)}<span>${t('inv.open')}</span></button>` : `
@@ -1990,7 +1987,7 @@ function renamePlan() {
   const rows = [];
   // oldest first: the first file keeps the plain name, later ones get " (2)", " (3)"…
   for (const f of [...S.files].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
-    if (f.invoice) continue;   // invoices keep their number as name
+    if (f.invoice || f.cslot) continue;   // invoices keep their number as name; v5.1 customer-level files keep theirs
     if (followsPattern(f.name)) continue;   // v4: names that already follow the pattern are never changed
     const c = cust(f.customerId); if (!c) continue;
     const want = f.vslot ? vehicleFileName({ vehicle: vehById(f.vehicleId), customer: c, slot: f.vslot, ext: extOf(f.name) }) : buildName({ plate: plateFromName(f.name) || plateOnly(c.plate, c.province), customer: c,
@@ -2333,7 +2330,7 @@ async function restoreUndo() {
  * puts back the exact previous state (last 5 batches).
  */
 let AE = null;
-const aeReadable = f => !f.invoice && (isImage(f) || isPdf(f));
+const aeReadable = f => !f.invoice && !f.cslot && (isImage(f) || isPdf(f));   // v5.1: customer-level files are never moved by AI edit
 const aeLoc = f => f.vslot ? `${esc(vehLabel(vehById(f.vehicleId)))} · ${slotName(f.vslot)}` : FOLDER[f.folder] ? iso(FOLDER[f.folder].th) : 'ไม่ระบุ · ' + t('fo.other');
 /** the customer's vehicles + the new ones this edit would add */
 function aeList() {
@@ -2573,7 +2570,7 @@ function settingsSheet() {
       <h3 class="set-sec">${t('look.title')}</h3>
       ${lookControls()}
       <h3 class="set-sec">${t('set.general')}</h3>
-      ${S.store ? card('folder', t('set.allFiles'), t('set.allFilesSub'), `<span class="sp"></span><button class="btn ghost" data-act="all-files">${icon('folder', 17)}<span>${t('rn.open')}</span></button>`) : ''}
+      ${S.store ? card('folder', t('set.allFiles'), `${t('set.allFilesSub')}<br>${storageLine()}`, `<span class="sp"></span>${S.me?.root ? `<button class="btn ghost" data-act="open-root">${icon('external', 17)}<span>${t('s4.openRoot')}</span></button>` : ''}<button class="btn ghost" data-act="all-files">${icon('folder', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       <div class="set-card"><span class="lbl">${t('set.datefmt')}</span>
         <div class="seg" role="group">${dfs.map(([k, l]) => `<button class="${k === dateFmt() ? 'on' : ''}" data-act="datefmt" data-v="${k}">${l}</button>`).join('')}</div>
         <span class="set-note">${t('set.dateNote', { x: fmtDay(todayIso()) })}</span></div>
@@ -3196,7 +3193,11 @@ const ACT = {
   'rs-undo'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return restoreUndo(); },
   'mv-detect'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); return detectFor(+el.dataset.g); },
   /* v4: vehicles */
-  'veh-open'(el) { const id = el.dataset.id; S.openVeh = S.openVeh === id ? '' : id; S.openSlot = ''; drawPanel(false); loadThumbs(); },
+  'veh-open'(el) { const id = el.dataset.id; S.openVeh = S.openVeh === id ? '' : id; S.vehClosed = !S.openVeh; S.openSlot = ''; drawPanel(false); loadThumbs(); },
+  /* v5.1: customer-level folders, status chips of the customers panel, "…" menu of the case file */
+  cslot(el) { const s = el.dataset.slot; S.openCslot = S.openCslot === s ? '' : s; drawPanel(false); loadThumbs(); },
+  'cust-status'(el) { S.filters.status = ['soon', 'expired'].includes(el.dataset.v) ? el.dataset.v : ''; drawPanel(true); },
+  'cf-more': caseMoreSheet,
   'veh-slot'(el) {
     const s = el.dataset.slot, open = S.openSlot;
     S.openVeh = el.dataset.veh;
@@ -3251,8 +3252,8 @@ const ACT = {
   'add-file'(el) {
     const cid = S.sel;
     if (!cust(cid)) return pickCustomerSheet('file');
-    const vid = el.dataset.veh || '', slot = FILE_SLOTS.includes(el.dataset.slot) ? el.dataset.slot : '';
-    sourceSheet(files => startUpload(files, { cid, vid, slot }));
+    const vid = el.dataset.veh || '', slot = FILE_SLOTS.includes(el.dataset.slot) || isC(el.dataset.slot) ? el.dataset.slot : '';
+    sourceSheet(files => startUpload(files, { cid, vid: isC(slot) ? '' : vid, slot }));
   },
   'new-customer'() { customerSheet(); },
   'edit-customer'() { customerSheet(cust(S.sel)); },
@@ -3270,9 +3271,9 @@ const ACT = {
     if (files.length) { srcCb = null; cb.onPick(files); }
   },
   select(el) {
-    if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; }
-    S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) $('#panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); },
-  back() { S.mobileDetail = false; drawPanel(false); },
+    if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; S.vehClosed = false; }
+    S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) scrollTo({ top: 0 }); },
+  back() { S.mobileDetail = false; drawPanel(false); if (narrow()) $('#panel')?.scrollIntoView({ block: 'start' }); },
   tab(el) { S.folderTab = el.dataset.folder; drawPanel(true); loadThumbs(); },
   'clear-filters'() { S.filters = noFilters(); drawFilters(true); drawResults(true); },
   'open-customer'(el) { openCustomer(el.dataset.id, el.dataset.veh || ''); },
@@ -3595,7 +3596,8 @@ addEventListener('drop', e => {
   if (!dc) return run(() => startUpload(e.dataTransfer.files, { smart: true }));
   S.sel = dc.dataset.customer;
   const vc = e.target.closest?.('[data-veh]'), sl = e.target.closest?.('[data-slot]');
-  run(() => startUpload(e.dataTransfer.files, { cid: S.sel, vid: vc?.dataset.veh || '', slot: FILE_SLOTS.includes(sl?.dataset.slot) ? sl.dataset.slot : '' }));
+  const ds = FILE_SLOTS.includes(sl?.dataset.slot) || isC(sl?.dataset.slot) ? sl.dataset.slot : '';   // v5.1: also a customer-level folder
+  run(() => startUpload(e.dataTransfer.files, { cid: S.sel, vid: isC(ds) ? '' : vc?.dataset.veh || '', slot: ds }));
 });
 addEventListener('paste', e => {
   const f = e.clipboardData?.files;

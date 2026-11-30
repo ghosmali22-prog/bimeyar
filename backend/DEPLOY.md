@@ -174,7 +174,13 @@ PDF in Drive; the local Docs mock checks content and cleanup but cannot verify G
 Trash only the test files when finished. Roll back the backend by selecting **Version 11** (v4.4.1) in the existing
 deployment; saved PRB files remain in Drive, while PRB actions require the v4.5 backend.
 
-## v5.0 update (display settings + personal background photo) = Version 20
+## v5.0 + v5.1 update (display settings, personal background photo, customer-level folders) = Version 20
+
+v5.1 adds to the same version: customer folder → `00 เอกสารลูกค้า` → `สำเนาบัตรประชาชน` / `หนังสือรับรองบริษัท` /
+`Non-Motor ของลูกค้า` (tags `cdocs` / `cslot`), created only on the first upload into them. Extra test after deploying:
+open a test customer → Customer box → ID card → Add file → a test image → it appears in that folder in Drive; nothing
+else in the customer folder changes. Rollback: Version 19 (those files stay in Drive; v4.10 does not show them).
+
 
 Additive only: no new scopes (`appsscript.json` unchanged), no `setup` run, no Script property to set by hand.
 1. Merge the frontend PR first or together: the v4.10 app keeps working with this backend (old settings keys unchanged).

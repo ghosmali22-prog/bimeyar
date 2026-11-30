@@ -205,6 +205,7 @@ export function batchHint(rows) {
   const [cid, vkey] = best[0].split('\n');
   for (const r of rows) {
     if (r.touched || r.ai === 'wait' || r.ai === 'busy') continue;   // the user chose, or the AI is still reading this one
+    if (/^c:/.test(String(r.slot || ''))) { if (!r.cid) { r.cid = cid; r.conf = 'hint'; } continue; }   // v5.1 customer-level row: no vehicle
     if (!r.cid) { r.cid = cid; r.vkey = vkey; r.conf = 'hint'; }
     else if (!r.vkey && r.cid === cid) { r.vkey = vkey; r.conf = 'hint'; }
   }
@@ -240,7 +241,7 @@ export function movePlan(c, files, vehicles, invoices = [], today = new Date().t
   const plates = [...new Set(list.map(v => plateOnly(v.plate)).filter(Boolean))];
   const rows = [];
   for (const f of files) {
-    if (f.customerId !== c.id || f.vslot) continue;   // already in the new folders
+    if (f.customerId !== c.id || f.vslot || f.cslot) continue;   // already in the new folders (v5.1: or a customer-level folder)
     const inv = f.invoice ? invoices.find(i => i.id === f.id) : null;
     let plate = plateFromName(f.name) || plateOnly(inv?.veh?.plate, inv?.veh?.province) || (plates.length === 1 ? plates[0] : '');
     const known = plate ? list.filter(v => plateKey(v.plate) === plateKey(plate)) : [];
@@ -305,7 +306,7 @@ export function detectVehicles(c, files, vehicles = [], ai = {}) {
     for (const k of LEGACY_KEYS) if (c[k]) data[k] = c[k];
     add(plateOnly(c.plate, c.province), 'customer', ymOf(c.contractDate) || ymOf(c.policyStart), c.contractDate ? 1 : 2, data);
   }
-  for (const f of files.filter(x => x.customerId === c.id && !x.vslot)) {
+  for (const f of files.filter(x => x.customerId === c.id && !x.vslot && !x.cslot)) {
     const p = plateFromName(f.name);
     if (p) { assign[f.id] = add(p, 'name', ymNear(monthInName(f.name), f.at || f.createdAt), 3); continue; }
     const r = ai[f.id];
