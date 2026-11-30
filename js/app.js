@@ -965,11 +965,14 @@ function toggleVehCards(prev, next) {
   if (newCard) {
     const mine = S.files.filter(f => f.customerId === c.id), v = vehById(next);
     if (!v) return false;
+    // only the body goes into the existing card: the header keeps focus and the card's entrance animation is not replayed
     const tmp = document.createElement('div');
     tmp.innerHTML = vehicleCard(c, v, mine, +newCard.style.getPropertyValue('--i') || 0).trim();
-    const fresh = tmp.firstElementChild; newCard.replaceWith(fresh);
-    const body = fresh.querySelector('.vbody');
+    const body = tmp.firstElementChild.querySelector('.vbody');
+    newCard.querySelector('.vbody')?.remove();   // a body still closing from a quick second tap
+    newCard.classList.add('open'); newCard.querySelector('.vcard-h')?.setAttribute('aria-expanded', 'true');
     if (body) {
+      newCard.append(body);
       body.style.overflow = 'hidden';
       body.animate(frames(body, true), { duration: ms, easing }).finished.then(() => { body.style.overflow = ''; }, () => { });
     }
@@ -1008,7 +1011,9 @@ function caseFile(c, mine) {
   const tab = S.folderTab;
   // v5.1: one list of vehicle cards (no month headings); the months are filter chips
   const vlist = tab === 'old' ? [] : all.filter(v => !tab || tab === 'm:' + v.ym);
-  // v5.1.3: every vehicle card starts closed; one opens only when tapped or when a link / search / upload names it
+  // v5.1.3: every vehicle card starts closed; one opens only when tapped or when a link / search / upload names it.
+  // An open vehicle hidden by the month filter is closed, so it can never stay the (invisible) upload target.
+  if (S.openVeh && !vlist.some(v => v.id === S.openVeh)) { S.openVeh = ''; S.openSlot = ''; }
   const mchips = [['', t('p.all')], ...months.map(ym => ['m:' + ym, ymText(ym)]), ...(oldFiles.length ? [['old', t('vh.oldFolders')]] : [])]
     .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="tab" data-folder="${k}" aria-pressed="${tab === k}">${esc(l)}</button>`).join('');
   const nv = latestOf(all).length;
