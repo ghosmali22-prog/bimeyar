@@ -192,6 +192,24 @@ Additive only: no new scopes (`appsscript.json` unchanged), no `setup` run, no S
 4. Rollback: Manage deployments → edit → **Version 19** (v4.10.0). Saved settings stay valid (v4.10 ignores the new keys);
    background files stay in `_app/backgrounds` and are simply not shown.
 
+## v5.2.0 update (section insurance type tags) = Version 21 (pending deploy)
+
+Additive file tags: `ptype` = `motor|nonmotor|prb`, `nmtype` = `carrier|cargo|fire|pa|liability|other`.
+`upload` writes only valid values; `updateFile` changes tags only when sent ('' removes the tag), never on an invoice;
+`toFile` returns them. Existing files are never automatically re-tagged; missing tags use the folder's type.
+No new scopes (`appsscript.json` unchanged), no `setup` run, no Script property to add.
+
+1. Before merging, create frontend rollback tag `v5.1.3-stable` on `main`. The frontend can go first: v5.2 works with
+   Version 20 (tags are not saved / returned; classification uses folders). Version 21 also works with v5.1.3,
+   which never sends `ptype` / `nmtype`.
+2. Paste the updated `Code.gs` → **Deploy → Manage deployments → edit (pencil) → Version: New version**, description
+   `v5.2.0 sections` → **Deploy** (Version 21). Use the **same deployment**, not "New deployment"; keep the `/exec` URL.
+3. Test with the owner's account: upload a synthetic policy into a test customer's vehicle folder **2** → open its
+   file sheet → change **Kind of Non-Motor policy** (e.g. Fire) → Save → reload. Check the choice stays and the file
+   appears under that Non-Motor chip. The file must stay in folder 2. Trash only the test items when finished.
+4. Rollback: Manage deployments → edit → **Version 20** → Deploy; frontend tag **`v5.1.3-stable`**. Saved files stay
+   in Drive; the old frontend ignores the optional tags.
+
 ## AI usage log
 
 Every AI **attempt** is logged without any customer data (time, provider `prov` = `claude` / `gemini` (v4.4), model, status such as `ok` / `http503` /

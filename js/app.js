@@ -19,6 +19,8 @@ import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expirin
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
+import { NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
+import { openViewer, closeViewer, viewerOpen, viewerDocked } from './viewer.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -40,6 +42,8 @@ const S = {
   mode: savedMode === 'local' || !cloudReady() ? 'local' : 'cloud',
   filters: { customer: '', type: '', period: '', q: '', status: '', inv: '' },
   folderTab: '', mobileDetail: false,
+  // v5.2 section pages: chosen person + search per page, Non-Motor kind chip, phone detail screen, invoice tab
+  sec: { motor: { sel: '', q: '' }, nonmotor: { sel: '', q: '', nm: '' }, prb: { sel: '', q: '' } }, secDetail: false, invTab: 'motor',
 };
 const cust = id => S.customers.find(c => c.id === id);
 /** v4: vehicles of a customer (records + the legacy "vehicle #1" from the customer details), newest month first */
@@ -48,8 +52,9 @@ const vehById = id => !id ? null : S.vehicles.find(v => v.id === id) || (String(
 const vehLabel = v => v ? `${v.plate || t('vh.noPlate')} · ${ymText(v.ym)}` : '';
 const slotName = id => VSLOT[id] ? iso(VSLOT[id].th) : '';
 const narrow = () => matchMedia('(max-width: 820px)').matches;
-/** v5: pages that show the customers panel (Dashboard, Customers, Motor for now) */
-const PANEL_VIEWS = new Set(['dash', 'customers', 'motor']);
+/** v5: pages that show the customers panel (Dashboard, Customers); v5.2: Motor has its own section page */
+const PANEL_VIEWS = new Set(['dash', 'customers']);
+const SEC_VIEWS = new Set(['motor', 'nonmotor', 'prb']);
 const hasPanel = () => PANEL_VIEWS.has(S.view);
 const sortCustomers = () => S.customers.sort((a, b) => a.name.localeCompare(b.name, lang));
 const canEdit = () => S.role === 'admin' || S.role === 'editor';
@@ -237,7 +242,7 @@ const stPill = st => `<em class="pill st ${ST_CLS[st]}">${t('st.' + st)}</em>`;
 const invPill = s => `<em class="pill st ${INV_CLS[s] || ''}">${t('is.' + s)}</em>`;
 
 /* ================= filters ================= */
-const FKEYS = { dash: ['customer', 'status', 'q'], customers: ['customer', 'status', 'q'], motor: ['customer', 'status', 'q'], files: ['customer', 'type', 'period', 'q'], exp: ['customer', 'q'], inv: ['customer', 'inv', 'q'] };
+const FKEYS = { dash: ['customer', 'status', 'q'], customers: ['customer', 'status', 'q'], files: ['customer', 'type', 'period', 'q'], exp: ['customer', 'q'], inv: ['customer', 'inv', 'q'] };
 function matchFile(f, { skipCustomer = false, skipType = false } = {}) {
   const F = S.filters;
   if (!skipCustomer && F.customer && f.customerId !== F.customer) return false;
@@ -276,8 +281,11 @@ const viewOfHash = () => { const k = location.hash.replace(/^#\/?/, ''); return 
 function routeSet() { const h = '#' + (HASH_OF[S.view] || 'home'); if (location.hash !== h) history.pushState(null, '', h); }
 const titleRow = (k, actions = '', sub = '') => `<section class="title-row"><div><h1>${t(k + '.title')}</h1><p>${sub || t(k + '.sub')}</p></div>${actions ? `<div class="title-actions" data-need="edit">${actions}</div>` : ''}</section>`;
 const addBtn = () => `<button class="btn primary" data-act="upload">${icon('plus')}<span>${t('btn.addFile')}</span></button>`;
+/** v5.2 section page (design-ref/4-motor-desktop.png): title + live counts + actions, then list | policies | viewer */
+const secTitle = (k, actions = '') => `<section class="title-row sec-title"><div><h1>${t(k + '.title')}</h1><p>${t(k + '.sub')}</p></div>
+  <div class="sec-tr"><div class="sec-stats" id="secStats" aria-live="polite"></div>${actions ? `<div class="title-actions" data-need="edit">${actions}</div>` : ''}</div></section>`;
 const VIEWS = {
-  prb: () => `${titleRow('prb', `<button class="btn ghost" data-act="prb-camera">${icon('camera')} ${t('btn.camera')}</button><button class="btn primary" data-act="prb-upload">${icon('plus')} ${t('btn.addFile')}</button>${isAdmin() ? `<button class="btn ghost" data-act="prb-import">${t('prb.import')}</button>` : ''}`)}<section id="prbView" aria-live="polite"></section>`,
+  prb: () => `${secTitle('prb', `<button class="btn ghost" data-act="prb-camera">${icon('camera')}<span>${t('btn.camera')}</span></button>${isAdmin() ? `<button class="btn ghost" data-act="prb-import">${t('prb.import')}</button>` : ''}<button class="btn primary" data-act="prb-upload">${icon('plus')}<span>${t('btn.addFile')}</span></button>`)}<section class="sec" id="sec" data-kind="prb"></section>`,
   // v5.1 dashboard (design-ref/1-dashboard-desktop.png): greeting, three chart cards, the customers panel
   dash: () => `<section class="title-row hello" id="hello"></section>
     <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
@@ -287,10 +295,11 @@ const VIEWS = {
   // v5.0: own pages for the sections (the content of Motor / Non-Motor / Payment comes in v5.2)
   customers: () => `${titleRow('cu', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
     <section class="panel" id="panel" data-glass="3"></section>`,
-  motor: () => `${titleRow('motor', `<button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
-    <section class="panel" id="panel" data-glass="3"></section>`,
-  nonmotor: () => `${titleRow('nonmotor')}${soonHtml('shield', 'soon.nonmotor')}`,
-  payment: () => `${titleRow('payment')}${soonHtml('wallet', 'soon.payment')}`,
+  motor: () => `${secTitle('motor', `<button class="btn primary" data-act="smart">${icon('plus')}<span>${t('sec.addMotor')}</span></button>`)}
+    <section class="sec" id="sec" data-kind="motor"></section>`,
+  nonmotor: () => `${secTitle('nonmotor', `<button class="btn primary" data-act="smart">${icon('plus')}<span>${t('sec.addNm')}</span></button>`)}
+    <section class="sec" id="sec" data-kind="nonmotor"></section>`,
+  payment: () => `${titleRow('payment')}${paySoon()}`,
   files: () => `${titleRow('files', `<button class="btn ghost" data-act="camera">${icon('camera')}<span>${t('btn.camera')}</span></button>${addBtn()}`)}
     <section class="filters" id="filters"></section>
     <section class="grid" id="grid"></section>`,
@@ -299,10 +308,12 @@ const VIEWS = {
     <section class="explist" id="explist"></section>`,
   inv: () => {
     const due = S.invoices.filter(i => i.status !== 'paid').reduce((a, i) => a + (i.t?.bal || 0), 0);
+    // v5.2: the existing invoices (RI-… and PRB-…) by insurance type; creating an invoice is unchanged
     return `<section class="title-row"><div><h1>${t('inv.title')}</h1><p>${S.invoices.length ? t('inv.outstanding', { x: `<b>${baht(due)}</b>` }) : t('inv.noneText')}</p></div>
       <div class="title-actions" data-need="edit"><button class="btn primary" data-act="new-invoice">${icon('plus')}<span>${t('inv.create')}</span></button></div></section>
+    <div class="itabs-row"><div class="itabs" id="invTabs" role="tablist" aria-label="${esc(t('inv.tabs'))}"></div></div>
     <section class="filters" id="filters"></section>
-    <section class="explist" id="invlist"></section>`;
+    <section class="explist" id="invlist" role="tabpanel"></section>`;
   },
 };
 
@@ -310,6 +321,7 @@ let enterT;
 /** Renders the current page. swap = a page change animated by swapView (no staggered entrance on top of it). */
 function mount(swap = false) {
   const v = $('#view');
+  if (viewerDocked() || S.gate) closeViewer(true);   // v5.2: the docked viewer lives inside the page being replaced
   v.innerHTML = S.gate ? gateHtml() : VIEWS[S.view]();
   clearTimeout(enterT);
   v.className = swap ? '' : 'enter';
@@ -353,7 +365,7 @@ function drawAll(anim) {
   syncChrome();
 }
 function drawResults(anim) {
-  if (S.view === 'prb') drawPrb();
+  if (SEC_VIEWS.has(S.view)) drawSection(anim);
   if (hasPanel()) drawPanel(anim);
   if (S.view === 'files') drawGrid();
   if (S.view === 'exp') drawExp();
@@ -1111,31 +1123,253 @@ function drawExp() {
   }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.empty')}</h3><p>${t('ex.emptyText')}</p></div>`;
 }
 
-/* ---------- invoices ---------- */
+/* ================= v5.2 section pages: Motor, Non-Motor, พ.ร.บ. (design-ref/4-motor-desktop.png) ================= */
+const NM_ICON = { carrier: 'truck2', cargo: 'truck', fire: 'shield', pa: 'users', liability: 'shield', other: 'file' };
+const worstSt = a => ['expired', 'soon', 'active'].find(s => a.includes(s)) || 'none';
+const secPill = st => st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
+const fileSt = f => stOfDays(daysTo(f.expiry, isoToday()));
+/** Motor policy status: the vehicle's expiry (incl. "renewed"), else the latest expiry of its policy files (v2 / v3) */
+function motorSt(p) {
+  const m = p.v && S.vexp[p.v.id];
+  if (m?.exp) return m.st;
+  const exp = p.files.map(f => f.expiry || '').sort().pop();
+  return exp ? stOfDays(daysTo(exp, isoToday())) : m?.st || 'none';
+}
+const wideView = () => matchMedia('(min-width: 1180px)').matches;
+/** the พ.ร.บ. data of the page (the section's own list, else the dashboard's copy) */
+function prbData() {
+  if (P.store && P.store !== S.store) resetPrb();
+  if (!P.data && S.prbDash && S.prbDashStore === S.store) { P.data = S.prbDash; P.store = S.store; }
+  return P.data;
+}
+/** People of a section page with their policies and statuses; q = search text */
+function secPeople(kind, q = '') {
+  q = q.trim(); const nq = norm(q), today = isoToday();
+  if (kind === 'prb') {
+    return prbPeople(S.customers, S.files, prbData()).map(e => {
+      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      return { key: e.key, name: e.name, c: e.c, e, n: e.rows.length + e.files.length, sts, st: worstSt(sts) };
+    }).filter(x => !nq || norm([x.name, ...x.e.rows.flatMap(r => [r.plate, r.prbNo, r.vin, r.barcode, r.model]), ...x.e.files.map(f => `${f.name} ${vehById(f.vehicleId)?.plate || ''}`)].join(' ')).includes(nq))
+      .sort((a, b) => a.name.localeCompare(b.name, lang));
+  }
+  const nm = kind === 'nonmotor' ? S.sec.nonmotor.nm : '';
+  return customersWith(kind, S.customers, c => vehOf(c), S.files).map(c => {
+    const pol = kind === 'motor' ? motorOf(c.id, vehOf(c), S.files) : nonmotorOf(c.id, S.files).filter(p => !nm || p.nm === nm);
+    if (!pol.length) return null;
+    const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+    return { key: c.id, name: c.name, c, pol, n: pol.length, sts, st: worstSt(sts) };
+  }).filter(Boolean).filter(x => !q || custMatch(x.c, q) || (kind === 'nonmotor' && x.pol.some(p => norm(p.f.name).includes(nq))));
+}
+const statPill = (n, k, cls) => `<span class="sstat ${cls}"><b>${num(n)}</b><span>${esc(t(k).replace('{n}', '').trim())}</span></span>`;
+
+function drawSection(anim) {
+  const el = $('#sec'); if (!el || !S.store) return;
+  const kind = el.dataset.kind, st = S.sec[kind];
+  if (kind === 'prb' && !prbData() && !P.loading && !P.error) loadPrb();
+  const all = secPeople(kind), list = st.q.trim() ? secPeople(kind, st.q) : all;
+  const sts = all.flatMap(x => x.sts);
+  const stats = $('#secStats');
+  if (stats) stats.innerHTML = statPill(sts.length, 'sec.policies', '') + statPill(sts.filter(s => s === 'soon').length, 'sec.expiring', 'warn') + statPill(sts.filter(s => s === 'expired').length, 'sec.expired', 'bad');
+  if (!list.some(x => x.key === st.sel)) st.sel = narrow() ? '' : list[0]?.key || '';
+  const cur = list.find(x => x.key === st.sel) || null;
+  if (kind === 'prb' && cur?.e?.ins && P.insured !== cur.e.ins.id) { P.insured = cur.e.ins.id; P.selected.clear(); }
+  if (!cur) S.secDetail = false;
+  if (!$('.sec-grid', el)) {
+    el.innerHTML = `<div class="sec-grid">
+      <aside class="sec-list" data-glass="3">
+        <label class="psearch">${icon('search', 18)}<input id="secQ" type="search" enterkeyhint="search" placeholder="${esc(t('sec.search'))}" value="${esc(st.q)}" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="${esc(t('sec.search'))}"></label>
+        ${kind === 'nonmotor' ? `<div class="pchips sec-chips" id="secChips" role="group" aria-label="${esc(t('sec.cnt.nonmotor', { n: '' }))}"></div>` : ''}
+        <ol class="clist sec-people" id="secList"></ol>
+      </aside>
+      <section class="sec-main" id="secMain" aria-live="polite"></section>
+      <aside class="sec-view" id="secView" data-glass="3"></aside></div>`;
+  }
+  if (kind === 'nonmotor') {
+    const cnt = {}; for (const c of S.customers) for (const p of nonmotorOf(c.id, S.files)) cnt[p.nm] = (cnt[p.nm] || 0) + 1;
+    const total = Object.values(cnt).reduce((a, b) => a + b, 0);
+    $('#secChips').innerHTML = [['', t('nm.all'), total], ...NMTYPES.filter(k => cnt[k] || k === st.nm).map(k => [k, t('nm.' + k), cnt[k] || 0])]
+      .map(([k, l, n]) => `<button class="${st.nm === k ? 'on' : ''}" data-act="sec-nm" data-v="${k}" aria-pressed="${st.nm === k}">${esc(l)} <i>${num(n)}</i></button>`).join('');
+  }
+  const loading = kind === 'prb' && !P.data ? `<li class="none">${P.error ? `${t('prb.loadError')} ${prbButton('prb-refresh', 'prb.retry', '', 'ghost sm')}` : `<span class="spin sm"></span> ${t('team.loading')}`}</li>` : '';
+  $('#secList').innerHTML = list.map((x, i) => {
+    const on = x.key === st.sel;
+    const ava = x.c ? avaHtml(x.c) : `<span class="ava" style="--h:${hue(x.key)}">${esc(initial(x.name))}</span>`;
+    const dot = x.st === 'expired' || x.st === 'soon' ? `<i class="sdot ${x.st === 'expired' ? 'bad' : 'warn'}" title="${esc(t(x.st === 'expired' ? 'st.expired' : 'p.renew'))}"></i>` : '';
+    return `<li><button class="citem ${on ? 'on' : ''}" data-act="sec-pick" data-key="${esc(x.key)}" aria-current="${on}" style="--i:${Math.min(i, 12)}">
+      <span class="cnum">${num(i + 1)}</span>${ava}<span class="cmain"><b>${esc(x.name)}</b><small>${t('sec.cnt.' + kind, { n: x.n })}</small></span>${dot}${icon('chev', 16)}</button></li>`;
+  }).join('') + (loading || (list.length ? '' : `<li class="none">${t(all.length ? 'p.nomatch' : 'sec.none')}</li>`));
+  const main = $('#secMain');
+  main.className = `sec-main ${anim ? 'anim' : ''}`;
+  main.innerHTML = cur ? secMain(kind, cur) : `<div class="sec-empty">${all.length ? `<div class="gate-ico">${icon('users', 30)}</div><p>${t('sec.pick')}</p>`
+    : `<div class="gate-ico">${icon(kind === 'motor' ? 'car' : kind === 'nonmotor' ? 'truck2' : 'shield', 32)}</div><h3>${t('sec.none')}</h3><p>${t('sec.noneText')}</p>`}</div>`;
+  el.classList.toggle('show-detail', !!(S.secDetail && cur));
+  const sv = $('#secView');
+  if (sv && !sv.classList.contains('has-vw')) sv.innerHTML = `<div class="vw-empty"><div class="vw-empty-ico">${icon('eye', 26)}</div><p>${t('vw.empty')}</p><small>${t('sec.viewHint')}</small></div>`;
+  glass.invalidate(400);
+}
+
+/** A file line of a policy card (name + View); its item goes into the viewer's list in card order */
+function secFile(x) {
+  S.secItems.push(x);
+  const on = x.id === S.viewing;
+  const badge = x.f ? (x.f.thumb ? `<img src="${esc(x.f.thumb)}" alt="" loading="lazy" decoding="async">` : ftBadge(x.f, 18)) : `<span class="ft ${x.pdf ? 'pdf' : ''}">${x.pdf ? 'PDF' : icon(x.image ? 'image' : 'file', 18)}</span>`;
+  return `<div class="pc-file ${on ? 'on' : ''}" data-fid="${esc(x.id)}"><span class="pc-th">${badge}</span><span class="pc-fn" title="${esc(x.name)}"><bdi>${esc(x.name)}</bdi></span>
+    <button class="btn ${on ? 'primary' : 'ghost'} sm pc-view" data-act="sec-view" data-id="${esc(x.id)}" aria-label="${esc(t('sec.view') + ': ' + x.name)}">${icon('eye', 16)}<span>${t('sec.view')}</span></button></div>`;
+}
+const fileItem = f => ({ id: f.id, name: f.name, mime: f.mime, pdf: isPdf(f) && !isImage(f), image: isImage(f), src: 'item', f });
+function pcard({ ic, head, pill = '', meta = [], items = [], i = 0, note = '', vc = '' }) {
+  const files = items.map(secFile).join('');
+  const on = items.some(x => x.id === S.viewing);
+  const cells = meta.filter(m => m[1]).map(([k, v, cls]) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+  return `<article class="pcard ${on ? 'on' : ''}" style="--i:${Math.min(i, 12)}${vc ? `;--vc:${vc}` : ''}">
+    <header class="pc-h"><span class="pc-ico">${icon(ic, 20)}</span><span class="cmain">${head}</span>${pill}</header>
+    ${cells ? `<dl class="pc-meta">${cells}</dl>` : ''}${note ? `<p class="pc-note">${icon('info', 13)}<span>${note}</span></p>` : ''}
+    ${files || `<p class="pc-nofile">${icon('file', 15)}<span>${t('sec.noFile')}</span></p>`}</article>`;
+}
+const period = (a, b) => a || b ? `<span class="pc-period"><bdi>${a ? fmtDay(a) : '…'}</bdi><span aria-hidden="true">–</span><bdi>${b ? fmtDay(b) : '…'}</bdi></span>` : '';
+function secMain(kind, x) {
+  S.secItems = [];
+  let cards = '', tools = '';
+  if (kind === 'motor') {
+    const colors = look.vehicleColors(vehOf(x.c));
+    cards = x.pol.map((p, i) => {
+      const v = p.v, m = { st: motorSt(p) };
+      return pcard({ i, ic: v ? look.guessType(v) : 'folder', vc: v ? look.VEH_COLORS[colors[v.id] ?? 0] : '',
+        head: v ? `<b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b><small>${esc([v.insurer, v.policyType].filter(Boolean).join(' · ') || [v.brand, v.model].filter(Boolean).join(' ') || ymText(v.ym))}</small>`
+          : `<b>${t('sec.noVehicle')}</b><small>${t('vh.oldFolders')}</small>`,
+        pill: secPill(m.st),
+        meta: v ? [[t('sec.policyNo'), v.policyNo ? `<bdi dir="ltr">${esc(v.policyNo)}</bdi>` : ''], [t('sec.period'), period(v.policyStart, v.policyExpiry)], [t('sec.premium'), v.premium ? baht(+v.premium) : '']] : [],
+        items: p.files.map(fileItem) });
+    }).join('');
+  } else if (kind === 'nonmotor') {
+    cards = x.pol.map((p, i) => {
+      const f = p.f, v = p.vid ? vehById(p.vid) : null;
+      return pcard({ i, ic: NM_ICON[p.nm] || 'file',
+        head: `<b>${esc(t('nm.' + p.nm))}</b><small>${v ? `<bdi dir="ltr">${esc(v.plate || t('vh.noPlate'))}</bdi> · ${esc(ymText(v.ym))}` : iso(CSLOT_LABEL.nm)}</small>`,
+        pill: secPill(fileSt(f)),
+        meta: [[t('fl.expiry'), f.expiry ? fmtDay(f.expiry) : ''], [t('sec.added', { x: '' }).trim(), fmtDay(f.createdAt)], [t('fl.note'), f.note ? esc(f.note) : '', 'wide']],
+        items: [fileItem(f)] });
+    }).join('');
+  } else {
+    const e = x.e;
+    cards = sortRows(e.rows).map((r, i) => {
+      const tot = prbTotals([r]);
+      return pcard({ i, ic: 'shield',
+        head: `<b dir="ltr">${esc(r.plate || '—')}</b><small>${esc([r.brand, r.model].filter(Boolean).join(' ') || r.vin || '')}</small>`,
+        pill: secPill(prbStatus(r)),
+        meta: [[t('prb.prbNo'), r.prbNo ? `<bdi dir="ltr">${esc(r.prbNo)}</bdi>` : ''], [t('sec.period'), period(r.start, r.end)], [t('prb.total'), baht(tot.total)]],
+        items: [{ id: r.id, name: r.name, mime: r.mime, pdf: /pdf/.test(r.mime || '') || /\.pdf$/i.test(r.name || ''), image: /^image\//.test(r.mime || ''), src: 'prb' }] });
+    }).join('') + e.files.map((f, i) => {
+      const v = vehById(f.vehicleId);
+      return pcard({ i: i + e.rows.length, ic: 'shield',
+        head: `<b dir="ltr">${esc(v?.plate || t('vh.noPlate'))}</b><small>${esc(e.c?.name || '')}${v ? ' · ' + esc(ymText(v.ym)) : ''}</small>`,
+        pill: secPill(fileSt(f)), note: t('sec.readOnly'),
+        meta: [[t('fl.expiry'), f.expiry ? fmtDay(f.expiry) : ''], [t('sec.added', { x: '' }).trim(), fmtDay(f.createdAt)]],
+        items: [fileItem(f)] });
+    }).join('');
+    if (e.ins && P.data) tools = `<details class="sec-tools" ${P.toolsOpen ? 'open' : ''}><summary>${icon('grid', 16)}<span><b>${t('sec.tools')}</b><small>${t('sec.toolsHint')}</small></span>${icon('chev', 16)}</summary><div id="prbView">${prbToolsHtml()}</div></details>`;
+  }
+  const c = x.c;
+  return `<header class="sec-head">
+      <button class="cf-back" data-act="sec-back">${icon('chev', 18)}<span>${t('p.customers')}</span></button>
+      <h2><span class="sec-name">${esc(x.name)}</span><em class="cnt">${num(x.n)}</em></h2>
+      ${c ? `<button class="btn ghost sm" data-act="open-customer" data-id="${esc(c.id)}">${icon('users', 15)}<span>${t('sec.openCase')}</span></button>` : ''}
+    </header>
+    <div class="pcards">${cards || `<p class="sec-none">${t('sec.noPolicies')}</p>`}</div>${tools}`;
+}
+/** Marks the file on screen in the cards without re-rendering them */
+function markViewing(id) {
+  S.viewing = id;
+  for (const r of $$('#secMain .pc-file')) {
+    const on = r.dataset.fid === id;
+    r.classList.toggle('on', on);
+    const b = r.querySelector('.pc-view'); b?.classList.toggle('primary', on); b?.classList.toggle('ghost', !on);
+  }
+  for (const c of $$('#secMain .pcard')) c.classList.toggle('on', !!id && !!c.querySelector(`.pc-file[data-fid="${CSS.escape(id)}"]`));
+}
+function secView(id) {
+  const items = (S.secItems || []).slice(), i = items.findIndex(x => x.id === id);
+  if (i < 0 || !S.store) return;
+  const store = S.store, host = wideView() ? $('#secView') : null;
+  const cloudEdit = () => store.kind === 'cloud' && canEdit() && S.store === store;
+  openViewer({ host, items, index: i,
+    load: it => it.src === 'prb' ? store.prbGetBlob(it.id) : store.getBlob(it.id),
+    // a full-screen viewer closes first, so a confirmation / link sheet is never hidden under it
+    share: cloudEdit() ? it => { if (!host && it.src === 'prb') closeViewer(); run(() => it.src === 'prb' ? ACT['prb-share']({ dataset: { id: it.id } }) : shareLink(S.files.find(f => f.id === it.id))); } : null,
+    canShare: it => it.src === 'prb' ? !!P.data?.rows.some(r => r.id === it.id) : !!S.files.find(f => f.id === it.id),
+    details: it => { if (!host) closeViewer(); run(() => it.src === 'prb' ? prbOpen(it.id) : openFile(it.id)); },
+    onShow: it => { markViewing(it.id); glass.invalidate(300); },
+    onClose: () => { markViewing(''); if ($('#secView')) drawSection(false); glass.invalidate(300); } });
+}
+/** v5.2 "Coming soon" for Payment (quotations, receipts and instalments are planned as a separate project) */
+const paySoon = () => `<section class="soon pay-soon" data-glass="3"><div class="pay-art" aria-hidden="true"><span class="pa-card">${icon('wallet', 26)}</span><span class="pa-coin c1"></span><span class="pa-coin c2"></span></div>
+  <em class="soon-tag">${t('soon.tag')}</em><h2>${t('soon.payment.title')}</h2><p>${t('pay.soonText')}</p>
+  <div class="gate-actions"><button class="btn ghost" data-act="go" data-view="dues">${icon('clock', 18)}<span>${t('pd.title')}</span></button><button class="btn primary" data-act="go" data-view="dash">${icon('home', 18)}<span>${t('tab.home')}</span></button></div></section>`;
+
+/* ---------- invoices (v5.2: tabs Motor / Non-Motor / พ.ร.บ.; RI-… by what the invoice says, PRB-… from the พ.ร.บ. section) ---------- */
+const INV_TABS = ['motor', 'nonmotor', 'prb'];
 function drawInv() {
   const el = $('#invlist'); if (!el) return;
-  const F = S.filters, q = norm(F.q);
-  const list = S.invoices.filter(i => (!F.customer || i.customerId === F.customer) && (!F.inv || i.status === F.inv)
-    && (!q || norm(`${i.no} ${i.cust?.name} ${cust(i.customerId)?.name || ''} ${i.veh?.plate}`).includes(q)));
-  el.innerHTML = list.length ? list.map((inv, i) => {
-    const c = cust(inv.customerId);
-    return `<div class="erow card" style="--i:${Math.min(i, 14)}">
-      <span class="ft">${icon('invoice', 20)}</span>
-      <button class="emain" data-act="open-invoice" data-id="${esc(inv.id)}"><b dir="ltr">${esc(inv.no)}</b><small>${esc(c?.name || inv.cust?.name || '—')} · ${fmtDay(inv.issue)}</small></button>
+  const F = S.filters, q = norm(F.q), tab = INV_TABS.includes(S.invTab) ? S.invTab : 'motor';
+  const prbInv = (prbData()?.invoices || []).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)));
+  if (!prbData() && !P.loading && !P.error && S.store) loadPrb().then(() => { if (S.view === 'inv') drawInv(); });
+  const ri = k => S.invoices.filter(i => invKind(i) === k);
+  const counts = { motor: ri('motor').length, nonmotor: ri('nonmotor').length, prb: ri('prb').length + prbInv.length };
+  const tabs = $('#invTabs');
+  if (tabs) {
+    if (!tabs.childElementCount) tabs.innerHTML = '<span class="itabs-pill" aria-hidden="true"></span>' + INV_TABS.map(k => `<button role="tab" data-act="invlist-tab" data-v="${k}" ${k === 'prb' ? 'lang="th"' : ''}><span>${KIND_LABEL[k]}</span><i></i></button>`).join('');
+    for (const b of tabs.querySelectorAll('button')) {
+      const on = b.dataset.v === tab;
+      b.classList.toggle('on', on); b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1;
+      b.querySelector('i').textContent = num(counts[b.dataset.v]);
+    }
+    requestAnimationFrame(() => placeInvPill(tabs));
+  }
+  const hit = s => !q || norm(s).includes(q);
+  const riRows = ri(tab).filter(i => (!F.customer || i.customerId === F.customer) && (!F.inv || i.status === F.inv) && hit(`${i.no} ${i.cust?.name} ${cust(i.customerId)?.name || ''} ${i.veh?.plate}`));
+  const prbRowsL = tab === 'prb' && !F.customer ? prbInv.filter(i => (!F.inv || (i.status || 'unpaid') === F.inv) && hit(`${i.no} ${i.cust?.name || ''} ${(i.lines || []).map(l => l.plate).join(' ')}`)) : [];
+  let n = 0;
+  const row = (inv, prb) => {
+    const c = prb ? null : cust(inv.customerId), act = prb ? 'inv-prb-open' : 'open-invoice';
+    const who = prb ? inv.cust?.name : c?.name || inv.cust?.name;
+    const sub = [esc(who || '—'), fmtDay(inv.issue), prb ? t('sec.cnt.prb', { n: (inv.lines || []).length }) : inv.veh?.plate ? `<bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''].filter(Boolean).join(' · ');
+    return `<div class="erow card inv-row" style="--i:${Math.min(n++, 14)}">
+      <span class="ft ${prb ? 'prb' : ''}">${icon(prb ? 'shield' : 'invoice', 20)}</span>
+      <button class="emain" data-act="${act}" data-id="${esc(inv.id)}"><b dir="ltr">${esc(inv.no)}</b><small>${sub}</small></button>
       <span class="edate"><small>${t('inv.total')}</small><b class="amt">${baht(inv.t?.total || 0)}</b></span>
-      ${invPill(inv.status)}
-      <button class="icon-btn" data-act="open-invoice" data-id="${esc(inv.id)}" title="${t('inv.open')}">${icon('chev', 17)}</button>
-    </div>`;
-  }).join('') : `<div class="empty"><div class="gate-ico">${icon('invoice', 34)}</div><h3>${S.invoices.length ? t('inv.nomatch') : t('inv.none')}</h3><p>${S.invoices.length ? '' : t('inv.noneText')}</p></div>`;
+      ${prb ? (inv.status ? invPill(inv.status) : '') : invPill(inv.status)}
+      <button class="icon-btn" data-act="${act}" data-id="${esc(inv.id)}" title="${t('inv.open')}" aria-label="${t('inv.open')}">${icon('chev', 17)}</button></div>`;
+  };
+  const rows = riRows.map(i => row(i, false)).join('') + prbRowsL.map(i => row(i, true)).join('');
+  const empty = () => {
+    if (tab === 'prb') return `<div class="empty"><div class="gate-ico">${icon('shield', 34)}</div><h3>${t('inv.prbNone')}</h3><p>${t('inv.prbHint')}</p>
+      <div class="gate-actions"><button class="btn ghost" data-act="go" data-view="prb"><span lang="th">พ.ร.บ.</span></button></div></div>`;
+    if (tab === 'nonmotor' && !counts.nonmotor) return `<div class="empty"><div class="gate-ico">${icon('truck2', 34)}</div><h3>${t('inv.nmNone')}</h3><p>${t('inv.nmHint')}</p></div>`;
+    return `<div class="empty"><div class="gate-ico">${icon('invoice', 34)}</div><h3>${S.invoices.length ? t('inv.nomatch') : t('inv.none')}</h3><p>${S.invoices.length ? '' : t('inv.noneText')}</p></div>`;
+  };
+  el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
+}
+/** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
+function placeInvPill(bar) {
+  const on = bar.querySelector('button.on'), pill = bar.querySelector('.itabs-pill');
+  if (!on || !pill) return;
+  pill.style.width = `${on.offsetWidth}px`;
+  pill.style.transform = `translateX(${on.offsetLeft}px)`;
+  if (!bar.classList.contains('ready')) { void pill.offsetWidth; bar.classList.add('ready'); }   // the first placement never slides
 }
 
 /** v5.0: opens a page (and gives it its own address) */
 function goView(v) {
   if (!VIEWS[v]) v = 'dash';
   const from = S.view;
-  S.view = v; S.mobileDetail = false; closeSheet(); routeSet(); swapView(from);
+  closeViewer(true);
+  S.view = v; S.mobileDetail = false; S.secDetail = false; closeSheet(); routeSet(); swapView(from);
 }
-addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view && Object.hasOwn(VIEWS, v)) { const from = S.view; S.view = v; S.mobileDetail = false; closeSheet(); swapView(from); } });
+addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view && Object.hasOwn(VIEWS, v)) { const from = S.view; closeViewer(true); S.view = v; S.mobileDetail = false; S.secDetail = false; closeSheet(); swapView(from); } });
+// v5.2: a docked viewer whose column disappears (window made narrower) closes; it reopens full screen on the next View
+matchMedia('(min-width: 1180px)').addEventListener?.('change', e => { if (!e.matches && viewerDocked()) { closeViewer(true); markViewing(''); drawSection(false); } });
+// "Records & invoices" of the พ.ร.บ. page stays open / closed across re-renders
+document.addEventListener('toggle', e => { if (e.target.classList?.contains('sec-tools')) P.toolsOpen = e.target.open; }, true);
 
 /** Shows a customer's case file on the dashboard */
 function openCustomer(id, vid = '') {
@@ -1776,6 +2010,7 @@ async function openFile(id) {
         <label>${t('fl.type')}<select name="type" ${dis}>${Object.keys(TYPES).map(k => `<option value="${k}" ${k === f.type ? 'selected' : ''}>${typeLabel(k)}</option>`).join('')}</select></label>
         <label>${t('fl.expiry')}<input type="date" name="expiry" value="${esc(f.expiry || '')}" ${dis}></label>
       </div>
+      <div class="two">${ptypeFields(f, dis)}</div>
       <label>${t('fl.note')}<input name="note" value="${esc(f.note || '')}" maxlength="2000" placeholder="${ro ? '' : t('fl.note.ph')}" ${dis}></label>
     </form>`}`,
     foot: `<button type="button" class="icon-btn danger" data-act="del-file" data-need="edit" data-id="${esc(f.id)}" title="${t('btn.delete')}">${icon('trash', 17)}</button>
@@ -1795,9 +2030,17 @@ async function openFile(id) {
   // v4.5.1 security: a "PDF" is always shown from a blob typed as PDF, so a file of another type renamed to .pdf
   // (e.g. HTML) can never run inside the app; download / share still use the original blob
   cur.blob = blob; cur.url = objUrl(isPdf(f) && !isImage(f) ? new Blob([blob], { type: 'application/pdf' }) : blob);
-  pv.innerHTML = isImage(f) ? `<img src="${cur.url}" alt="${esc(f.name)}">`
-    : isPdf(f) ? `<iframe src="${cur.url}#toolbar=0" title="${esc(f.name)}"></iframe><button class="btn dark open-full" data-act="open-link" data-url="${cur.url}">${icon('external', 16)}<span>${t('fl.full')}</span></button>`
+  // v5.2: images and PDFs open in the app's own viewer (full quality, zoom, pages); the sheet shows a calm preview
+  pv.innerHTML = isImage(f) ? `<button class="pv-open" data-act="file-view" aria-label="${esc(t('sec.view') + ': ' + f.name)}"><img src="${cur.url}" alt="${esc(f.name)}"><span class="btn primary sm">${icon('eye', 16)}<span>${t('sec.view')}</span></span></button>`
+    : isPdf(f) ? `<button class="pv-open pv-pdf" data-act="file-view" aria-label="${esc(t('sec.view') + ': ' + f.name)}">${ftBadge(f, 34)}<b><bdi>${esc(f.name)}</bdi></b><small>${t('sec.viewHint')}</small><span class="btn primary">${icon('eye', 17)}<span>${t('sec.view')}</span></span></button>`
       : `<div class="nopv">${ftBadge(f, 30)}<p>${t('fl.noPreview')}</p></div>`;
+}
+/** v5.2 insurance type of a file: automatic from its folder ('' = no tag) or chosen; Non-Motor kind likewise */
+function ptypeFields(f, dis) {
+  const autoK = kindOf({ ...f, ptype: '' }), autoN = nmKindOf({ ...f, ptype: 'nonmotor', nmtype: '' });
+  const kOpts = opt('', t('fl.ptypeAuto', { x: autoK ? KIND_LABEL[autoK] : t('fl.ptypeNone') }), f.ptype || '') + ['motor', 'nonmotor', 'prb'].map(k => opt(k, KIND_LABEL[k], f.ptype || '')).join('');
+  const nOpts = opt('', t('fl.ptypeAuto', { x: t('nm.' + autoN) }), f.nmtype || '') + NMTYPES.map(k => opt(k, t('nm.' + k), f.nmtype || '')).join('');
+  return `<label>${t('fl.ptype')}<select name="ptype" ${dis}>${kOpts}</select></label><label>${t('fl.nmtype')}<select name="nmtype" ${dis}>${nOpts}</select></label>`;
 }
 /** v4: the 9 folders a file can go into */
 function slotPicker(cur) {
@@ -1836,6 +2079,7 @@ async function shareLink(f) {
   else linkSheet(link);
 }
 function linkSheet(link) {
+  if (viewerOpen() && !viewerDocked()) closeViewer();   // v5.2: never under the full-screen viewer
   sheet({ title: t('sh.title'), cls: 'small', body: `<p class="sh-text">${t('sh.manual')}</p><div class="form"><label class="fld"><input id="shLink" value="${esc(link)}" readonly dir="ltr"></label></div><p class="muted">${t('sh.note')}</p>`,
     foot: `<span class="sp"></span><button class="btn ghost" data-act="close-sheet">${t('btn.close')}</button><button class="btn primary" data-act="copy-link">${icon('link', 17)}<span>${t('sh.copyBtn')}</span></button>` });
 }
@@ -2804,19 +3048,19 @@ function prbTable(rows, selectable = false) {
   const totals = prbTotals(rows), cols = ['prbNo', 'plate', 'model', 'vin', 'start', 'end', 'netPremium', 'stamps', 'vat', 'total'];
   return `<div class="prb-wrap prb-cards" tabindex="0" role="region" aria-label="${esc(t('prb.records'))}"><table class="prb-table"><thead><tr>${selectable ? `<th><input type="checkbox" data-prb-all aria-label="${esc(t('prb.selectAll'))}" ${rows.length && rows.every(r => P.selected.has(r.id)) ? 'checked' : ''} ${rows.length ? '' : 'disabled'}></th>` : ''}${cols.map(k => `<th scope="col">${esc(t('prb.' + k))}</th>`).join('')}<th scope="col">${t('prb.status')}</th></tr></thead><tbody>${rows.map((r, i) => `<tr>${selectable ? `<td class="c-sel"><input type="checkbox" data-prb-select="${esc(r.id)}" aria-label="${esc(t('prb.select') + ' ' + (r.prbNo || r.plate || r.name))}" ${P.selected.has(r.id) ? 'checked' : ''}></td>` : ''}<td class="c-no" data-l="${esc(t('prb.prbNo'))}">${r.id ? `<button class="link prb-open" data-act="prb-open" data-id="${esc(r.id)}">${esc(r.prbNo || '—')}</button>` : esc(r.prbNo || '—')}</td><td data-l="${esc(t('prb.plate'))}">${esc(r.plate || '—')}</td><td data-l="${esc(t('prb.model'))}">${esc(r.model || r.brand || '—')}</td><td data-l="${esc(t('prb.vin'))}"><bdi dir="ltr">${esc(r.vin || '—')}</bdi></td><td data-l="${esc(t('prb.start'))}">${esc(fmtDay(r.start))}</td><td data-l="${esc(t('prb.end'))}">${esc(fmtDay(r.end))}</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals.lines[i][k])}</td>`).join('')}<td class="c-st">${stPill(prbStatus(r))}</td></tr>`).join('')}</tbody><tfoot><tr><td class="c-sum" colspan="${selectable ? 7 : 6}">${t('prb.total')} (${num(rows.length)})</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals[k])}</td>`).join('')}<td class="c-st"></td></tr></tfoot></table></div>`;
 }
+/** v5.2: the พ.ร.บ. page is a section page (drawSection); the records table, invoices and tools of the chosen insured
+ *  stay below its policy cards ("Records & invoices"), with the same actions as before. */
 function drawPrb() {
-  const el = $('#prbView'); if (!el) return;
   if (P.store && P.store !== S.store) resetPrb();
-  if (!P.data) {
-    el.innerHTML = `<div class="set-card">${P.error ? `${t('prb.loadError')} ${prbButton('prb-refresh', 'prb.retry')}` : `<span class="spin sm"></span> ${t('team.loading')}`}</div>`;
-    if (!P.loading && !P.error) loadPrb();
-    return;
-  }
-  const d = P.data, ins = d.insured.find(i => i.id === P.insured), rows = prbRows();
+  if (SEC_VIEWS.has(S.view)) drawSection(false);
+}
+function prbToolsHtml() {
+  const d = P.data; if (!d) return '';
+  const ins = d.insured.find(i => i.id === P.insured), rows = prbRows();
   const insRows = d.rows.filter(r => r.insuredId === P.insured), invoices = d.invoices.filter(i => i.insuredId === P.insured);
   const trashIns = ins && canEdit() && !insRows.length && !invoices.length ? prbButton('prb-trash-insured', 'prb.trashInsured', ins.id, 'danger-ghost sm') : '';
   const rstSeq = isAdmin() && !d.invoices.length ? prbButton('prb-seq-reset', 'prb.seqReset') : '';
-  el.innerHTML = `<div class="prb-layout"><aside class="panel prb-insured" data-glass="3"><h2>${t('prb.insured')}</h2>${d.insured.map(i => `<button class="prb-ins ${P.insured === i.id ? 'on' : ''}" data-act="prb-insured" data-id="${esc(i.id)}" aria-pressed="${P.insured === i.id}"><span>${esc(i.name)}</span><small>${num(d.rows.filter(r => r.insuredId === i.id).length)}</small></button>`).join('') || `<p>${t('prb.empty')}</p>`}</aside><section class="prb-detail"><div class="prb-toolbar"><div><h2>${esc(ins?.name || t('prb.title'))}</h2><p>${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p></div>${trashIns}${prbButton('prb-refresh', 'prb.refresh')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows, canEdit())}</div><div class="prb-toolbar" id="prbSelection">${prbSelection()}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></section></div>`;
+  return `<div class="prb-detail"><div class="prb-toolbar"><p class="muted">${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p><span class="sp"></span>${trashIns}${prbButton('prb-refresh', 'prb.refresh', '', 'ghost sm')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows, canEdit())}</div><div class="prb-toolbar" id="prbSelection">${prbSelection()}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></div>`;
 }
 function prbSelection() {
   return canEdit() ? `<span>${t('prb.selected', { n: P.selected.size })}</span><button class="btn primary" data-act="prb-invoice" ${P.selected.size ? '' : 'disabled'}>${t('inv.create')}</button>${prbButton('prb-clear', 'f.clear')}` : '';
@@ -3269,6 +3513,7 @@ const ACT = {
     if (P.store !== S.store) resetPrb();
     P.data = S.prbDash; P.store = S.store; P.insured = el.dataset.id;
     P.q = ''; P.status = ''; P.selected.clear();
+    S.sec.prb.sel = 'i:' + el.dataset.id; S.sec.prb.q = ''; S.secDetail = true;
     S.view = 'prb'; closeSheet(); mount(); routeSet();
   },
   go(el) { goView(el.dataset.view); },
@@ -3309,6 +3554,26 @@ const ACT = {
   },
   /* v5.1: customer-level folders, status chips of the customers panel, "…" menu of the case file */
   cslot(el) { const s = el.dataset.slot; S.openCslot = S.openCslot === s ? '' : s; drawPanel(false); loadThumbs(); },
+  /* v5.2 section pages */
+  'sec-pick'(el) {
+    const kind = $('#sec')?.dataset.kind; if (!kind) return;
+    if (S.sec[kind].sel !== el.dataset.key && viewerOpen()) { closeViewer(true); markViewing(''); }   // the viewer shows only the chosen person's files
+    S.sec[kind].sel = el.dataset.key; S.secDetail = true;
+    if (kind === 'prb' && el.dataset.key.startsWith('i:')) { P.insured = el.dataset.key.slice(2); P.selected.clear(); P.q = ''; P.status = ''; }
+    drawSection(true);
+    if (narrow()) scrollTo({ top: 0 }); else $('#secMain')?.scrollIntoView({ block: 'nearest' });
+  },
+  'sec-back'() { S.secDetail = false; drawSection(false); if (narrow()) scrollTo({ top: 0 }); },
+  'sec-nm'(el) { S.sec.nonmotor.nm = NMTYPES.includes(el.dataset.v) ? el.dataset.v : ''; if (viewerOpen()) { closeViewer(true); markViewing(''); } drawSection(true); },
+  'sec-view'(el) { secView(el.dataset.id); },
+  'file-view'() {
+    const f = cur?.f, blob = cur?.blob; if (!f || !blob) return;
+    const store = S.store;
+    openViewer({ items: [fileItem(f)], index: 0, load: () => Promise.resolve(blob),
+      share: store.kind === 'cloud' && canEdit() ? it => run(() => shareLink(S.files.find(x => x.id === it.id) || f)) : null });
+  },
+  'invlist-tab'(el) { S.invTab = INV_TABS.includes(el.dataset.v) ? el.dataset.v : 'motor'; drawInv(); },
+  async 'inv-prb-open'(el) { if (!P.data) await loadPrb(); if (P.data) prbInvoiceOpen(el.dataset.id); },
   'cust-status'(el) { S.filters.status = ['soon', 'expired'].includes(el.dataset.v) ? el.dataset.v : ''; drawPanel(true); },
   'cf-more': caseMoreSheet,
   'veh-slot'(el) {
@@ -3569,8 +3834,10 @@ document.addEventListener('submit', e => {
       else if (kind === 'file') {
         const d = Object.fromEntries(new FormData(form));
         const f = S.files.find(x => x.id === form.dataset.id);
-        await S.store.updateFile({ ...f, name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: d.note.trim() });
-        closeSheet(); await reload(); toast(t('t.saved'));
+        const r = await S.store.updateFile({ ...f, name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: d.note.trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' });
+        // a backend before Version 21 saves the rest but not the insurance type: say so instead of "Saved"
+        const lost = (d.ptype || d.nmtype || f.ptype || f.nmtype) && r && typeof r === 'object' && !('ptype' in r);
+        closeSheet(); await reload(); toast(t(lost ? 'fl.tagsOld' : 't.saved'), lost ? 'err' : '');
       }
     } finally { if (btn?.isConnected) btn.disabled = false; }
   });
@@ -3600,6 +3867,10 @@ document.addEventListener('input', e => {
     P.q = el.value; $('#prbRows').innerHTML = prbTable(prbRows(), canEdit()); return;
   }
   if (el.id === 'prbStatus') { P.status = el.value; drawPrb(); return; }
+  if (el.id === 'secQ') {   // v5.2: only the list and the chosen person change; the box keeps focus
+    const kind = $('#sec')?.dataset.kind; if (!kind) return;
+    S.sec[kind].q = el.value; clearTimeout(qT); qT = setTimeout(() => drawSection(false), 120); return;
+  }
   if (el.id === 'langSel') changeLang(el.value);
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
@@ -3729,7 +4000,7 @@ addEventListener('paste', e => {
 
 addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !S.gate) { e.preventDefault(); assistantSheet(); }
-  if (e.key === 'Escape') closeSheet();
+  if (e.key === 'Escape' && !e.defaultPrevented) closeSheet();   // v5.2: Esc in the viewer closes only the viewer
 });
 addEventListener('resize', syncChrome);
 document.addEventListener('error', e => { const img = e.target; if (img.matches?.('img.th')) img.outerHTML = `<span class="ft">${icon(img.dataset.ic || 'file', 26)}</span>`; }, true);

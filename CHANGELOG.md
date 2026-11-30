@@ -1,5 +1,33 @@
 # Changelog
 
+## v5.2.0 (2026-11-30) — section pages and inline viewer
+
+- **Motor / Non-Motor / พ.ร.บ.** (`#motor`, `#nonmotor`, `#prb`): numbered people list with search, Non-Motor chips
+  per policy kind → policy cards → View. Desktop ≥1180 px: viewer docked in a third column; smaller: full screen.
+  Phone: list screen → detail screen with Back. Demo data includes Non-Motor samples.
+- **Optional insurance tags**: `ptype` (`motor|nonmotor|prb`) and `nmtype` (`carrier|cargo|fire|pa|liability|other`),
+  edited through "Insurance type" / "Kind of Non-Motor policy" in the file sheet. Without tags, vehicle folders
+  1 / 2 / 3 mean Motor / Non-Motor carrier / พ.ร.บ., customer `nm` means Non-Motor other, and v3 `policy` folder +
+  type `policy` means Motor (`kindOf` / `nmKindOf` in `js/sections.js`). Existing files are never automatically re-tagged.
+- **พ.ร.บ.** shows insured rows and customers' vehicle-folder-3 files read only (never moved or copied); a customer
+  with the same name as an insured shares one entry. The chosen insured's old table, invoice creation, share and delete
+  tools stay under **Records & invoices**.
+- **Invoices & Receipts**: existing RI and PRB invoices under Motor / Non-Motor / พ.ร.บ. tabs (`invKind`: read-only
+  policy-class / item-line classification; PRB invoices always พ.ร.บ.). Creation unchanged; no quotations, receipts or
+  instalments. **Payment**: "Coming soon".
+- **Viewer** (`js/viewer.js`): pdf.js **4.10.38** from cdnjs with SHA-384 fetch integrity (`PDFJS_SRI`); blob module
+  and module worker via `workerPort`, `Promise.withResolvers` polyfill, eval and XFA disabled. PDF pages at device pixel
+  ratio (canvas capped at 16 M pixels), page navigation, button / pinch / ctrl+wheel / double-tap zoom, swipe / arrows
+  between a person's files; images at full resolution. Backend `getFile` / `prbGetFile`, memory only, file object URLs
+  revoked; SW never caches cdnjs or customer files. Browser PDF fallback uses an `application/pdf` blob. Copy share link
+  kept (`shareFile` / `prbShare`, cloud + editor); phone Back closes the full-screen viewer.
+- **Backend Version 21 (pending deploy)**: `upload` writes valid tags only; `updateFile` changes them only when sent
+  ('' removes them for folder fallback), never on invoices; `toFile` returns them. Same deployment / URL, no new scopes.
+  v5.1.3 works with Version 21; v5.2 works with Version 20 using folder fallback, so frontend can go first.
+  Rollback: `v5.1.3-stable` (create on `main` before merge) + Version 20.
+- `APP_VERSION` **5.2.0**, SW cache `bimeyar-v5.2.0`; shell adds `js/sections.js` and `js/viewer.js`.
+  Tests: `node tests/sections.test.mjs` (classification, grouping and backend tag persistence / compatibility).
+
 ## v5.1.1 (2026-11-30) — photo wallpapers
 
 - The owner's photos in `assets/wallpapers/` are built-in wallpapers next to the generated ones: **Sky, Meadow, Moss
