@@ -169,19 +169,19 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script **Version 21** = v5.2.0 (pending deploy; optional insurance type tags), same `/exec` URL.
-  Live until deployed: **Version 20** (v5.1.1, deployed 30 Nov 2026 14:55). Roll back: Manage deployments → edit →
-  choose **Version 20**. Version 21 works with v5.1.3 (it never sends `ptype` / `nmtype`); v5.2 also works with
-  Version 20 (tags are not saved / returned, types come from folders), so frontend can go first.
+- **Backend**: Apps Script deployment **Version 21** (v5.2.0 sections + viewer, optional insurance type tags; deployed
+  30 Nov 2026 21:19), same `/exec` URL. Roll back: Manage deployments → edit → choose **Version 20** (v5.1.1; v5.2 works
+  with it, the type tags are then not saved). `backend/Code.gs` on `main` must stay identical to Version 21 (compare before
+  the next backend deploy).
   Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
   Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
   Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: v5.2.0 pending merge (`APP_VERSION` 5.2.0, SW cache `bimeyar-v5.2.0`; shell adds `js/sections.js`
-  and `js/viewer.js`). Rollback: tag **`v5.1.3-stable`** (create on `main` before merge) + backend **Version 20**.
-  Live until merged: `main` = v5.1.3 (PR #28). Before the v5 redesign: tag **`v4.10.0-stable`** + backend Version 19.
+- **Frontend**: `main` = v5.2.0 (`APP_VERSION` 5.2.0, SW cache `bimeyar-v5.2.0`; PR #29, shell adds `js/sections.js` and
+  `js/viewer.js`). Rollback: tag **`v5.1.3-stable`** (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.
+  Before the v5 redesign: tag **`v4.10.0-stable`** + backend Version 19. `v5.1.1-stable` = v5.1.1.
   Older rollback tags of `main`:
   `v4.9.0-stable` (= v4.9.0), `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
   `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
