@@ -78,6 +78,9 @@ export async function seedDemo(store, lang = 'en') {
     const photo = picture('Car photo', 190 + i * 30);
     await put(v, '5.3', photo.blob, { ext: '.svg', type: 'car', thumb: photo.thumb, createdAt: ago(Math.max(0, p.d - 20)) });
     if (i % 2 === 0) await put(v, '5.4', tinyPdf('Transfer slip'), { ext: '.pdf', type: 'payment', createdAt: ago(Math.max(0, p.d - 45)) });
+    // v5.2 Non-Motor samples: a carrier's liability policy in the vehicle's folder 2, a fire policy at customer level
+    if (i % 2 === 0) await put(v, '2', tinyPdf("Carrier's liability policy"), { ext: '.pdf', type: 'policy', expiry: inDays(p.exp + 20), createdAt: ago(p.d - 3) });
+    if (i === 0 || i === 3) await store.addFile(tinyPdf('Fire insurance policy'), { customerId: c.id, cslot: 'nm', nmtype: 'fire', ptype: 'nonmotor', name: `${c.name} - Fire.pdf`, type: 'policy', note: '', expiry: inDays(200 + i), demo: true, createdAt: ago(10) });
     if (i === 0) {
       // two more vehicles: one in the same month, one in another month
       const v2 = await store.saveVehicle({ customerId: c.id, ym: v.ym, plate: p.plate.replace(/\d$/, d => String((+d + 1) % 10)), model: p.car, insurer: 'Demo Insurance', policyStart: start, policyExpiry: inDays(p.exp) });

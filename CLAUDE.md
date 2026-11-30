@@ -75,6 +75,20 @@ to a production system. Talk to the owner (Pejman) in Persian.
   `upload` / `moveFile` with `cslot` (customer verified before the lock). Files there carry `cslot` in `list`; never an
   invoice; `moveNew` and `aiEditApply` never move them; `moveFile` writes no description (the restore tool reads
   "Moved from:" lines). Old ID / certificate files stay where they are (5.5 etc.); the user may move single files.
+  **Sections (v5.2)**: `js/sections.js` (`kindOf` / `nmKindOf`, pure and tested) reads optional file tags
+  `appProperties.ptype` = `motor|nonmotor|prb`, `nmtype` = `carrier|cargo|fire|pa|liability|other`. Without tags:
+  vehicle folders 1 / 2 / 3 = Motor / Non-Motor carrier / พ.ร.บ.; customer `nm` = Non-Motor other; v3 `policy`
+  folder + type `policy` = Motor. Existing files are never automatically re-tagged. `upload` writes only valid tags;
+  `updateFile` changes them only when sent ('' removes the tag = folder fallback), never on invoices; `toFile` returns
+  them. File sheet: "Insurance type" / "Kind of Non-Motor policy". The พ.ร.บ. page combines insured rows and customers'
+  folder-3 files read only (never moved or copied); matching insured/customer names share one entry. "Records & invoices"
+  keeps the chosen insured's existing tools. `invKind` classifies RI invoices read only by policy class / item lines;
+  PRB invoices always use the พ.ร.บ. tab. `js/viewer.js`: pdf.js **4.10.38** from cdnjs, SHA-384 fetch `integrity`
+  (`PDFJS_SRI`), blob module + module worker via `workerPort`, `Promise.withResolvers` polyfill, `isEvalSupported:false`,
+  `enableXfa:false`; DPR rendering (16 M pixel canvas cap), page / file navigation and zoom; full-resolution images.
+  Files use `getFile` / `prbGetFile`, memory only, file object URLs revoked; nothing saved on the device. The SW never
+  caches cdnjs or customer files. Fallback: browser PDF view of an `application/pdf` blob. Copy share link uses
+  `shareFile` / `prbShare` (cloud + editor); phone Back closes the full-screen viewer.
   **v5.0 display settings + background photo**: `PREF_LISTS` (old keys kept) += `theme`, `scheme`, `wall`, `gq`, `gtint`
   and accent `lime`; `PREF_NUMS` = glass values clamped on the server (same lists in `js/appearance.js`, tested).
   A person's own background photo lives ONLY in root → "_app" → "backgrounds" (`bimeyar = 'backgrounds'`, made by the
@@ -155,18 +169,19 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **Backend**: Apps Script deployment **Version 20** (v5.1.1 new design + backgrounds + customer folders, deployed
-  30 Nov 2026 14:55), same `/exec` URL. Roll back: Manage deployments → edit → choose **Version 19** (v4.10.0; roll back
-  the frontend to `v4.10.0-stable` together with it). `backend/Code.gs` on `main` must stay identical to Version 20
-  (compare before the next backend deploy). Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device
-  sessions), Version 17 = v4.7.x.
+- **Backend**: Apps Script **Version 21** = v5.2.0 (pending deploy; optional insurance type tags), same `/exec` URL.
+  Live until deployed: **Version 20** (v5.1.1, deployed 30 Nov 2026 14:55). Roll back: Manage deployments → edit →
+  choose **Version 20**. Version 21 works with v5.1.3 (it never sends `ptype` / `nmtype`); v5.2 also works with
+  Version 20 (tags are not saved / returned, types come from folders), so frontend can go first.
+  Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
   Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
   Quick AI rollback without a deployment: delete Script property `CLAUDE_API_KEY` (Gemini is used at once).
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.1.1 (`APP_VERSION` 5.1.1, SW cache `bimeyar-v5.1.1`, tag `v5.1.1`; PR #26 = v5.0.0 +
-  v5.1.0 + v5.1.1). Rollback: tag **`v4.10.0-stable`** (= v4.10.0, before the v5 redesign) + backend Version 19.
+- **Frontend**: v5.2.0 pending merge (`APP_VERSION` 5.2.0, SW cache `bimeyar-v5.2.0`; shell adds `js/sections.js`
+  and `js/viewer.js`). Rollback: tag **`v5.1.3-stable`** (create on `main` before merge) + backend **Version 20**.
+  Live until merged: `main` = v5.1.3 (PR #28). Before the v5 redesign: tag **`v4.10.0-stable`** + backend Version 19.
   Older rollback tags of `main`:
   `v4.9.0-stable` (= v4.9.0), `v4.8.0-stable` (= v4.8.0), `v4.7.2-stable` (= v4.7.2), `v4.7.1-stable` (= v4.7.1), `v4.7.0-stable`, `v4.6.0-stable`, `v4.5.4-stable`, `v4.5.3-stable`, `v4.5.2-pre-fix`,
   `v4.5.1-pre-acc`, `v4.5.0-pre-fix`, `v4.4.1-pre-prb`, `v4.4.0-pre-v4.4.1`. The git history was rewritten on 2026-11-23 to remove real
@@ -179,7 +194,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
+- Tests: `node tests/sections.test.mjs` (v5.2 classification + backend tags), `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)
@@ -211,6 +226,9 @@ to a production system. Talk to the owner (Pejman) in Persian.
   language; the selection slides (`js/tabslide.js`, section 1.3b of the plan). v5.1.3: a ResizeObserver call while the
   pill moves only retargets it (`resizeInstant`); a click right after the bar resized used to snap it. Reduced motion =
   a 150 ms ease (`motionFor`), never a jump; only the first appearance snaps.
+- **Section pages (v5.2)** (`design-ref/4-motor-desktop.png`): Motor / Non-Motor / พ.ร.บ. numbered people list with
+  search (Non-Motor chips per `nmtype`) → policy cards → View. Desktop ≥1180 px: viewer in a third column; smaller:
+  full-screen viewer. Phone: list screen → detail screen with Back.
 - **Page change (v5.1.3)**: `goView` / popstate → `swapView`: old page fades out 90 ms, new one fades / slides in 210 ms
   by 8 px from the side of the chosen tab (`js/motion.js`, RTL mirrored; reduced motion = fade). Only `#view` is
   animated (Web Animations, transform + opacity); `mount(true)` skips the staggered `.enter` entrance.

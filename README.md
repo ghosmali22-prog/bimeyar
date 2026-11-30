@@ -28,6 +28,15 @@ It installs on an iPhone like a normal app (PWA) and works in **English**, **Tha
   (ID card, company certificate, Non‑Motor of the customer, Drive folder `00 เอกสารลูกค้า`), vehicles filtered by month,
   the open vehicle highlighted with its folder grid (green = has files).
 
+## New in v5.2: sections and file viewer
+
+- **Motor / Non-Motor / พ.ร.บ.**: searchable people lists → policy cards → View, with Non-Motor kind filters.
+  Viewer in a third column on desktop ≥1180 px; full screen on smaller screens; phone list → detail with Back.
+- PDFs and full-resolution images with zoom, page / file navigation and copy share link; viewed files stay in memory.
+- พ.ร.บ. includes customers' folder-3 files read only; existing insured tools stay under **Records & invoices**.
+- **Invoices & Receipts** groups existing RI / PRB invoices by insurance type; invoice creation is unchanged.
+  Payment is **Coming soon**; quotations, receipts and instalments are not added.
+
 ## What it does (v4)
 
 - **Customers**: cards with a status badge (Active / Expiring within 30 days / Expired / Not set), search by name,

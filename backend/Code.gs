@@ -443,12 +443,15 @@ const ACTIONS = {
       }
       name = uniqueName(name, siblingNames(parent));   // never the same name twice in a folder: " (2)", " (3)"…
       const blob = Utilities.newBlob(bytes, mime, name);
+      const props = {
+        bimeyar: 'item', kind: 'file', type: type(m.type), expiry: date(m.expiry),
+        by: user.email.slice(0, 100), at: new Date().toISOString(),
+      };
+      if (ptypeOf(m.ptype)) props.ptype = ptypeOf(m.ptype);      // v5.2, optional
+      if (nmtypeOf(m.nmtype)) props.nmtype = nmtypeOf(m.nmtype);
       const f0 = Drive.Files.create({
         name, mimeType: mime, parents: [parent], description: descJoin(clean(m.note, 2000), orig ? [ORIG + orig] : []),
-        appProperties: {
-          bimeyar: 'item', kind: 'file', type: type(m.type), expiry: date(m.expiry),
-          by: user.email.slice(0, 100), at: new Date().toISOString(),
-        },
+        appProperties: props,
       }, blob, { fields: FIELDS });
       return toFileOf(settleName(f0, parent), own);
     },
@@ -461,9 +464,14 @@ const ACTIONS = {
       const m = assertFile(f.id);
       const own = ownerOf(m);
       const res = { name: clean(f.name, 200) || undefined, appProperties: { type: type(f.type), expiry: date(f.expiry) } };
+      const isInv = !!(m.appProperties && m.appProperties.kind === 'invoice');
+      // v5.2: the insurance type tags change only when the app sends them ('' removes the tag = type from the folder
+      // again); older apps never send them, so their saves keep the tags. Never on an invoice.
+      if (!isInv && f.ptype !== undefined) res.appProperties.ptype = ptypeOf(f.ptype) || null;
+      if (!isInv && f.nmtype !== undefined) res.appProperties.nmtype = nmtypeOf(f.nmtype) || null;
       // An invoice keeps its data in the description; never overwrite it with a note.
       // The original-name / rename lines of the description are kept (the app shows only the note).
-      if (!(m.appProperties && m.appProperties.kind === 'invoice')) {
+      if (!isInv) {
         res.description = descJoin(clean(f.note, 2000), descSplit(Drive.Files.get(f.id, { fields: 'description' }).description).meta);
       }
       return toFileOf(Drive.Files.update(res, f.id, null, { fields: FIELDS }), own);
@@ -1825,6 +1833,7 @@ function toFile(x, customerId, slot, vehicleId, vslot, cslot) {
     vehicleId: vehicleId || '', vslot: vslot || '',                       // v4
     cslot: cslot || '',
     aib: ap.aib || '',                                                    // v4.3: last "Edit with AI" batch
+    ptype: ptypeOf(ap.ptype), nmtype: nmtypeOf(ap.nmtype),                // v5.2, optional ('' = from the folder)
   };
 }
 
@@ -2927,6 +2936,14 @@ function clean(s, max) {
   return String(s == null ? '' : s).replace(/\r\n?/g, '\n').replace(re, ' ').trim().slice(0, max);
 }
 function type(t) { return ['policy', 'car', 'id', 'claim', 'payment', 'other'].indexOf(t) >= 0 ? t : 'other'; }
+/**
+ * v5.2 optional insurance type of a file (additive tags; files without them get their type from their folder in the
+ * app). ptype = motor | nonmotor | prb, nmtype = kind of Non-Motor policy. Anything else = '' (tag not written).
+ */
+const PTYPES = ['motor', 'nonmotor', 'prb'];
+const NMTYPES = ['carrier', 'cargo', 'fire', 'pa', 'liability', 'other'];
+function ptypeOf(v) { return PTYPES.indexOf(v) >= 0 ? v : ''; }
+function nmtypeOf(v) { return NMTYPES.indexOf(v) >= 0 ? v : ''; }
 function date(d) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) return '';
   const x = new Date(d + 'T12:00:00Z');
