@@ -18,6 +18,7 @@ import * as look from './appearance.js';
 import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll } from './dash.js';
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
+import { viewDir, pageFrames } from './motion.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -306,17 +307,45 @@ const VIEWS = {
 };
 
 let enterT;
-function mount() {
+/** Renders the current page. swap = a page change animated by swapView (no staggered entrance on top of it). */
+function mount(swap = false) {
   const v = $('#view');
   v.innerHTML = S.gate ? gateHtml() : VIEWS[S.view]();
-  v.className = 'enter';
+  clearTimeout(enterT);
+  v.className = swap ? '' : 'enter';
   document.body.classList.toggle('gated', !!S.gate);
   if (S.gate === 'signin' || S.gate === 'expired') auth.button($('#gbtn'), lang).catch(() => { });
   if (S.gate === 'unlock' || S.gate === 'setpin') setTimeout(() => $('.gate-form input[type=password]')?.focus({ preventScroll: true }), 60);
-  if (!S.gate) drawAll(true);
+  if (!S.gate) drawAll(!swap);
   syncChrome();
-  clearTimeout(enterT);
-  enterT = setTimeout(() => v.classList.remove('enter'), 1700);
+  if (!swap) enterT = setTimeout(() => v.classList.remove('enter'), 1700);
+}
+/**
+ * v5.1.3 page change: the tabs move at once, the old page fades out (90 ms), the new one fades / slides in (210 ms)
+ * from the side of the chosen tab (js/motion.js). Only #view is animated; the glass follows (opacity + position).
+ */
+let swapN = 0;
+function swapView(from) {
+  const el = $('#view'), n = ++swapN;
+  const running = el.getAnimations?.() || [];
+  if (from === S.view || S.gate || !el.childElementCount || !el.animate) {
+    for (const a of running) a.cancel();
+    mount(); scrollTo({ top: 0, behavior: from === S.view ? 'smooth' : 'auto' }); return;
+  }
+  syncChrome();   // the tab pill starts sliding with the click
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const p = pageFrames(viewDir(from, S.view, document.documentElement.dir === 'rtl'), reduced);
+  const enter = () => {
+    mount(true);
+    scrollTo({ top: 0 });   // while the page is invisible
+    for (const a of el.getAnimations()) a.cancel();
+    el.animate(p.in.frames, { duration: p.in.ms, easing: p.in.easing });
+    glass.invalidate(p.in.ms + 120);
+  };
+  if (running.length) return enter();   // a quick second tap: no second fade-out, the new page comes in at once
+  const out = el.animate(p.out.frames, { duration: p.out.ms, easing: p.out.easing, fill: 'forwards' });
+  glass.invalidate(p.out.ms + p.in.ms + 120);
+  out.finished.then(() => { if (n === swapN) enter(); }, () => { });   // cancelled / superseded: the newer swap renders
 }
 function drawAll(anim) {
   if (S.gate || !S.store) return;
@@ -465,12 +494,17 @@ function lookControls() {
     ${segRow('fs', ['s', 'm', 'l', 'xl'], 'look.fs')}
     ${segRow('density', look.PREF_LISTS.density, 'look.density')}</div>
   <h3 class="set-sec">${t('gl.title')}</h3>
-  <div class="set-card">
+  <div class="set-card gl-card">
+    <div class="gp" aria-hidden="true"><div class="gp-stage" id="gpStage">
+      <span class="gp-shape gp-pill"><i class="gp-dot"></i><b>${t('gl.preview')}</b></span>
+      <span class="gp-shape gp-btn">${icon('sliders', 20)}</span>
+      <span class="gp-shape gp-card"><i></i><i></i><i></i></span>
+    </div></div>
     ${segRow('gq', look.PREF_LISTS.gq, 'gl.quality', v => t('gl.q.' + v))}
     <span class="set-note">${t(glass.hasWebGL() ? 'gl.qNote' : 'gl.noWebgl')}</span>
     ${segRow('gtint', look.PREF_LISTS.gtint, 'gl.tint', v => t('gl.tint.' + v))}
     <div class="gl-ctls">${look.GLASS_KEYS.map(k => { const [min, max] = look.PREF_NUMS[k]; return `<label class="gl-ctl"><span>${t('gl.' + k)}</span><output id="go-${k}">${glassVal(k, p[k])}</output><input type="range" dir="ltr" min="${min}" max="${max}" step="1" value="${p[k]}" data-gk="${k}"></label>`; }).join('')}</div>
-    <div class="sh-actions"><span class="sp"></span><button class="btn ghost sm" data-act="look-glass-reset">${icon('history', 15)}<span>${t('gl.reset')}</span></button></div></div>
+    <div class="sh-actions gl-presets" role="group" aria-label="${esc(t('gl.presets'))}">${Object.keys(look.GLASS_PRESETS).map(k => `<button class="gp-chip ${look.glassPresetOf(p) === k ? 'on' : ''}" data-act="look-glass-preset" data-v="${k}" aria-pressed="${look.glassPresetOf(p) === k}">${t('gl.p.' + k)}</button>`).join('')}<span class="sp"></span><button class="btn ghost sm" data-act="look-glass-reset">${icon('history', 15)}<span>${t('gl.reset')}</span></button></div></div>
   <h3 class="set-sec">${t('bg.title')}</h3>
   <div class="set-card">
     <div class="walls" role="group" aria-label="${esc(t('bg.title'))}">
@@ -493,14 +527,14 @@ function drawWallPreviews() {
   const scheme = look.schemeOf(S.look);
   for (const cv of $$('canvas[data-wall]')) look.drawWall(cv, { id: cv.dataset.wall, scheme, photo: cv.dataset.wall === 'photo' ? BG.img : null, dpr: .4 });
 }
-let lookTimer = 0;
+let lookTimer = 0, lookRaf = 0;
 function saveLookSoon() {
   clearTimeout(lookTimer);
   const store = S.store;
   if (store?.prefsSave && S.mode === 'cloud' && !S.gate) lookTimer = setTimeout(() => store.prefsSave(S.look).then(() => toast(t('look.saved'))).catch(handleError), 900);
 }
 function setLook(p, redraw = true) {
-  S.look = look.cleanPrefs(p);
+  S.look = look.markV5(p);   // v5.1.2: everything saved from Settings carries the v5 marker (the accent is then kept)
   applyLook();
   if (redraw && $('.sheet [data-act="look"]')) settingsSheet();
   saveLookSoon();
@@ -508,7 +542,8 @@ function setLook(p, redraw = true) {
 function syncPrefs(store) {
   store.prefsGet?.().then(p => {
     if (store !== S.store) return;
-    const c = look.cleanPrefs(p);
+    const { prefs: c, changed } = look.migratePrefs(p);   // v5.1.2: a v4 accent is dropped once and saved once
+    if (changed && store.prefsSave && S.mode === 'cloud' && !S.gate) store.prefsSave(c).catch(() => { });
     if (c.wall === 'photo') loadBg(store);
     if (JSON.stringify(c) === JSON.stringify(S.look)) return;
     S.look = c; applyLook();
@@ -855,6 +890,18 @@ function slotBtn(v, s, files, open) {
   return `<button class="vslot ${open ? 'on' : ''} ${n ? 'has' : ''} ${s.in ? 'sub' : ''}" data-act="veh-slot" data-veh="${esc(v.id)}" data-slot="${s.id}" aria-expanded="${open}">
     <span class="fico">${icon(s.icon, 15)}</span><b>${iso(s.th)}</b><em class="cnt">${num(n)}</em></button>`;
 }
+/** v5.1.3: the long / rare vehicle fields stay in the "Details" expander; the key ones are shown by vehKey. */
+const VEH_MORE = ['vin', 'engineNo', 'year', 'color', 'body', 'province', 'contractDate'];
+/** v5.1.3 key info at the top of an open vehicle card: vehicle, insurer, policy no., class, premium, period + status. */
+function vehKey(v, pill) {
+  const cell = (label, val, cls = '') => val ? `<div class="vk ${cls}"><dt>${label}</dt><dd>${val}</dd></div>` : '';
+  const car = [v.brand, v.model].filter(Boolean).join(' ');
+  const period = v.policyStart || v.policyExpiry
+    ? `<span class="vk-period"><bdi>${v.policyStart ? fmtDay(v.policyStart) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${v.policyExpiry ? fmtDay(v.policyExpiry) : '…'}</bdi>${pill}</span>` : '';
+  const cells = cell(t('vh.car'), esc(car)) + cell(t('cf.insurer'), esc(v.insurer || '')) + cell(t('cf.policyNo'), v.policyNo ? `<bdi dir="ltr">${esc(v.policyNo)}</bdi>` : '')
+    + cell(t('cf.policyType'), esc(v.policyType || '')) + cell(t('cf.premium'), v.premium ? baht(+v.premium) : '') + cell(t('vh.period'), period, 'wide');
+  return cells ? `<dl class="vkey">${cells}</dl>` : `<p class="vkey none">${t('g.notFilled')}</p>`;
+}
 /** A vehicle (one plate in one month) inside the case file (v5.1: design-ref/1-dashboard-desktop.png): plate + type
  *  chips, the folder grid (1–4 and 5.1–5.5; folders with files are green), the open folder's files, details */
 function vehicleCard(c, v, mine, i) {
@@ -870,11 +917,12 @@ function vehicleCard(c, v, mine, i) {
     const slot = FILE_SLOTS.includes(S.openSlot) ? S.openSlot : '';
     const tiles = slot ? files.filter(f => f.vslot === slot) : [];
     body = `<div class="vbody">
+      ${vehKey(v, pill)}
       <div class="vslots g3">${VSLOTS.filter(s => FILE_SLOTS.includes(s.id)).map(s => slotBtn(v, s, files, slot === s.id)).join('')}</div>
       ${slot ? `<div class="tiles" data-veh="${esc(v.id)}" data-slot="${slot}">${tiles.map((f, j) => fileTile(f, j)).join('')}
         <button class="tile add" data-act="add-file" data-veh="${esc(v.id)}" data-slot="${slot}" data-need="edit">${icon('plus', 22)}<b>${t('btn.addFile')}</b><small>${t('p.drop')}</small></button></div>` : ''}
       <details class="vmore"><summary>${icon('info', 15)}<span>${t('vh.details')}</span></summary>
-        <div class="vinfo">${infoRows(v, ['vin', 'engineNo', 'year', 'color', 'body', 'province', 'policyNo', 'policyType', 'premium', 'contractDate', 'policyStart', 'policyExpiry']) || `<p class="muted">${t('g.notFilled')}</p>`}</div>
+        <div class="vinfo">${infoRows(v, VEH_MORE) || `<p class="muted">${t('g.notFilled')}</p>`}</div>
         ${v.legacy ? `<p class="dnote">${icon('info', 15)}<span>${t('vh.legacyNote')}</span></p>` : ''}</details>
       <div class="vactions" data-need="edit">
         <button class="btn ghost sm" data-act="veh-edit" data-id="${esc(v.id)}">${icon('edit', 15)}<span>${t('vh.edit')}</span></button>
@@ -888,6 +936,49 @@ function vehicleCard(c, v, mine, i) {
       <span class="fico vtype" title="${esc(t('vc.t.' + look.guessType(v)))}">${icon(look.guessType(v), 20)}</span>
       <span class="cmain"><span class="vplate"><b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b>${kinds.map(kindChip).join('')}</span><small>${esc(what) || t('g.notFilled')}</small></span>
       ${pill}${icon('chev', 18)}</button>${body}</article>`;
+}
+/**
+ * v5.1.3 smooth open / close of vehicle cards without re-rendering the case file: the closing card's body shrinks
+ * and fades out, the opening card is re-rendered alone and its body grows in (≈200 ms; reduced motion: fade only).
+ * Returns false when the cards are not on screen (the caller then re-renders the panel).
+ */
+function toggleVehCards(prev, next) {
+  const c = cust(S.sel), box = $('.dcard .vcards');
+  if (!c || !box) return false;
+  const card = id => id ? [...box.querySelectorAll('.vcard')].find(a => a.dataset.veh === id) : null;
+  const oldCard = card(prev), newCard = card(next);
+  if ((prev && !oldCard) || (next && !newCard)) return false;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches, ms = reduced ? 120 : 200, easing = 'cubic-bezier(.2, .8, .2, 1)';
+  const frames = (body, opening) => {
+    const cs = getComputedStyle(body), full = { height: `${body.offsetHeight}px`, paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, opacity: 1 };
+    const none = reduced ? { ...full, opacity: 0 } : { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 };
+    return opening ? [none, full] : [full, none];
+  };
+  if (oldCard) {
+    const body = oldCard.querySelector('.vbody'), head = oldCard.querySelector('.vcard-h');
+    oldCard.classList.remove('open'); head?.setAttribute('aria-expanded', 'false');
+    if (body) {
+      body.style.overflow = 'hidden';
+      body.animate(frames(body, false), { duration: ms, easing }).finished.then(() => body.remove(), () => body.remove());
+    }
+  }
+  if (newCard) {
+    const mine = S.files.filter(f => f.customerId === c.id), v = vehById(next);
+    if (!v) return false;
+    // only the body goes into the existing card: the header keeps focus and the card's entrance animation is not replayed
+    const tmp = document.createElement('div');
+    tmp.innerHTML = vehicleCard(c, v, mine, +newCard.style.getPropertyValue('--i') || 0).trim();
+    const body = tmp.firstElementChild.querySelector('.vbody');
+    newCard.querySelector('.vbody')?.remove();   // a body still closing from a quick second tap
+    newCard.classList.add('open'); newCard.querySelector('.vcard-h')?.setAttribute('aria-expanded', 'true');
+    if (body) {
+      newCard.append(body);
+      body.style.overflow = 'hidden';
+      body.animate(frames(body, true), { duration: ms, easing }).finished.then(() => { body.style.overflow = ''; }, () => { });
+    }
+  }
+  glass.invalidate(ms + 120);   // the case file's glass follows its new height
+  return true;
 }
 /** v5.1 customer-level folder button (ID card, company certificate, Non-Motor of the customer) */
 function cslotBtn(x, mine) {
@@ -920,8 +1011,9 @@ function caseFile(c, mine) {
   const tab = S.folderTab;
   // v5.1: one list of vehicle cards (no month headings); the months are filter chips
   const vlist = tab === 'old' ? [] : all.filter(v => !tab || tab === 'm:' + v.ym);
-  // the selected vehicle is open (as in the design); the first one until the user picks or closes one
-  if (!S.vehClosed && vlist.length && !vlist.some(v => v.id === S.openVeh)) { S.openVeh = vlist[0].id; S.openSlot = ''; }
+  // v5.1.3: every vehicle card starts closed; one opens only when tapped or when a link / search / upload names it.
+  // An open vehicle hidden by the month filter is closed, so it can never stay the (invisible) upload target.
+  if (S.openVeh && !vlist.some(v => v.id === S.openVeh)) { S.openVeh = ''; S.openSlot = ''; }
   const mchips = [['', t('p.all')], ...months.map(ym => ['m:' + ym, ymText(ym)]), ...(oldFiles.length ? [['old', t('vh.oldFolders')]] : [])]
     .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="tab" data-folder="${k}" aria-pressed="${tab === k}">${esc(l)}</button>`).join('');
   const nv = latestOf(all).length;
@@ -1040,14 +1132,15 @@ function drawInv() {
 /** v5.0: opens a page (and gives it its own address) */
 function goView(v) {
   if (!VIEWS[v]) v = 'dash';
-  S.view = v; S.mobileDetail = false; closeSheet(); mount(); routeSet(); scrollTo({ top: 0, behavior: 'smooth' });
+  const from = S.view;
+  S.view = v; S.mobileDetail = false; closeSheet(); routeSet(); swapView(from);
 }
-addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view && Object.hasOwn(VIEWS, v)) { S.view = v; S.mobileDetail = false; closeSheet(); mount(); } });
+addEventListener('popstate', () => { const v = viewOfHash() || 'dash'; if (v !== S.view && Object.hasOwn(VIEWS, v)) { const from = S.view; S.view = v; S.mobileDetail = false; closeSheet(); swapView(from); } });
 
 /** Shows a customer's case file on the dashboard */
 function openCustomer(id, vid = '') {
   closeSheet();
-  if (S.sel !== id || vid) { S.openVeh = vid || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; S.vehClosed = false; }
+  if (S.sel !== id || vid) { S.openVeh = vid || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; }
   if (!hasPanel()) S.view = 'dash';
   S.sel = id; S.mobileDetail = true; routeSet();
   const st = S.exp[id]?.st;
@@ -2606,8 +2699,14 @@ function settingsSheet() {
       </div>
       <p class="ver">${t('set.ver', { v: digits(APP_VERSION) })}</p>
     </div>` });
-  drawWallPreviews();
+  drawWallPreviews(); glass.mountPreview($('#gpStage'));   // v5.1.3 live glass preview
   if (wasSet) { const sh = $('#sheet-root .sheet'); if (sh) sh.scrollTop = keep; }
+  // v5.1.3: the preview is pinned while the glass sliders scroll under it (opaque strip only while pinned)
+  const sh = $('#sheet-root .sheet'), gp = $('.gp');
+  if (sh && gp) {
+    const pin = () => gp.classList.toggle('stuck', gp.getBoundingClientRect().top - sh.getBoundingClientRect().top < 2 && gp.parentElement.getBoundingClientRect().top < gp.getBoundingClientRect().top - 1);
+    sh.addEventListener('scroll', pin, { passive: true }); pin();
+  }
 }
 
 /* ---------- my devices (v3.3) ---------- */
@@ -3201,7 +3300,13 @@ const ACT = {
   'rs-undo'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return restoreUndo(); },
   'mv-detect'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); return detectFor(+el.dataset.g); },
   /* v4: vehicles */
-  'veh-open'(el) { const id = el.dataset.id; S.openVeh = S.openVeh === id ? '' : id; S.vehClosed = !S.openVeh; S.openSlot = ''; drawPanel(false); loadThumbs(); },
+  // v5.1.3: a tap on a closed card opens it, a tap on the open card's header closes it (only one open at a time)
+  'veh-open'(el) {
+    const id = el.dataset.id, prev = S.openVeh;
+    S.openVeh = prev === id ? '' : id; S.openSlot = '';
+    if (!toggleVehCards(prev, S.openVeh)) drawPanel(false);
+    loadThumbs();
+  },
   /* v5.1: customer-level folders, status chips of the customers panel, "…" menu of the case file */
   cslot(el) { const s = el.dataset.slot; S.openCslot = S.openCslot === s ? '' : s; drawPanel(false); loadThumbs(); },
   'cust-status'(el) { S.filters.status = ['soon', 'expired'].includes(el.dataset.v) ? el.dataset.v : ''; drawPanel(true); },
@@ -3241,6 +3346,7 @@ const ACT = {
   'look-reset'() { setLook({ ...look.DEFAULTS }); },
   'look-theme'(el) { const th = look.THEMES[el.dataset.v] ? el.dataset.v : 'lime'; setLook({ ...S.look, theme: th, scheme: look.THEMES[th].scheme, accent: '', wall: S.look.wall === 'photo' ? 'photo' : '' }); },
   'look-glass-reset'() { setLook({ ...S.look, ...look.GLASS_DEFAULTS, gtint: 'white' }); },
+  'look-glass-preset'(el) { const g = look.GLASS_PRESETS[el.dataset.v]; if (g) setLook({ ...S.look, ...g }); },   // v5.1.3
   'bg-remove': () => bgRemove(),
   'av-remove'(el) { return avatarRemove(el.dataset.id); },
   // v4.9 appearance: Light / Dark / Auto (follows the phone); applied by the small script in index.html
@@ -3279,7 +3385,7 @@ const ACT = {
     if (files.length) { srcCb = null; cb.onPick(files); }
   },
   select(el) {
-    if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; S.vehClosed = false; }
+    if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; }
     S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) scrollTo({ top: 0 }); },
   back() { S.mobileDetail = false; drawPanel(false); if (narrow()) $('#panel')?.scrollIntoView({ block: 'start' }); },
   tab(el) { S.folderTab = el.dataset.folder; drawPanel(true); loadThumbs(); },
@@ -3473,10 +3579,15 @@ document.addEventListener('submit', e => {
 let qT;
 document.addEventListener('input', e => {
   const el = e.target;
-  if (el.dataset.gk) {   // v5.0 glass sliders: live, saved a moment after the last move
-    const k = el.dataset.gk; S.look = look.cleanPrefs({ ...S.look, [k]: el.value }); applyLook();
+  if (el.dataset.gk) {   // glass sliders: live (v5.1.3: one redraw per animation frame + the preview), saved on release
+    const k = el.dataset.gk; S.look = look.markV5({ ...S.look, [k]: el.value });
     const o = $('#go-' + k); if (o) o.textContent = glassVal(k, S.look[k]);
-    saveLookSoon(); return;
+    if (!lookRaf) lookRaf = requestAnimationFrame(() => {
+      lookRaf = 0; applyLook();
+      const cur = look.glassPresetOf(S.look);
+      for (const b of $$('.gl-presets .gp-chip')) { b.classList.toggle('on', b.dataset.v === cur); b.setAttribute('aria-pressed', b.dataset.v === cur); }
+    });
+    return;
   }
   if (el.closest('#prbForm')) { prbReviewHint(); return; }
   if (el.dataset.pi !== undefined && PR?.batch) {
@@ -3540,6 +3651,7 @@ document.addEventListener('input', e => {
 });
 // checkboxes fire "change" (not always "input") in older Safari
 document.addEventListener('change', e => {
+  if (e.target.dataset?.gk) { saveLookSoon(); return; }   // v5.1.3: a glass slider is saved when it is released
   if (e.target.matches?.('input[data-bg-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => bgUpload(f)); return; }
   if (e.target.matches?.('input[data-av-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => avatarUpload(e.target.dataset.id, f)); return; }
   if (e.target.matches?.('input[name=vcolor]')) { e.target.closest('.vc-pick')?.querySelectorAll('label').forEach(l => l.classList.toggle('on', l.contains(e.target))); }

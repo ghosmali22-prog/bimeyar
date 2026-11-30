@@ -63,6 +63,10 @@ to a production system. Talk to the owner (Pejman) in Persian.
   are kept in memory only on the device. Display settings per person: `prefsGet` / `prefsSave`, Script property
   `PREFS_<hash of the email>` (whitelisted values, no write when unchanged, max 30 writes/hour/person, removed by `aclRemove`; `PREF_LISTS` in Code.gs = `PREF_LISTS` in `js/appearance.js`), cached
   in localStorage `by_prefs` / `by_look` and painted before the first frame by the script in `index.html`.
+  **v5.1.2 accent migration**: each theme owns its accent (`accent: ''`). Settings saved by v5.1.2+ carry the marker
+  `preset: 'rose'` + `card: 'solid'` (`V5_MARK`, the two v4-only keys, so no backend change); settings without it are v4
+  ones: `migratePrefs` drops their accent once and the app saves once. Every `setLook` uses `markV5`, so an accent picked
+  in Settings afterwards is kept. Never use `cleanPrefs` alone for settings that get saved.
   Optional vehicle fields `vtype` (card icon) and `vcolor` (card colour index); without them the type is guessed and the
   colours are automatic and distinct per customer (`js/appearance.js`).
   **v5.1 customer-level folders** (saved once for all vehicles): customer folder → `00 เอกสารลูกค้า`
@@ -175,7 +179,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
-- Tests: `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers), `node tests/background.test.mjs` (v5 background photo),
+- Tests: `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
 ## Design (owner's decision)
@@ -198,8 +202,22 @@ to a production system. Talk to the owner (Pejman) in Persian.
   topmost-first, idle when nothing moves). Long lists, rows and tiles use the cheap CSS style (`--s1`), never
   `data-glass`. Approved defaults = the "iOS 26" preset; the bezel is always ≤ the corner radius and ≤ 70 % of the half
   height. Sheets use strong CSS glass. The fixed phone tab bar also blurs the content under it.
+  v5.1.3: each shape fades with its element (shader `A[]` = product of the opacities up to `<body>`). Never put
+  `data-glass` inside a sheet (the sheet's blur hides it): the Settings preview (`.gp` / `#gpStage`, `.gp-shape`)
+  has its own small WebGL canvas (`mountPreview` / `previewInvalidate`, same shader, values and wallpaper), kept for
+  the session and moved into each new rendering of the sheet; sticky, opaque strip only while pinned (`.gp.stuck`).
+  Glass sliders redraw once per frame and are saved on `change` (release). Presets: `GLASS_PRESETS` in appearance.js.
 - **Tabs**: the five section tabs always read `Motor · Non‑Motor · พ.ร.บ. · Invoices & Receipts · Payment` in every
-  language; the selection slides (`js/tabslide.js`, section 1.3b of the plan).
+  language; the selection slides (`js/tabslide.js`, section 1.3b of the plan). v5.1.3: a ResizeObserver call while the
+  pill moves only retargets it (`resizeInstant`); a click right after the bar resized used to snap it. Reduced motion =
+  a 150 ms ease (`motionFor`), never a jump; only the first appearance snaps.
+- **Page change (v5.1.3)**: `goView` / popstate → `swapView`: old page fades out 90 ms, new one fades / slides in 210 ms
+  by 8 px from the side of the chosen tab (`js/motion.js`, RTL mirrored; reduced motion = fade). Only `#view` is
+  animated (Web Animations, transform + opacity); `mount(true)` skips the staggered `.enter` entrance.
+- **Vehicle cards (v5.1.3, owner's decision)**: all cards start closed (no auto-open); a tap on a closed card opens it,
+  a tap on the open card's header closes it (`toggleVehCards`, height + opacity ≈ 200 ms, no panel re-render). An open
+  card shows the key info first (`vehKey`: vehicle, insurer, policy no., class, premium, period + status), then the
+  folders; VIN, engine no., year, colour, body, province and contract date stay in "Details" (`VEH_MORE`).
 - Fonts: Inter first (Latin), then **Noto Sans Thai Looped** (Thai, every weight; -apple-system must never come before it,
   or iOS shows a loopless Thai font), Vazirmatn (Persian). Phone: 44 px touch targets, 16 px inputs. Check English, Thai
   and Persian (RTL) at 1440 px and 390 px, light AND dark, Liquid and Simple glass.

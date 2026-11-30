@@ -1,8 +1,8 @@
 // Caches ONLY the app shell (HTML, CSS, JS, icons) so the app opens fast like an installed app.
 // Customer data never goes into this cache: API calls go to script.google.com (another origin) and are
 // never touched here, and only the files listed below are ever stored.
-const CACHE = 'bimeyar-v5.1.1';
-const SHELL = ['./', 'index.html', 'css/app.css', 'css/print.css', 'js/glass.js', 'js/tabslide.js', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
+const CACHE = 'bimeyar-v5.1.3';
+const SHELL = ['./', 'index.html', 'css/app.css', 'css/print.css', 'js/glass.js', 'js/tabslide.js', 'js/motion.js', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
   'js/auth.js', 'js/assistant.js', 'js/demo.js', 'js/invoice.js', 'js/validate.js', 'js/ai.js', 'js/naming.js', 'js/device.js', 'js/vehicles.js', 'js/dates.js', 'js/prb.js', 'js/dash.js', 'js/appearance.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'icons/favicon-64.png', 'assets/rich-mark-128.png', 'assets/rich-logo-320.png', 'assets/rich-mark-transparent.png', 'assets/rich-logo-transparent.png',

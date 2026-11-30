@@ -38,8 +38,40 @@ export function cleanPrefs(p = {}) {
   }
   return out;
 }
+/**
+ * v5.1.2 accent migration. Each theme owns its accent ('' = "From the theme"). A v4 account may still carry a v4
+ * accent (e.g. 'violet') that would sit on top of the Black + neon lime look. Settings saved by v5.1.2+ carry a marker;
+ * settings without it are v4 ones: their accent is dropped ONCE and saved once, an accent picked after that is kept.
+ * The backend keeps only whitelisted keys (prefsClean), so the marker uses the two v4-only keys v5 never reads:
+ * preset 'rose' + card 'solid' together (no backend change needed; only v4.10 would show them after a rollback).
+ */
+export const V5_MARK = { preset: 'rose', card: 'solid' };
+export const isV5Prefs = p => !!p && p.preset === V5_MARK.preset && p.card === V5_MARK.card;
+/** Settings as v5 saves them: cleaned + the marker. */
+export const markV5 = p => ({ ...cleanPrefs(p), ...V5_MARK });
+/** { prefs, changed }: changed = true when old settings were migrated and should be saved once. */
+export function migratePrefs(p) {
+  const c = cleanPrefs(p);
+  if (isV5Prefs(c)) return { prefs: c, changed: false };
+  return { prefs: { ...c, accent: '', ...V5_MARK }, changed: true };
+}
 export const DEFAULTS = cleanPrefs({});
 export const GLASS_DEFAULTS = Object.fromEntries(GLASS_KEYS.map(k => [k, PREF_NUMS[k][2]]));
+/**
+ * v5.1.3 one-tap glass presets (Settings → Liquid glass). Only the glass look; the corner radius is left as chosen.
+ * ios = the approved "iOS 26" defaults. Every value is inside PREF_NUMS (tested).
+ */
+export const GLASS_PRESETS = {
+  ios: { ...Object.fromEntries(GLASS_KEYS.filter(k => k !== 'corner').map(k => [k, GLASS_DEFAULTS[k]])), gtint: 'white' },
+  clear: { refr: 78, bezel: 26, ca: 38, blur: 0, tintA: 0, spec: 92, shadow: 42, thick: 78, gtint: 'white' },
+  frosted: { refr: 34, bezel: 22, ca: 10, blur: 20, tintA: 16, spec: 58, shadow: 48, thick: 60, gtint: 'white' },
+  strong: { refr: 100, bezel: 46, ca: 62, blur: 3, tintA: 6, spec: 100, shadow: 72, thick: 100, gtint: 'white' },
+};
+/** The preset id whose values the settings have now ('' = custom). */
+export function glassPresetOf(p) {
+  const c = cleanPrefs(p);
+  return Object.keys(GLASS_PRESETS).find(id => Object.entries(GLASS_PRESETS[id]).every(([k, v]) => c[k] === v)) || '';
+}
 
 /** Theme presets: accent, the scheme it was designed for, its wallpaper and the swatch shown in Settings. */
 export const THEMES = {
@@ -117,7 +149,7 @@ export function applyLook(l, doc = globalThis.document) {
   const m = doc.querySelector?.('meta[name=theme-color]'); if (m) m.setAttribute('content', PAGE_BG[sc][th]);
 }
 export function cachedPrefs() {
-  try { return cleanPrefs(JSON.parse(localStorage.getItem(PREFS) || '{}')); } catch { return { ...DEFAULTS }; }
+  try { return migratePrefs(JSON.parse(localStorage.getItem(PREFS) || '{}')).prefs; } catch { return markV5(DEFAULTS); }
 }
 
 /* ---------- wallpapers (generated, like the approved glass lab) ---------- */

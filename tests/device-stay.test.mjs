@@ -59,7 +59,9 @@ eq(JSON.stringify([...ls.values()]).includes(session.key), false, 'the key is ne
 const r0 = rec();
 eq([r0.sid, r0.k.extractable, r0.k.algorithm.name, r0.k.usages.sort()], [session.sid, false, 'AES-GCM', ['decrypt', 'encrypt']], 'wrapping key is a non-extractable AES-GCM CryptoKey');
 let exportErr = null; try { await crypto.subtle.exportKey('raw', r0.k); } catch (e) { exportErr = e.name; }
-eq(exportErr, 'InvalidAccessError', 'the wrapping key cannot be exported');
+// Node 22 names the WebCrypto error "InvalidAccessException", browsers / newer Node "InvalidAccessError": both mean
+// the key is not extractable (the export must still fail, and extractable is false above)
+eq(['InvalidAccessError', 'InvalidAccessException'].includes(exportErr), true, 'the wrapping key cannot be exported');
 eq(Buffer.from(r0.ct).toString('base64url').includes(session.key), false, 'the stored key is encrypted');
 
 d = await fresh();
