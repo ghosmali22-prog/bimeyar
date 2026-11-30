@@ -11,7 +11,7 @@ import { calcTotals, baht, lineAmount, invoiceHtml, INVOICE_CSS } from './invoic
 import { prepare, normalize, diff, fileNote, FIELD_GROUPS, DATE_FIELDS } from './ai.js';
 import { checkCustomer, findDuplicates, thaiPhone, money, latinDigits } from './validate.js';
 import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, monthOf, extOf, withExt, safeName, uniqueIn } from './naming.js';
-import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, batchHint, searchVehicles, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
+import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, monthMismatches, batchHint, searchVehicles, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
@@ -19,8 +19,10 @@ import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expirin
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
-import { NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
+import { PTYPES, aiTypeOf, NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
 import { openViewer, closeViewer, viewerOpen, viewerDocked } from './viewer.js';
+import { setAiAsk } from './aiconsent.js';
+import { askClaudeFailed } from './aiask.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -1668,6 +1670,7 @@ const CSLOT_LABEL = { id: 'บัตรประชาชน · ID card', cert: 
 /** ID card / company certificate read by the AI → the customer-level folder (shown on the review screen first) */
 function cslotFromAi(n) {
   if (!n) return '';
+  if (['id', 'cert'].includes(n.cslot)) return 'c:' + n.cslot;
   if (n.docType === 'id_card') return 'c:id';
   if (/หนังสือรับรอง|company certificate|certificate of (incorporation|registration)|DBD/i.test(`${n.docName || ''} ${n.values?.docName || ''}`)) return 'c:cert';
   return '';
@@ -1715,6 +1718,8 @@ function placeRow(it) {
   if (it.prbRoute) return;
   const v = it.n?.values || {};
   if (!it.picked.slot) { const s = cslotFromAi(it.n) || slotFromAi(it.n); if (s) { it.slot = s; it.sconf = FILE_SLOTS.includes(it.n?.slot) ? 'high' : 'mid'; } }
+  // v5.3: the AI's insurance type is only a suggestion on this review row; the user can change it before Save
+  if (!it.picked.ptype && it.n) { const s = aiTypeOf(it.n); it.ptype = s.ptype; it.nmtype = s.nmtype; it.ptAi = !!s.ptype; }
   if (!it.picked.cid && !U.fixedCid) {
     const m = findCustomer(v, S.customers, allVehicles(S.customers, S.vehicles));
     if (m) { it.cid = m.cid; it.cconf = m.conf; it.how = m.how; }
@@ -1778,7 +1783,7 @@ async function aiQueue() {
         it.n = normalize(r);
         it.ai = 'done';
         placeRow(it);
-      } catch (e) { it.ai = 'err'; it.err = aiErr(e); }
+      } catch (e) { it.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; it.err = e.code === 'ai_cancel' ? '' : aiErr(e); it.cancel = e.code === 'ai_cancel'; }
       if (U !== u) return;
       hintRows();
       drawUpload();
@@ -1810,7 +1815,7 @@ function uploadDiff() {
   return Object.values(best).map(d => ({ ...d, on: U.toggles[d.k] ?? d.on }));
 }
 function aiLine(it) {
-  if (it.ai === 'skip') return '';
+  if (it.ai === 'skip') return it.cancel ? `<p class="ai-line">${icon('info', 14)}${t('ai.cancelled')}</p>` : '';
   if (it.ai === 'wait' || it.ai === 'busy') return `<p class="ai-line busy"><span class="spin sm"></span>${t('ai.reading')} <span class="elapsed" data-since="${it.since || ''}"></span><span class="slow-hint">${t('ai.slowHint')}</span></p>`;
   if (it.ai === 'err') return `<p class="ai-line err">${icon('alert', 14)}${esc(it.err)} · ${t('su.manual')} <button type="button" class="link" data-act="up-ai-retry">${t('ai.retry')}</button></p>`;
   const why = it.how ? ` · ${t('su.by.' + it.how)}` : '';
@@ -1868,6 +1873,7 @@ function drawUpload() {
           <label>${t('vh.month')}<input value="${v ? esc(ymText(v.ym)) : '—'}" readonly tabindex="-1"></label>
           <label>${t('fo.choose')}<select data-u="slot">${opt('', t('su.choose'), it.slot)}<optgroup label="${esc(t('cb.title'))}">${CSLOTS.map(x => opt('c:' + x.slot, CSLOT_LABEL[x.slot], it.slot)).join('')}</optgroup><optgroup label="${esc(t('vh.vehicle'))}">${FILE_SLOTS.map(s => opt(s, VSLOT[s].th, it.slot)).join('')}</optgroup></select></label>
         </div>
+        ${rowTypes(it)}
         <label class="su-name">${t('u.fileName')}<input data-u="name" maxlength="200" value="${esc(it.name)}" aria-label="${t('u.fileName')}"></label>
         ${it.done ? `<p class="ai-line ok">${icon('check', 14)}${t('u.saved')}</p>` : missing ? `<p class="ai-line err">${icon('alert', 14)}${t('su.pick')}</p>` : ''}
         <div class="prog"><i style="width:${it.done ? 100 : it.p * 100}%"></i></div>
@@ -1878,6 +1884,20 @@ function drawUpload() {
   de.innerHTML = d.length ? `<section class="diff"><h3>${icon('wand', 16)}${t('diff.title')}</h3><p class="muted">${t('su.diffSub')}</p>${diffRows(d, 'data-diff')}</section>` : '';
   const go = $('#upGo');
   if (go) { const n = U.items.filter(x => !x.done).length; go.textContent = d.some(x => x.on) ? t('u.saveApply', { n }) : t('u.save', { n }); go.disabled = U.busy; }
+}
+/** v5.3: insurance type of an upload row as the folder alone would give it */
+const rowFolderFile = it => isC(it.slot) ? { cslot: it.slot.slice(2) } : { vslot: it.slot };
+/** v5.3: rows whose folder holds policies (1, 2, 3, customer Non-Motor) or where the AI named a type */
+const rowHasType = it => !!it.slot && it.slot !== 'c:id' && it.slot !== 'c:cert' && (['1', '2', '3', 'c:nm'].includes(it.slot) || !!it.ptype);
+/** "Insurance type" (+ "Kind of Non-Motor policy") on a Smart upload row: AI suggestion first, always changeable */
+function rowTypes(it) {
+  if (!rowHasType(it) || it.done) return '';
+  const base = rowFolderFile(it), autoK = kindOf(base), cur = it.ptype || '';
+  const kind = cur || autoK, autoN = nmKindOf({ ...base, ptype: 'nonmotor' });
+  const ai = it.ptAi ? ` <em class="ai-sug" title="${esc(t('ai.typeHint'))}">${icon('sparkle', 12)}AI</em>` : '';
+  const kOpts = opt('', t('fl.ptypeAuto', { x: autoK ? KIND_LABEL[autoK] : t('fl.ptypeNone') }), cur) + PTYPES.map(k => opt(k, KIND_LABEL[k], cur)).join('');
+  const nm = kind === 'nonmotor' ? `<label>${t('fl.nmtype')}${it.ptAi && it.nmtype ? ai : ''}<select data-u="nmtype">${opt('', t('fl.ptypeAuto', { x: t('nm.' + autoN) }), it.nmtype || '')}${NMTYPES.map(k => opt(k, t('nm.' + k), it.nmtype || '')).join('')}</select></label>` : '';
+  return `<div class="su-grid su-types"><label>${t('fl.ptype')}${ai}<select data-u="ptype">${kOpts}</select></label>${nm}</div>`;
 }
 /** A choice in a row changed (customer, vehicle, folder) */
 function rowPick(it, k, val) {
@@ -1894,6 +1914,8 @@ function rowPick(it, k, val) {
     else it.vkey = val;
     it.picked.veh = true; it.touched = true; it.vconf = 'high';
   } else if (k === 'slot') { it.slot = val; it.picked.slot = true; it.sconf = 'high'; if (isC(val)) { it.vkey = ''; it.picked.veh = false; it.vconf = 'none'; } }
+  else if (k === 'ptype') { it.ptype = PTYPES.includes(val) ? val : ''; if (it.ptype !== 'nonmotor') it.nmtype = ''; it.picked.ptype = true; it.ptAi = false; return drawUpload(); }
+  else if (k === 'nmtype') { it.nmtype = NMTYPES.includes(val) ? val : ''; it.picked.ptype = true; it.ptAi = false; return drawUpload(); }
   it.conf = rowConf(it);
   for (const x of U.items) autoName(x);
   drawUpload();
@@ -1957,6 +1979,8 @@ async function doUpload(btn) {
       const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
         : { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
         expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note };
+      // v5.3: the insurance type the user saw (AI suggestion or own choice) on this row; '' = the folder decides
+      if (rowHasType(it) && PTYPES.includes(it.ptype)) { meta.ptype = it.ptype; if (it.ptype === 'nonmotor' && NMTYPES.includes(it.nmtype)) meta.nmtype = it.nmtype; }
       const thumb = await makeThumb(blob);
       if (S.store.kind === 'local') meta.thumb = thumb;
       const bar = $(`.up-row[data-i="${i}"] .prog i`);
@@ -2478,7 +2502,7 @@ async function detectFor(gi) {
       const file = new File([blob], f.name, { type: blob.type || f.mime || 'application/pdf' });
       const n = normalize(await S.store.aiExtract(await prepare([file])));
       ai[f.id] = { ...n.values };
-    } catch (e) { ai[f.id] = { failed: true }; }   // the AI failed or is busy: this file stays "please choose"
+    } catch (e) { ai[f.id] = e.code === 'ai_cancel' ? { skipped: true } : { failed: true }; }   // no reading: stays "please choose"
     g.detecting.a++;
     const p = $(`#mvDet${gi}`); if (p) p.innerHTML = `<span class="spin sm"></span>${t('mv.detecting', { a: g.detecting.a, b: g.detecting.b })}`;
   }
@@ -2590,6 +2614,67 @@ async function oldFoldersSheet() {
  * editable, tick boxes, "name only" or "name + previous folder". Back = nothing changes. Apply in small batches with a
  * progress bar; a previous folder that no longer exists is never re-created (name only + a message). Undo restore.
  */
+/*
+ * v5.3 "Check month folders" (admin): read only. Lists the vehicle records whose month folder is not the month of
+ * their coverage start (policyStart), computed in the app from the loaded vehicles (monthMismatches). Nothing moves
+ * until Move on ONE row (confirmed): vehicleMonthMove moves only that plate folder; Undo puts it back.
+ */
+let MC = null;
+function monthCheckSheet() {
+  const rows = monthMismatches(S.customers, S.vehicles);
+  MC = { rows, done: {} };
+  drawMonthCheck();
+}
+function drawMonthCheck() {
+  if (!MC) return;
+  const { rows, done } = MC;
+  const pill = (ym, cls = '') => `<em class="${cls}">${esc(ymText(ym))}</em>`;
+  sheet({ title: t('mc.title'), sub: t('mc.sub'), cls: 'wide', body: `<p class="note">${icon('info', 15)}<span>${t('mc.explain')}</span></p>
+    ${rows.length ? `<div class="rn-bar"><b>${t('mc.count', { n: num(rows.filter(r => !done[r.vid]).length) })}</b></div>
+    <div class="mc-list">${rows.map(r => { const d = done[r.vid]; return `<div class="mc-row ${d ? 'done' : ''}">
+      <div class="mc-who"><b dir="ltr">${esc(r.plate || '—')}</b><small>${esc(cust(r.cid)?.name || r.cname || '—')}</small></div>
+      <div class="mc-ym"><span>${t('mc.now')}</span>${pill(d ? r.want : r.ym)}${d ? '' : `<span class="arr">${icon('chev', 14)}</span><span>${t('mc.want')}</span>${pill(r.want, 'want')}`}</div>
+      <div class="mc-act">${d ? `<button type="button" class="btn ghost" data-act="mc-undo" data-vid="${esc(r.vid)}">${icon('history', 16)}<span>${t('mc.undo')}</span></button>`
+        : `<button type="button" class="btn primary" data-act="mc-move" data-vid="${esc(r.vid)}">${icon('move', 16)}<span>${t('mc.move')}</span></button>`}</div>
+    </div>`; }).join('')}</div>` : `<p class="sh-text">${icon('check', 15)} ${t('mc.none')}</p>`}`,
+    foot: `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.close')}</button>` });
+  sheetClose = () => { MC = null; };
+}
+/** The moved vehicle replaces its old record (same id; new month) */
+function mcUpdate(v) { if (!v?.id) return; const i = S.vehicles.findIndex(x => x.id === v.id); if (i >= 0) S.vehicles[i] = { ...S.vehicles[i], ...v }; else S.vehicles.push(v); }
+async function monthMove(vid) {
+  const keep = MC, r = keep?.rows.find(x => x.vid === vid);
+  if (!r || keep.done[vid]) return;
+  sheetClose = null;   // the confirm replaces the sheet: keep MC
+  const ok = await confirmBox(t('mc.moveQ', { x: `<b dir="ltr">${esc(r.plate)}</b>`, a: `<b>${esc(ymText(r.ym))}</b>`, b: `<b>${esc(ymText(r.want))}</b>` }), t('mc.move'), false);
+  MC = keep;
+  if (!ok) return drawMonthCheck();
+  try {
+    const v = await S.store.vehicleMonthMove(vid, r.want);
+    mcUpdate(v); keep.done[vid] = { from: r.ym };
+    toast(t('mc.moved', { x: ymText(r.want) }), 'ok');
+  } catch (e) {
+    if (e.code === 'conflict') toast(t('mc.conflict', { x: ymText(r.want) }), 'err'); else handleError(e);
+  }
+  if (MC === keep) drawMonthCheck();
+  refreshAfterMonth();
+}
+async function monthUndo(vid) {
+  const keep = MC, r = keep?.rows.find(x => x.vid === vid), d = keep?.done[vid];
+  if (!r || !d) return;
+  try {
+    const v = await S.store.vehicleMonthUndo(vid);
+    mcUpdate(v); delete keep.done[vid];
+    toast(t('mc.undone', { x: ymText(d.from) }), 'ok');
+  } catch (e) {
+    if (e.code === 'undo_unavailable' || e.code === 'conflict') toast(t('mc.undoFail'), 'err'); else handleError(e);
+  }
+  if (MC === keep) drawMonthCheck();
+  refreshAfterMonth();
+}
+/** The page under the sheet shows the new month (no re-render of the open sheet) */
+function refreshAfterMonth() { try { computeStatus(); mount(true); } catch { /* the page redraws on the next change */ } }
+
 let RS = null;
 async function restoreSheet() {
   RS = null;
@@ -2709,7 +2794,7 @@ async function aeQueue() {
         const file = new File([blob], r.f.name, { type: blob.type || r.f.mime || '' });
         r.n = normalize(await S.store.aiExtract(await prepare([file])));
         r.ai = 'done';
-      } catch (e) { r.ai = 'err'; r.err = aiErr(e); }
+      } catch (e) { r.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; r.err = e.code === 'ai_cancel' ? '' : aiErr(e); }
       if (AE !== ae) return;
       aePlace(r);
       drawAiEdit();
@@ -2934,6 +3019,7 @@ function settingsSheet() {
       ${S.store ? card('invoice', t('co.title'), isAdmin() ? t('co.sub') : t('co.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="company">${icon('edit', 17)}<span>${t('co.title')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('move', t('mv.title'), t('mv.sub'), `<span class="sp"></span><button class="btn ghost" data-act="move-tool">${icon('move', 17)}<span>${t('mv.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('wand', t('ae.list'), t('ae.listSub'), `<span class="sp"></span><button class="btn ghost" data-act="ae-list">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
+      ${S.store && isAdmin() && (signedIn || !cloud) ? card('calendar', t('mc.title'), t('mc.sub'), `<span class="sp"></span><button class="btn ghost" data-act="month-check">${icon('calendar', 17)}<span>${t('mc.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('history', t('rs.title'), t('rs.sub'), `<span class="sp"></span><button class="btn ghost" data-act="restore">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('edit', t('rn.title'), t('rn.sub'), `<span class="sp"></span><button class="btn ghost" data-act="rename">${icon('edit', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${cloud ? `<div class="set-card"><div class="set-h">${icon('wand', 22)}<div><b>${t('ai.status')}</b><small>${S.store?.aiReady ? t('ai.on') : t('ai.off')}</small></div><span class="sp"></span><em class="st-badge ${S.store?.aiReady ? 'ok' : 'off'}">${S.store?.aiReady ? t('ai.ready') : t('ai.notSet')}</em></div></div>` : ''}
@@ -3157,7 +3243,10 @@ async function prbReadAi() {
     it.n = n;
     const fx = prbPost([it])[0]; if (fx.auto.policyNo) it.auto = { ...it.auto, policyNo: fx.auto.policyNo };
     it.message = t(isPrbDoc(n) ? 'prb.aiReview' : 'prb.notPrb');
-  } catch (e) { if (PR === session) it.message = t('prb.aiFailed'); handleError(e); }
+  } catch (e) {
+    if (PR === session) it.message = e.code === 'ai_cancel' ? t('ai.cancelled') : t('prb.aiFailed');
+    if (e.code !== 'ai_cancel') handleError(e);
+  }
   finally { if (PR === session) { session.busy = false; prbReview(); } }
 }
 function prbValidate(it) {
@@ -3274,7 +3363,7 @@ async function prbAiQueue(session) {
         for (const [k, v] of Object.entries(m.row)) if (v && !it.row[k]) it.row[k] = v;
         it.n = n; it.ai = 'done';
         prbAutoFix(session);
-      } catch (e) { it.ai = 'err'; }
+      } catch (e) { it.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; }
       if (PR === session && !session.cardOpen) prbBatchRedrawRow(i);
     }
   };
@@ -3533,6 +3622,10 @@ const ACT = {
   'mv-old'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return oldFoldersSheet(); },
   'mv-slot'(el) { return moveCur(el.dataset.slot); },
   restore() { if (!isAdmin()) return toast(t('err.role'), 'err'); return restoreSheet(); },
+  /* v5.3: Check month folders (admin) */
+  'month-check'() { if (!isAdmin()) return toast(t('err.role'), 'err'); return monthCheckSheet(); },
+  'mc-move'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); return monthMove(el.dataset.vid); },
+  'mc-undo'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); return monthUndo(el.dataset.vid); },
   /* v4.3: Edit with AI */
   'ae-file'(el) { const f = S.files.find(x => x.id === el.dataset.id); if (f) aiEditStart(f.customerId, [f.id]); },
   'ae-cust'(el) { const cid = el.dataset.id || S.sel; aiEditStart(cid, S.files.filter(f => f.customerId === cid && aeReadable(f)).map(f => f.id)); },
@@ -4030,6 +4123,8 @@ setInterval(() => {
 }, 1000);
 
 /* ================= start ================= */
+// v5.3: when Claude fails, every AI request asks the user (Try Claude again / Use Gemini this time / Cancel)
+setAiAsk(() => askClaudeFailed());
 { const st = document.createElement('style'); st.textContent = INVOICE_CSS; document.head.append(st); }
 for (const el of $$('[data-ico]')) el.outerHTML = icon(el.dataset.ico, el.closest('.tabbar') ? 24 : 18);
 // v5.0 liquid glass behind the app + sliding selection on the three tab bars

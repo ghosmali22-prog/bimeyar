@@ -8,6 +8,12 @@
 export const PTYPES = ['motor', 'nonmotor', 'prb'];
 export const NMTYPES = ['carrier', 'cargo', 'fire', 'pa', 'liability', 'other'];
 
+/** AI suggestions only; never infer or save tags here. */
+export function aiTypeOf(n) {
+  const ptype = PTYPES.includes(n?.ptype) ? n.ptype : '';
+  return { ptype, nmtype: ptype === 'nonmotor' && NMTYPES.includes(n?.nmtype) ? n.nmtype : '' };
+}
+
 const nrm = s => String(s || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** Insurance type of a file: 'motor' | 'nonmotor' | 'prb' | '' (not a policy of a section). Invoices are never one. */

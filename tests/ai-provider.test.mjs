@@ -1,4 +1,4 @@
-// v4.4 AI provider: Claude first, Gemini as automatic fallback, inside aiExtract (used by every AI feature).
+// AI provider: Claude first, Gemini only with per-request consent.
 // Runs backend/Code.gs with fake UrlFetchApp / CacheService (no network, no real data, no real keys).
 // Run: node tests/ai-provider.test.mjs
 import { readFileSync } from 'node:fs';
@@ -105,7 +105,7 @@ const tryErr = fn => { try { fn(); return null; } catch (e) { return e; } };
   const r = t.B.aiExtract({ files: [PDF] });
   ok(r.prov === 'claude' && r.fields.plate.value === '99-0016' && r.slot === '1', '3b fenced reply parsed', r);
   const u = load({ claude: 'k', gemini: 'g', replies: { claude: [claudeText('I cannot read this document.')], gemini: [geminiOk({})] } });
-  const r2 = u.B.aiExtract({ files: [PDF] });
+  const r2 = u.B.aiExtract({ files: [PDF], allowGemini: true });
   ok(r2.prov === 'gemini' && u.calls.filter(c => c.prov === 'claude').length === 1, '3b unparseable -> Gemini, no Claude retry');
   ok(log(u.props)[0].status === 'badjson' && log(u.props)[0].prov === 'claude', '3b logged as claude badjson');
 }
@@ -123,7 +123,7 @@ const tryErr = fn => { try { fn(); return null; } catch (e) { return e; } };
 {
   const busy = { code: 529, body: '{"type":"error","error":{"type":"overloaded_error"}}' };
   const t = load({ claude: 'k', gemini: 'g', replies: { claude: [busy, busy, busy], gemini: [geminiOk({ nameTh: { value: 'A', confidence: 1 } })] } });
-  const r = t.B.aiExtract({ files: [JPG] });
+  const r = t.B.aiExtract({ files: [JPG], allowGemini: true });
   ok(r.prov === 'gemini' && r.model === 'gemini-3.1-flash-lite', '4 fallback to first Gemini model', r);
   ok(t.calls.filter(c => c.prov === 'claude').length === 3, '4 Claude tried 3 times (same retry logic)');
   const L = log(t.props);
@@ -134,25 +134,25 @@ const tryErr = fn => { try { fn(); return null; } catch (e) { return e; } };
 // 5) bad Claude key (401) -> no retry, Gemini at once
 {
   const t = load({ claude: 'bad', gemini: 'g', replies: { claude: [{ code: 401, body: '{}' }], gemini: [geminiOk({})] } });
-  const r = t.B.aiExtract({ files: [PDF] });
+  const r = t.B.aiExtract({ files: [PDF], allowGemini: true });
   ok(r.prov === 'gemini' && t.calls.filter(c => c.prov === 'claude').length === 1, '5 401 -> Gemini, no Claude retry');
 }
 
 // 6) Claude 400 (e.g. no credit), refusal, timeout -> Gemini
 for (const [name, rep] of [['400', { code: 400, body: '{"error":{"message":"credit balance is too low"}}' }], ['refusal', { code: 200, body: { stop_reason: 'refusal', content: [] } }], ['max_tokens', { code: 200, body: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"doc' }] } }]]) {
   const t = load({ claude: 'k', gemini: 'g', replies: { claude: [rep], gemini: [geminiOk({})] } });
-  const r = t.B.aiExtract({ files: [PDF] });
+  const r = t.B.aiExtract({ files: [PDF], allowGemini: true });
   ok(r.prov === 'gemini' && t.calls.length === 2, '6 ' + name + ' -> Gemini');
 }
 {
   const t = load({ claude: 'k', gemini: 'g', replies: { claude: [{ throw: 'Timeout: request' }, { throw: 'Timeout' }, { throw: 'Timeout' }], gemini: [geminiOk({})] } });
-  ok(t.B.aiExtract({ files: [PDF] }).prov === 'gemini', '6 timeouts -> Gemini');
+  ok(t.B.aiExtract({ files: [PDF], allowGemini: true }).prov === 'gemini', '6 timeouts -> Gemini with consent');
 }
 
-// 7) no CLAUDE_API_KEY -> Gemini only, exactly as before
+// 7) no CLAUDE_API_KEY -> Gemini only with consent
 {
   const t = load({ gemini: 'g', replies: { gemini: [geminiOk({})] } });
-  const r = t.B.aiExtract({ files: [PDF] });
+  const r = t.B.aiExtract({ files: [PDF], allowGemini: true });
   ok(r.prov === 'gemini' && t.calls.every(c => c.prov === 'gemini'), '7 no Claude key -> Gemini only');
   ok(t.B.ACTIONS.me.run({}, { email: 'a@b' }, 'editor').ai === true, '7 me.ai true with Gemini only');
 }
@@ -160,7 +160,7 @@ for (const [name, rep] of [['400', { code: 400, body: '{"error":{"message":"cred
 // 8) HEIC photo cannot go to Claude -> Gemini
 {
   const t = load({ claude: 'k', gemini: 'g', replies: { gemini: [geminiOk({})] } });
-  ok(t.B.aiExtract({ files: [{ mime: 'image/heic', data: 'AAAA' }] }).prov === 'gemini' && t.calls.length === 1, '8 HEIC -> Gemini');
+  ok(t.B.aiExtract({ files: [{ mime: 'image/heic', data: 'AAAA' }], allowGemini: true }).prov === 'gemini' && t.calls.length === 1, '8 HEIC -> Gemini with consent');
 }
 
 // 9) errors when nothing works
@@ -169,13 +169,54 @@ for (const [name, rep] of [['400', { code: 400, body: '{"error":{"message":"cred
   ok(tryErr(() => none.B.aiExtract({ files: [PDF] }))?.code === 'ai_nokey', '9 no keys -> ai_nokey');
   ok(none.B.ACTIONS.me.run({}, { email: 'a@b' }, 'editor').ai === false, '9 me.ai false without keys');
   const onlyBad = load({ claude: 'bad', replies: { claude: [{ code: 401, body: '{}' }] } });
-  ok(tryErr(() => onlyBad.B.aiExtract({ files: [PDF] }))?.code === 'ai_nokey', '9 only a bad Claude key -> ai_nokey');
+  ok(tryErr(() => onlyBad.B.aiExtract({ files: [PDF] }))?.code === 'claude_failed', '9 only a bad Claude key -> claude_failed');
   const busy = { code: 503, body: '{}' };
   const allBusy = load({ claude: 'k', gemini: 'g', replies: { claude: [busy, busy, busy], gemini: Array(9).fill(busy) } });
-  ok(tryErr(() => allBusy.B.aiExtract({ files: [PDF] }))?.code === 'ai_busy', '9 all busy -> ai_busy');
+  ok(tryErr(() => allBusy.B.aiExtract({ files: [PDF], allowGemini: true }))?.code === 'ai_busy', '9 all busy with consent -> ai_busy');
   const onlyClaude = load({ claude: 'k', replies: { claude: [claudeOk({})] } });
   ok(onlyClaude.B.ACTIONS.me.run({}, { email: 'a@b' }, 'editor').ai === true, '9 me.ai true with Claude only');
   ok(onlyClaude.B.aiExtract({ files: [PDF] }).prov === 'claude', '9 Claude only works');
+}
+
+// No implicit fallback for any Claude failure, even with a configured Gemini key.
+for (const [name, reply, tries] of [
+  ['busy', { code: 529, body: '{}' }, 3],
+  ['key', { code: 401, body: '{}' }, 1],
+  ['parse', claudeText('not JSON'), 1],
+  ['timeout', { throw: 'Timeout' }, 3],
+  ['refusal', { code: 200, body: { stop_reason: 'refusal', content: [] } }, 1],
+]) {
+  for (const allowGemini of [undefined, false, '1', 1, 'true']) {
+    const t = load({ claude: 'test-claude-key', gemini: 'test-gemini-key', replies: { claude: Array(tries).fill(reply), gemini: [geminiOk({})] } });
+    const e = tryErr(() => t.B.aiExtract({ files: [{ ...PDF, name: 'private-document.pdf' }], allowGemini }));
+    ok(e?.code === 'claude_failed', name + ' without boolean consent -> claude_failed');
+    ok(t.calls.length === tries && t.calls.every(c => c.prov === 'claude'), name + ' makes ZERO Gemini calls');
+    const entries = log(t.props);
+    ok(entries.at(-1).status === 'claude_failed' && entries.every(e => e.allowGemini === false), name + ' logs failure and strict consent');
+    ok(!/private-document|test-claude-key|test-gemini-key|JVBER/.test(t.props.AI_LOG), 'no filename, keys or contents in logs');
+  }
+}
+for (const setup of [{ gemini: 'g', files: [PDF] }, { claude: 'k', gemini: 'g', files: [{ mime: 'image/heic', data: 'AAAA' }] }]) {
+  const t = load({ ...setup, replies: {} });
+  ok(tryErr(() => t.B.aiExtract({ files: setup.files }))?.code === 'claude_failed' && t.calls.length === 0, 'unavailable Claude never calls Gemini');
+  ok(log(t.props).at(-1).status === 'claude_failed', 'unavailable Claude logged');
+}
+// A consented result may be reused, but permission never persists to different files.
+{
+  const t = load({ gemini: 'g', replies: { gemini: [geminiOk({})] } });
+  t.B.aiExtract({ files: [PDF], allowGemini: true });
+  const cached = t.B.aiExtract({ files: [PDF] });
+  ok(cached.cached && cached.prov === 'gemini' && t.calls.length === 1, 'cached Gemini result allowed without new consent');
+  ok(log(t.props)[0].allowGemini === true && log(t.props)[1].allowGemini === false, 'cache log reflects current request consent');
+  ok(tryErr(() => t.B.aiExtract({ files: [JPG] }))?.code === 'claude_failed' && t.calls.length === 1, 'consent never persists');
+}
+// Both provider response paths whitelist the new suggestions before caching/returning.
+for (const prov of ['claude', 'gemini']) {
+  const value = { ...answer({}), ptype: 'nonmotor', nmtype: 'fire', cslot: 'cert' };
+  const reply = prov === 'claude' ? claudeText(JSON.stringify(value)) : { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] } };
+  const t = load({ [prov]: 'test-key', replies: { [prov]: [reply] } });
+  const r = t.B.aiExtract({ files: [PDF], allowGemini: prov === 'gemini' });
+  ok(r.ptype === 'nonmotor' && r.nmtype === 'fire' && r.cslot === 'cert', prov + ' suggestions returned');
 }
 
 console.log(`${pass} passed, ${fail} failed`);

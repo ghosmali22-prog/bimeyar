@@ -4,6 +4,7 @@ import { MAX_AI_MB } from './config.js';
 import { compressImage } from './util.js';
 import { toIsoDate, thaiPhone, thaiId, money, latinDigits, beToCe } from './validate.js';
 import { yearLooksWrong } from './dates.js';
+import { aiTypeOf } from './sections.js';
 
 /** Customer fields, grouped for the forms. */
 export const FIELD_GROUPS = {
@@ -157,7 +158,8 @@ export function normalize(r) {
   [v, c] = get('receiptAmount'); if (v) receipt.amount = money(v);
   [v, c] = get('receiptDate'); if (v) receipt.date = toIsoDate(v);
   [v, c] = get('payer'); if (v) receipt.payer = v;
-  return { docType, docName: String(r?.docName || '').trim(), slot: String(r?.slot || ''), values, conf, notes, receipt, prb };
+  return { docType, docName: String(r?.docName || '').trim(), slot: String(r?.slot || ''), ...aiTypeOf(r),
+    cslot: ['id', 'cert'].includes(r?.cslot) ? r.cslot : '', values, conf, notes, receipt, prb };
 }
 
 /** Folder the AI suggests for this document (the user always confirms). null = no suggestion. */

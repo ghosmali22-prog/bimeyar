@@ -95,7 +95,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   first `bgSet` only) as files tagged `bimeyar = 'bg'` + `uh` (hash of the email, never the email itself): `bgGet`
   (viewer, own photo only), `bgSet` (editor; ≤ 1.5 MB, real JPEG/PNG/WebP bytes, max 10 per hour, new file saved before
   the old one is trashed), `bgRemove` (viewer, trashes only the caller's own photo). `aclRemove` trashes the person's background. Kept in memory only on the device.
-- **AI** (v4.4): Claude first, Gemini as automatic fallback, called only from the backend (`aiExtract`, used by every AI feature).
+- **AI** (v4.4; v5.3: Gemini ONLY when the user allows it for that one request, see "v5.3.0" below): Claude first, called only from the backend (`aiExtract`, used by every AI feature).
   Keys are Script properties `CLAUDE_API_KEY` and `GEMINI_API_KEY`: never in the repo, never in the frontend, never in logs.
   Claude model: `CLAUDE_MODEL` (`claude-haiku-5-5` only, owner's decision: no Sonnet); PDFs as `document` blocks, photos as
   `image` blocks; NO strict json_schema for Claude (a schema this big gives "compiled grammar is too large"): the shape
@@ -169,6 +169,19 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v5.3.0 (pending PR; backend Version 22 pending deploy)**: (1) one month rule everywhere: month folder = `policyStart`
+  (วันเริ่มคุ้มครอง), else `contractDate`, else the day added, BE→CE safe (`ymOf` backend, `ymForVehicle` js, tested in
+  `tests/month.test.mjs`). Existing month folders are never moved automatically: admin tool "Check month folders"
+  (`monthMismatches`, read only) + per-row `vehicleMonthMove` / `vehicleMonthUndo` (admin; moves ONLY that plate folder
+  into its own customer's correct month folder under the lock, refuses `conflict` when the plate is already there, tags
+  `mmf`/`mmo`/`mmb`, files never renamed or moved one by one, old folder never deleted). (2) **Claude only by default**:
+  `aiExtract` without `allowGemini === true` never calls Gemini; when Claude fails (or no Claude key / HEIC) it returns
+  `claude_failed`. The app asks EVERY time (`js/aiconsent.js` serialized asks + `js/aiask.js` dialog): Try Claude again /
+  Use Gemini this time / Cancel; only that one request is re-sent with `allowGemini:true`; no "always". `aiLog` adds
+  `allowGemini`. (3) the AI also returns `ptype` / `nmtype` / `cslot` (whitelisted, cache key `ai8_`), shown on the Smart
+  upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
+  falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
+  With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
 - **Backend**: Apps Script deployment **Version 21** (v5.2.0 sections + viewer, optional insurance type tags; deployed
   30 Nov 2026 21:19), same `/exec` URL. Roll back: Manage deployments → edit → choose **Version 20** (v5.1.1; v5.2 works
   with it, the type tags are then not saved). `backend/Code.gs` on `main` must stay identical to Version 21 (compare before

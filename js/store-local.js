@@ -2,7 +2,8 @@
 import { uid } from './util.js';
 import { calcTotals } from './invoice.js';
 import { uniqueIn, extOf, withExt } from './naming.js';
-import { VFIELDS, VSLOTS, plateKey, ymForVehicle } from './vehicles.js';
+import { VFIELDS, VSLOTS, plateKey, ymForVehicle, ymOf } from './vehicles.js';
+import { withConsent } from './aiconsent.js';
 import { FOLDERS, CSLOTS } from './config.js';
 import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 
@@ -21,7 +22,33 @@ export class LocalStore {
   kind = 'local';
   /** No AI in "this device" mode. Automated tests may set globalThis.BIMEYAR_TEST_AI (a fake reader) before the app starts. */
   get aiReady() { return typeof globalThis.BIMEYAR_TEST_AI === 'function'; }
-  aiExtract(files) { return globalThis.BIMEYAR_TEST_AI(files); }
+  aiExtract(files) { return withConsent(extra => globalThis.BIMEYAR_TEST_AI(files, extra)); }
+
+  vehicleMonthMove(vehicleId, ym) { return this.changeVehicleMonth(vehicleId, ym, false); }
+  vehicleMonthUndo(vehicleId) { return this.changeVehicleMonth(vehicleId, '', true); }
+  async changeVehicleMonth(vehicleId, ym, undo) {
+    // One transaction serializes moves and checks conflicts before writing.
+    const tx = this.db.transaction(['vehicles', 'customers'], 'readwrite');
+    const done = new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error); });
+    done.catch(() => {});   // request failures can reject before the final transaction await
+    const store = tx.objectStore('vehicles');
+    const all = await rq(store.getAll()), v = all.find(x => x.id === vehicleId);
+    const reject = (code, message) => { throw Object.assign(new Error(message), { code }); };
+    if (!v || !await rq(tx.objectStore('customers').get(v.customerId))) reject('not_found', 'Vehicle or customer not found');
+    if (undo) {
+      if (!v.mmo) reject('undo_unavailable', 'No previous month');
+      ym = v.mmo;
+    } else if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym || '') || +ym.slice(0, 4) < 1990 || +ym.slice(0, 4) > 2200 || ym !== ymOf(v.policyStart) || ym === v.ym) {
+      reject('bad_request', 'Month must match coverage start and differ from the current month');
+    }
+    if (all.some(x => x.id !== v.id && x.customerId === v.customerId && x.ym === ym && plateKey(x.plate) === plateKey(v.plate))) reject('conflict', 'Plate already exists in target month');
+    const out = { ...v, ym };
+    if (undo) { delete out.mmo; delete out.mmb; }
+    else { out.mmo = v.ym; out.mmb = 'mm' + Date.now(); }
+    await rq(store.put(out));
+    await done;
+    return { ...out, folders: ALL_SLOTS };
+  }
 
   async init() {
     const r = indexedDB.open('bimeyar', 3);

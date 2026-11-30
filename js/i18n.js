@@ -1142,6 +1142,36 @@ const V5_TEXT = {
   'inv.prbGo': ['Go to พ.ร.บ.', 'ไปที่ พ.ร.บ.', 'رفتن به พ.ร.บ.‎'],
   'pay.soonText': ['Payments and instalments get their own page here soon. Payments due are on the dashboard for now.', 'การชำระเงินและค่างวดจะมีหน้าของตัวเองที่นี่เร็ว ๆ นี้ สำหรับยอดที่ต้องชำระสามารถดูได้ที่แดชบอร์ด', 'بخش پرداخت‌ها و اقساط به‌زودی صفحهٔ اختصاصی خود را در این‌جا خواهند داشت. در حال حاضر سررسید پرداخت‌ها در داشبورد قرار دارد.'],
 };
+/* v5.3.0: Claude first, Gemini only with permission; month folder check; AI type suggestions */
+const V53_TEXT = {
+  'cfail.title': ['Claude isn’t responding', 'Claude ไม่ตอบสนอง', 'Claude جواب نمی‌دهد'],
+  'cfail.text': ['Claude isn’t responding right now. Try again with Claude, or use the free Gemini key this time?', 'ขณะนี้ Claude ไม่ตอบสนอง จะลองใหม่กับ Claude หรือใช้คีย์ Gemini ฟรีสำหรับครั้งนี้?', 'Claude الان جواب نمی‌دهد. دوباره با Claude امتحان کنیم، یا این بار از کلید رایگان Gemini استفاده کنیم؟'],
+  'cfail.retry': ['Try Claude again', 'ลอง Claude อีกครั้ง', 'دوباره با Claude'],
+  'cfail.gemini': ['Use Gemini this time', 'ใช้ Gemini ครั้งนี้', 'این بار با Gemini'],
+  'cfail.note': ['Only this one document goes to Gemini. Nothing is saved before you check it.', 'ส่งให้ Gemini เฉพาะเอกสารนี้เท่านั้น ไม่มีการบันทึกก่อนที่คุณจะตรวจสอบ', 'فقط همین یک سند به Gemini فرستاده می‌شود. پیش از بررسی شما چیزی ذخیره نمی‌شود.'],
+  'ai.cancelled': ['Not read by AI. Fill in by hand, or try again.', 'ยังไม่ได้อ่านด้วย AI กรอกข้อมูลเอง หรือลองอีกครั้ง', 'با هوش مصنوعی خوانده نشد. دستی پر کن یا دوباره امتحان کن.'],
+  'ai.slowHint': ['Reading… large documents can take up to 3 minutes.', 'กำลังอ่าน… เอกสารขนาดใหญ่อาจใช้เวลาถึง 3 นาที', 'در حال خواندن… سندهای بزرگ ممکن است تا ۳ دقیقه طول بکشند.'],
+  'ai.status': ['AI document reading (Claude; Gemini only when you allow it)', 'อ่านเอกสารด้วย AI (Claude; ใช้ Gemini เมื่อคุณอนุญาตเท่านั้น)', 'خواندن سند با هوش مصنوعی (Claude؛ Gemini فقط با اجازهٔ شما)'],
+  'ai.typeHint': ['Suggested by the AI: check it', 'AI แนะนำ: กรุณาตรวจสอบ', 'پیشنهاد هوش مصنوعی: بررسی کن'],
+  'mc.title': ['Check month folders', 'ตรวจสอบโฟลเดอร์เดือน', 'بررسی پوشه‌های ماه'],
+  'mc.sub': ['Vehicles whose folder month is not their coverage start month', 'รถที่โฟลเดอร์เดือนไม่ตรงกับเดือนเริ่มคุ้มครอง', 'خودروهایی که ماه پوشه‌شان با ماه شروع پوشش یکی نیست'],
+  'mc.explain': ['Read only. A vehicle’s month folder follows its coverage start date (วันเริ่มคุ้มครอง). Nothing moves until you tap Move on a row. Move takes the plate folder with all its files (file names stay the same) and can be undone.', 'อ่านอย่างเดียว โฟลเดอร์เดือนของรถยึดตามวันเริ่มคุ้มครอง จะไม่มีการย้ายจนกว่าคุณจะกด ย้าย ในแต่ละแถว การย้ายจะย้ายโฟลเดอร์ทะเบียนรถพร้อมไฟล์ทั้งหมด (ชื่อไฟล์ไม่เปลี่ยน) และย้อนกลับได้', 'فقط خواندنی. پوشهٔ ماهِ هر خودرو از تاریخ شروع پوشش (วันเริ่มคุ้มครอง) پیروی می‌کند. تا وقتی روی «انتقال» یک ردیف نزنی چیزی جابه‌جا نمی‌شود. انتقال، پوشهٔ پلاک را با همهٔ فایل‌هایش می‌برد (نام فایل‌ها عوض نمی‌شود) و قابل بازگشت است.'],
+  'mc.loading': ['Checking the month folders…', 'กำลังตรวจสอบโฟลเดอร์เดือน…', 'در حال بررسی پوشه‌های ماه…'],
+  'mc.none': ['Every vehicle is in the month of its coverage start.', 'รถทุกคันอยู่ในเดือนของวันเริ่มคุ้มครองแล้ว', 'همهٔ خودروها در ماه شروع پوشش خودشان هستند.'],
+  'mc.count': ['{n} vehicles in another month', 'รถ {n} คันอยู่ในเดือนอื่น', '{n} خودرو در ماه دیگری هستند'],
+  'mc.now': ['Folder', 'โฟลเดอร์', 'پوشه'],
+  'mc.want': ['Coverage start', 'เริ่มคุ้มครอง', 'شروع پوشش'],
+  'mc.move': ['Move', 'ย้าย', 'انتقال'],
+  'mc.undo': ['Undo', 'ย้อนกลับ', 'بازگشت'],
+  'mc.moveQ': ['Move {x} from {a} to {b}? All its folders and files go with it; file names stay the same. You can undo this.', 'ย้าย {x} จาก {a} ไป {b}? โฟลเดอร์และไฟล์ทั้งหมดจะย้ายไปด้วย ชื่อไฟล์ไม่เปลี่ยน และย้อนกลับได้', '{x} از {a} به {b} منتقل شود؟ همهٔ پوشه‌ها و فایل‌هایش همراهش می‌روند و نام فایل‌ها عوض نمی‌شود. قابل بازگشت است.'],
+  'mc.moved': ['Moved to {x}.', 'ย้ายไป {x} แล้ว', 'به {x} منتقل شد.'],
+  'mc.undone': ['Moved back to {x}.', 'ย้ายกลับไป {x} แล้ว', 'به {x} برگشت.'],
+  'mc.conflict': ['{x} already has a folder for this plate. Nothing was moved: check both folders in Drive.', '{x} มีโฟลเดอร์ของทะเบียนนี้อยู่แล้ว ไม่มีการย้าย กรุณาตรวจสอบทั้งสองโฟลเดอร์ใน Drive', '{x} از قبل پوشه‌ای برای این پلاک دارد. چیزی منتقل نشد: هر دو پوشه را در Drive بررسی کن.'],
+  'mc.undoFail': ['Cannot undo: the previous month folder is gone or already has this plate.', 'ย้อนกลับไม่ได้: โฟลเดอร์เดือนเดิมไม่มีแล้ว หรือมีทะเบียนนี้อยู่แล้ว', 'بازگشت ممکن نیست: پوشهٔ ماه قبلی دیگر نیست یا همین پلاک را دارد.'],
+  'mc.done': ['Moved', 'ย้ายแล้ว', 'منتقل شد'],
+  'mc.open': ['Check', 'ตรวจสอบ', 'بررسی'],
+};
+Object.assign(V5_TEXT, V53_TEXT);
 for (const [key, values] of Object.entries(V5_TEXT)) {
   for (const l of Object.keys(D)) {
     D[l][key] = l === 'th' ? values[1] : (l === 'fa' ? values[2] : values[0]);
