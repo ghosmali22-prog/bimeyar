@@ -73,7 +73,7 @@ async function seqReset() {
 function draw() {
   const t = x.t, ro = !x.admin(), top = $('.sheet.bs')?.scrollTop || 0, sec = (title, body) => `<fieldset class="fgroup"><legend>${t(title)}</legend>${body}</fieldset>`;
   x.sheet({ title: t('bs.title'), sub: t(ro ? 'bs.subRo' : 'bs.sub'), cls: 'wide bs', body: `<form class="form" data-form="invoice" id="bsForm" novalidate>
-    ${sec('bs.banks', `${D.banks.length ? D.banks.map(bankCard).join('') : `<p class="muted">${t('bill.noBank')}</p>`}${btn('bs-add', 'bs.addBank', 'plus')}
+    ${sec('bs.banks', `${D.banks.length ? D.banks.map(bankCard).join('') : `<p class="muted">${t('bs.noBank')}</p>`}${btn('bs-add', 'bs.addBank', 'plus')}
       ${ro ? '' : `<details class="bs-imp"${msg ? ' open' : ''}><summary>${t('bs.import')}</summary><p class="muted">${t('bs.importHint')}</p><textarea id="bsImp" rows="4" dir="ltr" autocomplete="off" spellcheck="false"></textarea>${btn('bs-import', 'bs.importGo', 'download')}${msg ? `<p class="note">${x.icon('info', 15)}<span>${x.esc(msg)}</span></p>` : ''}</details>`}`)}
     ${sec('bs.issuer', `<div class="bl-g3">${f('issuer.name', 'bs.iName', D.issuer.name)}${f('issuer.person', 'bs.iPerson', D.issuer.person)}${f('issuer.licence', 'bs.iLic', D.issuer.licence, 'dir="ltr"')}${f('issuer.phone', 'bs.iPhone', D.issuer.phone, 'dir="ltr"')}</div>${f('issuer.signer', 'bs.iSigner', D.issuer.signer)}`)}
     ${sec('bs.numbers', `<div class="bl-g3">${f('vatRate', 'bs.vat', D.vatRate, 'type="number" min="0" max="30" step="0.01"')}${f('creditDays', 'bs.credit', D.creditDays, 'type="number" min="0" max="365"')}${f('reminderDays', 'bs.remind', D.reminderDays, 'type="number" min="0" max="60"')}${f('maxInst', 'bs.max', D.maxInst, 'type="number" min="1" max="6"')}</div>`)}
