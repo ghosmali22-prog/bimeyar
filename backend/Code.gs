@@ -3357,6 +3357,7 @@ function billSetDefaults() {
     name: 'RICH INSURANCE', person: '', licence: '', phone: '', signer: '',
   }, vatRate: 7, creditDays: 30, reminderDays: 3, maxInst: 6,
   insurers: [{ id: 'viriyah', name: 'บริษัท วิริยะประกันภัย จำกัด (มหาชน)',
+    aliases: ['Viriyah Insurance'],
     address: '121/28, 121/65 อาคารอาร์ เอส ทาวเวอร์ ถ.รัชดาภิเษก แขวงดินแดง เขตดินแดง กรุงเทพฯ 10400', taxId: '0107555000139' }] };
 }
 
@@ -3394,6 +3395,12 @@ function billSetClean(x) {
   }
   if (Array.isArray(x.insurers)) out.insurers = billSetIds(x.insurers.map(r => ({ ...billSetFields(r, { name: 160, address: 300, taxId: 20 }), id: billSetObject(r).id }))
     .filter(r => r.name).slice(0, 60), 'insurer_');
+  // Optional aliases; old settings without the field remain valid.
+  if (Array.isArray(x.insurers)) x.insurers.filter(r => billSetString(billSetObject(r).name, 160)).slice(0, 60).forEach((r, i) => {
+    if (!Object.prototype.hasOwnProperty.call(billSetObject(r), 'aliases')) return;
+    const a = Array.isArray(r.aliases) ? r.aliases : typeof r.aliases === 'string' ? r.aliases.split(/[|\n]/) : [];
+    out.insurers[i].aliases = [...new Set(a.map(v => billSetString(v, 160)).filter(Boolean))].slice(0, 20);
+  });
   return out;
 }
 
