@@ -139,6 +139,19 @@
 .bs-imp textarea { width: 100%; margin: 8px 0; }
 .bl-warn:empty { display: none; }
 .bl-warn .note, #blDiff .note { margin: 0 0 4px; }
+/* AI-filled fields keep a mark until the user edits them; low = the AI was not sure */
+.bl-airead { display: flex; flex-direction: column; gap: 8px; }
+.bl-airead .note { margin: 0; }
+.form label.bl-aibtn { flex-direction: row; align-items: center; gap: 6px; align-self: flex-start; position: relative; cursor: pointer; color: var(--acc-text); font-size: var(--fs-sm); }
+@media (max-width: 900px) { .form label.bl-aibtn { min-height: 44px; height: auto; } }
+.bl-aibtn[aria-disabled=true] { opacity: .55; cursor: default; }
+.bl-aibtn:focus-within { outline: 2px solid var(--acc); outline-offset: 2px; }
+.fld.bl-ai > input, .fld.bl-ai > textarea { box-shadow: inset 0 0 0 1.5px var(--acc); }
+.fld.bl-ai > .fl::after { content: ' · AI'; color: var(--acc-text); font-weight: 700; }
+.fld.bl-ai.low > input, .fld.bl-ai.low > textarea { box-shadow: inset 0 0 0 1.5px var(--warn); }
+.fld.bl-ai.low > .fl::after { color: var(--warn); content: ' · AI ?'; }
+.bl-newins { flex-wrap: wrap; align-items: center; }
+.bl-newins .btn { margin-inline-start: auto; }
 /* paid status of a saved bill */
 .bl-pay legend { display: flex; align-items: center; gap: 8px; }
 .bl-pay legend .pill { font-size: 11.5px; }

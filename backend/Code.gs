@@ -959,6 +959,7 @@ const ACTIONS = {
   },
 
   /* ---------- AI document reading (Gemini) ---------- */
+  billAiRead: { need: 'editor', run: req => billAiRead(req) },
   aiExtract: {
     need: 'editor',
     run: req => aiExtract(req),
@@ -2971,7 +2972,76 @@ const AI_PROMPT_CLAUDE = [
   '- fields: include EVERY key below; value null when not clearly printed:',
 ].concat(Object.keys(AI_FIELDS).map(k => '  ' + k + ': ' + AI_FIELDS[k])).join('\n');
 
-function aiExtract(req) {
+const BILL_AI_FIELDS = {
+  insurer: "Insurance company's full registered name exactly as printed in the header",
+  insurerAddress: "Insurer's head-office address as printed in the header",
+  insurerTaxId: 'Insurer tax ID, digits only',
+  insuredName: 'ผู้เอาประกันภัย exactly as printed; NEVER the beneficiary / ผู้รับประโยชน์, leasing company or agent',
+  insuredAddress: "The insured's address exactly as printed",
+  policyNo: 'The full policy number as printed, including ALL groups',
+  plate: 'Plate number only, NN-NNNN when 2 + 4 digits; null on Non-Motor',
+  province: 'ONLY the province text in the plate cell, never from an address; null on Non-Motor',
+  start: 'Coverage period start, YYYY-MM-DD with the YEAR EXACTLY AS PRINTED',
+  end: 'Coverage period end, YYYY-MM-DD with the YEAR EXACTLY AS PRINTED',
+  net: 'เบี้ยประกันภัยสุทธิ (NET premium); NEVER เบี้ยตามความคุ้มครองหลัก or premium before discounts',
+  stamp: 'อากรแสตมป์ (stamp duty)',
+  vat: 'ภาษีมูลค่าเพิ่ม (VAT)',
+  total: 'เบี้ยประกันภัยรวม (total premium)',
+};
+const BILL_AI_CAPS = { insurer: 300, insurerAddress: 1500, insurerTaxId: 20, insuredName: 300,
+  insuredAddress: 1500, policyNo: 200, plate: 100, province: 100, start: 10, end: 10,
+  net: 15, stamp: 15, vat: 15, total: 15 };
+const BILL_AI_PROMPT = [
+  'Read ONE Thai insurance policy / schedule (motor, Non-Motor or พ.ร.บ.). All attached pages belong to that one policy.',
+  'Return ONLY one JSON object, no markdown: {"fields":{"key":{"value":string|null,"confidence":number}}}.',
+  'Include every key listed below and no other fields.',
+  'STRICT RULES: Only copy clearly printed values. Missing, unreadable or uncertain values must be null. Never guess, infer, calculate or invent data.',
+  'Convert Thai digits (๐-๙) to 0-9. Preserve names and addresses as printed.',
+  'Dates: YYYY-MM-DD, keeping the YEAR EXACTLY AS PRINTED (2569 stays 2569). Do not convert eras.',
+  'Money: digits with a dot and exactly 2 decimals, no commas or currency. Read the printed NET premium after discounts, not the premium before discounts.',
+  'Confidence: 0 to 1; 0.9+ only for sharp, unambiguous text; below 0.6 for partly blurred text or unclear labels; 0 for null.',
+  'Fields:',
+  Object.keys(BILL_AI_FIELDS).map(k => '  ' + k + ': ' + BILL_AI_FIELDS[k]).join('\n'),
+].join('\n');
+
+function billAiSchema() {
+  const props = {};
+  Object.keys(BILL_AI_FIELDS).forEach(k => {
+    props[k] = { type: 'object', description: BILL_AI_FIELDS[k], properties: {
+      value: { type: ['string', 'null'] }, confidence: { type: 'number', minimum: 0, maximum: 1 },
+    }, required: ['value', 'confidence'] };
+  });
+  return { type: 'object', properties: { fields: { type: 'object', properties: props, required: Object.keys(props) } }, required: ['fields'] };
+}
+
+/** Whitelist both providers before caching; no model-supplied metadata or field values enter logs. */
+function billAiNormalize(o) {
+  const src = o && o.fields && typeof o.fields === 'object' && !Array.isArray(o.fields) ? o.fields : {};
+  const fields = {};
+  Object.keys(BILL_AI_FIELDS).forEach(k => {
+    const x = src[k];
+    let v = x && typeof x.value === 'string' ? x.value.trim().replace(/[๐-๙]/g, d => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(d))) : '';
+    // Reject overlong values rather than truncating identifiers or amounts into different values.
+    if (v.length > BILL_AI_CAPS[k]) v = '';
+    if (/^(net|stamp|vat|total)$/.test(k) && !/^\d{1,12}(\.\d{1,2})?$/.test(v)) v = '';
+    if (/^(start|end)$/.test(k) && !/^\d{4}-\d{2}-\d{2}$/.test(v)) v = '';
+    if (k === 'insurerTaxId' && !/^\d+$/.test(v)) v = '';
+    const c = x && (typeof x.confidence === 'number' || typeof x.confidence === 'string') ? Number(x.confidence) : 0;
+    fields[k] = { value: v || null, confidence: v && isFinite(c) ? Math.min(1, Math.max(0, c)) : 0 };
+  });
+  return { fields: fields };
+}
+
+function billAiCacheKey(files) {
+  const d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, files.map(f => f.mime + ':' + f.data).join('|'));
+  return 'bl1_' + Utilities.base64EncodeWebSafe(d).replace(/=+$/, '');
+}
+
+function aiExtract(req) { return aiReadCore(req, false); }
+function billAiRead(req) { return aiReadCore(req, true); }
+
+/** Shared transport only: legacy extraction retains its prompt, normalization, cache and logs. */
+function aiReadCore(req, bill) {
   const allowGemini = req.allowGemini === true;
   const files = (req.files || []).slice(0, 8);
   if (!files.length) throw err('bad_request', 'No file');
@@ -2984,21 +3054,21 @@ function aiExtract(req) {
     return { inline_data: { mime_type: mime, data: String(f.data || '') } };
   });
   if (bytes > AI_MAX_BYTES) throw err('too_big', 'Files are too large for reading');
-  parts.push({ text: AI_PROMPT });
+  parts.push({ text: bill ? BILL_AI_PROMPT : AI_PROMPT });
   const chain = aiChain(files, allowGemini);
   const keys = { claude: claudeKey(), gemini: aiKey() };
   const payloadFor = m => m.prov === 'claude' ? claudeBody(
     files.map(f => f.mime === 'application/pdf'
       ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: String(f.data || '') } }
       : { type: 'image', source: { type: 'base64', media_type: String(f.mime), data: String(f.data || '') } })
-      .concat([{ type: 'text', text: AI_PROMPT_CLAUDE }])
+      .concat([{ type: 'text', text: bill ? BILL_AI_PROMPT : AI_PROMPT_CLAUDE }])
   ) : JSON.stringify({
     contents: [{ role: 'user', parts }],
-    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: aiSchema(), thinkingConfig: { thinkingLevel: m.think } },
+    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: bill ? billAiSchema() : aiSchema(), thinkingConfig: { thinkingLevel: m.think } },
   });
 
   const t0 = Date.now(), attempts = [];
-  const cache = CacheService.getScriptCache(), ck = aiCacheKey(files);
+  const cache = CacheService.getScriptCache(), ck = bill ? billAiCacheKey(files) : aiCacheKey(files);
   let last = null;   // last error: { busy, code, msg }
   let mine = false;  // this request runs provider calls (and must clear the "running" mark)
   try {
@@ -3034,11 +3104,12 @@ function aiExtract(req) {
           Utilities.sleep(wait);
         }
         if (left() < AI_MIN_LEFT_MS) break;
-        const r = aiAttempt(m, payload, key);
+        const r = aiAttempt(m, payload, key, bill ? billAiNormalize : null);
         attempts.push({ prov: m.prov, model: m.id, status: r.status, ms: r.ms, tokens: r.tokens || 0 });
         if (r.out) {
           const slot = VFILE_SLOTS.indexOf(String(r.out.slot || '')) >= 0 ? String(r.out.slot) : '';
-          const res = Object.assign({ docType: r.out.docType || 'other', docName: String(r.out.docName || '').slice(0, 60), slot: slot, fields: r.out.fields || {}, prov: m.prov, model: m.id, tries: attempts.length }, aiSuggestions(r.out));
+          const res = bill ? Object.assign(billAiNormalize(r.out), { prov: m.prov, model: m.id })
+            : Object.assign({ docType: r.out.docType || 'other', docName: String(r.out.docName || '').slice(0, 60), slot: slot, fields: r.out.fields || {}, prov: m.prov, model: m.id, tries: attempts.length }, aiSuggestions(r.out));
           try { cache.put(ck + ':res', JSON.stringify(res), AI_CACHE_S); } catch (e) { }   // kept even if the app stopped waiting
           return res;
         }
@@ -3060,6 +3131,7 @@ function aiExtract(req) {
   } finally {
     if (mine) try { cache.remove(ck + ':run'); } catch (e) { }
     const base = { at: new Date().toISOString(), files: files.length, kb: Math.round(bytes / 1024), allowGemini };
+    if (bill) base.kind = 'bill';
     aiLog(attempts.map((a, i) => Object.assign({}, base, a, { try: i + 1, of: attempts.length, totalMs: Date.now() - t0 })));
   }
 }
@@ -3077,12 +3149,12 @@ function aiCached(cache, ck) {
  * One request to one model. Returns { out } on success, otherwise
  * { status, retry, busy, fatal?, msg }. retry/busy = 429, 500, 503, 504, timeout or network error.
  */
-function aiAttempt(m, payload, key) {
-  return m.prov === 'claude' ? claudeAttempt(m, payload, key) : geminiAttempt(m, payload, key);
+function aiAttempt(m, payload, key, normalize) {
+  return m.prov === 'claude' ? claudeAttempt(m, payload, key, normalize) : geminiAttempt(m, payload, key);
 }
 
 /** One request to Claude (Messages API). Same return shape as geminiAttempt. */
-function claudeAttempt(m, payload, key) {
+function claudeAttempt(m, payload, key, normalize) {
   const t = Date.now();
   let res;
   try {
@@ -3104,7 +3176,7 @@ function claudeAttempt(m, payload, key) {
     if (!text) return { status: 'empty', ms: ms, tokens: tokens, retry: false, msg: 'The AI could not read this document' };
     out = claudeParse(text);
     if (!out) return { status: 'badjson', ms: ms, tokens: tokens, retry: false, msg: 'The AI answer was not valid' };   // -> Gemini
-    return { status: 'ok', ms: ms, tokens: tokens, out: claudeNormalize(out) };
+    return { status: 'ok', ms: ms, tokens: tokens, out: (normalize || claudeNormalize)(out) };
   }
   const status = 'http' + code;
   // 529 = Anthropic overloaded

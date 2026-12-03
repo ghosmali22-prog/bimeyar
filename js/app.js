@@ -3812,7 +3812,7 @@ const ACT = {
 };
 // v5.5 bills (invoice v2): Motor creation is handled by js/billui.js.
 Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () => S.store, vehicles: cid => latestOf(vehOf(cust(cid))), onClose: f => { sheetClose = f; },
-  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay,
+  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
   }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
 

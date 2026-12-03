@@ -267,6 +267,11 @@ export class LocalStore {
   /** No AI in "this device" mode. Automated tests may set globalThis.BIMEYAR_TEST_AI (a fake reader) before the app starts. */
   get aiReady() { return typeof globalThis.BIMEYAR_TEST_AI === 'function'; }
   aiExtract(files) { return withConsent(extra => globalThis.BIMEYAR_TEST_AI(files, extra)); }
+  billAiRead(files) {
+    return withConsent(extra => typeof globalThis.BIMEYAR_TEST_BILL_AI === 'function'
+      ? globalThis.BIMEYAR_TEST_BILL_AI(files, extra)
+      : Promise.reject(Object.assign(new Error('AI needs the cloud'), { code: 'ai_nokey' })));
+  }
 
   vehicleMonthMove(vehicleId, ym) { return this.changeVehicleMonth(vehicleId, ym, false); }
   vehicleMonthUndo(vehicleId) { return this.changeVehicleMonth(vehicleId, '', true); }

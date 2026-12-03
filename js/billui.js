@@ -2,7 +2,9 @@
 // Amounts in the state stay exactly as typed (baht text); js/bill.js does all the maths.
 import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCompanyName, policyNoShort, plateShort, insurerKey, billName } from './bill.js';
 import { DEF_SETTINGS } from './billset.js';
-import { loadBillSettings } from './billsetui.js';
+import { loadBillSettings, addInsurer } from './billsetui.js';
+import { prepare } from './ai.js';
+import { billFromAi } from './billai.js';
 import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
 import { isoToday } from './dates.js';
@@ -120,7 +122,9 @@ async function setPaid(key, on) {
 function paintPay() { const el = $('#blPayBox'); if (el && B) el.outerHTML = payHtml(calc()) || ''; }
 
 /* ---------- form ---------- */
-const fld = (label, path, v, attrs = '') => `<label class="fld"><span class="fl">${label}</span><input data-bl="${path}" value="${x.esc(v ?? '')}" ${attrs}></label>`;
+/** a field the AI filled keeps a mark until it is edited (low = the AI was not sure) */
+const aiCls = path => B?.ai?.has(path) ? ` bl-ai${B.aiLow?.has(path) ? ' low' : ''}` : '';
+const fld = (label, path, v, attrs = '') => `<label class="fld${aiCls(path)}"><span class="fl">${label}</span><input data-bl="${path}" value="${x.esc(v ?? '')}" ${attrs}></label>`;
 const seg = (act, val, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" class="${String(v) === String(val) ? 'on' : ''}" data-act="${act}" data-v="${v}">${l}</button>`).join('')}</div>`;
 
 function rowCard(r, i, c) {
@@ -129,7 +133,51 @@ function rowCard(r, i, c) {
   return `<div class="bl-row"><div class="bl-row-h"><b><bdi>${x.esc(r.plate) || t('bill.row')}</bdi></b><span class="bl-pay" id="blPay${i}">${R ? fmt(R.payable) : ''}</span>
       <button type="button" class="icon-btn sm" data-act="bl-row-del" data-i="${i}" aria-label="${t('u.remove')}" ${B.d.rows.length < 2 ? 'disabled' : ''}>${x.icon('x', 15)}</button></div>
     <div class="bl-g3">${fld(t('cf.plate'), `rows.${i}.plate`, r.plate)}${fld(t('cf.policyNo'), `rows.${i}.policyNo`, r.policyNo, 'dir="ltr"')}${fld(t('cf.policyStart'), `rows.${i}.start`, r.start, 'type="date"')}${fld(t('cf.policyExpiry'), `rows.${i}.end`, r.end, 'type="date"')}${MONEY.filter(k => k !== 'wht' || B.d.company).map(m).join('')}</div>
+    ${aiRowHtml(i)}
     <div class="bl-warn" id="blWarn${i}">${warnHtml(R)}</div></div>`;
+}
+/* ---------- read the amounts from the policy with AI (billAiRead): fills the form, nothing is saved before an export ---------- */
+function aiRowHtml(i) {
+  const t = x.t, busy = B.aiBusy === i, marked = [...(B.ai || [])].some(p => p.startsWith(`rows.${i}.`));
+  if (!x.canEdit?.() || !x.store()?.billAiRead) return '';
+  return `<div class="bl-airead">${marked ? `<p class="note">${x.icon('sparkle', 15)}<span>${t('bill.aiCheck')}</span></p>` : ''}
+    <label class="btn ghost sm bl-aibtn${busy ? ' busy' : ''}"${B.aiBusy != null ? ' aria-disabled="true"' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('sparkle', 15)}<span>${t(busy ? 'bill.aiBusy' : 'bill.aiRead')}</span>
+      <input type="file" accept="application/pdf,image/*" multiple data-bl-ai="${i}" class="sr-only" ${B.aiBusy != null ? 'disabled' : ''}></label></div>`;
+}
+async function aiRead(i, files) {
+  if (!B || B.aiBusy != null || !files.length || !B.d.rows[i]) return;
+  const me = B, store = x.store(), s = set();
+  me.aiBusy = i; redraw();
+  try {
+    const res = await store.billAiRead(await prepare(files));
+    if (B !== me || x.store() !== store) return;
+    const { row, insurer, cust, low } = billFromAi(res);
+    const d = me.d, keys = Object.keys(row);
+    if (!keys.length && !insurer.name) return x.toast(x.t('bill.aiNothing'), 'err');
+    // one bill = one insurer: another row of this bill with a different insurer refuses the result
+    const other = insurer.name && d.insurer.name && insurerKey(d.insurer.name) !== insurerKey(insurer.name) && d.rows.some((r, k) => k !== i && (r.vehicleId || r.plate || r.net));
+    if (other) return x.toast(x.t('bill.mixed'), 'err');
+    me.ai ||= new Set(); me.aiLow ||= new Set();
+    const mark = (path, key) => { me.ai.add(path); if (low.includes(key)) me.aiLow.add(path); else me.aiLow.delete(path); };
+    for (const k of keys) { d.rows[i][k] = row[k]; mark(`rows.${i}.${k}`, 'row.' + k); }
+    if (keys.some(k => ['net', 'stamp', 'vat', 'total'].includes(k))) d.rows[i].final = '';   // a typed final amount belonged to the old figures
+    if (insurer.name) {
+      const hit = insurerOf(insurer.name, s.insurers);
+      const next = hit ? { ...hit } : { name: insurer.name, address: insurer.address || '', taxId: insurer.taxId || '' };
+      for (const k of ['name', 'address', 'taxId']) if (next[k] && next[k] !== d.insurer[k]) { d.insurer[k] = next[k]; mark(`insurer.${k}`, hit ? '' : 'insurer.' + k); }
+      d.rows[i].insurer = next.name;
+      me.newIns = hit ? null : next;
+    }
+    for (const k of ['name', 'address']) if (cust[k] && !String(d.cust[k] || '').trim()) { d.cust[k] = cust[k]; mark(`cust.${k}`, 'cust.' + k); }
+    x.toast(x.t('bill.aiDone'));
+  } catch (e) {
+    if (B === me && e?.code !== 'ai_cancel') x.toast(e?.key ? x.t(e.key) : x.aiErr(e), 'err');
+  } finally { if (B === me) { me.aiBusy = null; redraw(); } }
+}
+function newInsHtml() {
+  const n = B.newIns;
+  if (!n || insurerKey(n.name) !== insurerKey(B.d.insurer.name) || insurerOf(n.name, set().insurers)) return '';
+  return `<div class="note bl-newins">${x.icon('info', 15)}<span>${x.t('bill.insNew')}</span>${x.admin?.() ? `<button type="button" class="btn ghost sm" data-act="bl-ins-add">${x.icon('plus', 15)}<span>${x.t('bill.insAdd')}</span></button>` : ''}</div>`;
 }
 function warnHtml(R) {
   if (!R) return '';
@@ -164,10 +212,10 @@ function draw() {
     <div class="seg bl-tabs"><button class="${B.tab === 'edit' ? 'on' : ''}" data-act="bl-tab" data-v="edit">${t('inv.tabEdit')}</button><button class="${B.tab === 'pv' ? 'on' : ''}" data-act="bl-tab" data-v="pv">${t('inv.tabPreview')}</button></div>
     <div class="bl-cols" data-tab="${B.tab}"><form class="form bl-form" data-form="invoice" id="blForm" novalidate>
       <fieldset class="fgroup"><legend>${t('g.customer')}</legend>${seg('bl-co', d.company ? 1 : 0, [[1, t('bill.company')], [0, t('bill.personal')]])}
-        ${fld(t('cf.name'), 'cust.name', d.cust.name)}<label class="fld"><span class="fl">${t('cf.address')}</span><textarea data-bl="cust.address" rows="2">${x.esc(d.cust.address)}</textarea></label></fieldset>
+        ${fld(t('cf.name'), 'cust.name', d.cust.name)}<label class="fld${aiCls('cust.address')}"><span class="fl">${t('cf.address')}</span><textarea data-bl="cust.address" rows="2">${x.esc(d.cust.address)}</textarea></label></fieldset>
       <fieldset class="fgroup"><legend>${t('bill.doc')}</legend><div class="fgrid">${fld(t('inv.issue'), 'issue', d.issue, 'type="date"')}${fld(t('inv.due'), 'due', d.due, 'type="date"')}</div></fieldset>
       <fieldset class="fgroup"><legend>${t('cf.insurer')}</legend>${fld(t('cf.name'), 'insurer.name', d.insurer.name, 'list="blIns"')}<datalist id="blIns">${s.insurers.map(i => `<option value="${x.esc(i.name)}">`).join('')}</datalist>
-        <label class="fld"><span class="fl">${t('cf.address')}</span><textarea data-bl="insurer.address" rows="2">${x.esc(d.insurer.address)}</textarea></label>${fld(t('bill.taxId'), 'insurer.taxId', d.insurer.taxId, 'dir="ltr" inputmode="numeric"')}</fieldset>
+        <label class="fld${aiCls('insurer.address')}"><span class="fl">${t('cf.address')}</span><textarea data-bl="insurer.address" rows="2">${x.esc(d.insurer.address)}</textarea></label>${fld(t('bill.taxId'), 'insurer.taxId', d.insurer.taxId, 'dir="ltr" inputmode="numeric"')}${newInsHtml()}</fieldset>
       <fieldset class="fgroup"><legend>${t('bill.rows')} (${d.rows.length})</legend>${d.rows.map((r, i) => rowCard(r, i, c)).join('')}
         ${free.length ? `<label class="fld"><span class="fl">${t('bill.addVehicle')}</span><select data-bl-add><option value="">—</option>${free.map(v => `<option value="${x.esc(v.id)}">${x.esc(x.vehLabel(v))}</option>`).join('')}</select></label>` : ''}
         <button type="button" class="btn ghost block" data-act="bl-row-add">${x.icon('plus', 17)}<span>${t('bill.addRow')}</span></button></fieldset>
@@ -267,6 +315,7 @@ function onInput(el) {
   let o = d;
   for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]] ??= {};
   o[ks.at(-1)] = el.value;
+  if (B.ai?.delete(path)) { B.aiLow?.delete(path); el.closest('.fld')?.classList.remove('bl-ai', 'low'); }   // checked by the user
   if (path === 'due') d.dueTyped = true;
   if (path === 'issue' && !d.dueTyped) { d.due = dueDefault(d.issue, set().creditDays); const f = $('[data-bl="due"]'); if (f) f.value = d.due; }
   if (path === 'insurer.name') {
@@ -277,6 +326,7 @@ function onInput(el) {
 }
 function onChange(el) {
   if (!B) return;
+  if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; aiRead(+el.dataset.blAi, files); return; }
   if (el.matches?.('[data-bl-add]')) {
     const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
     const a = insurerKey(v.insurer), b = insurerKey(B.d.insurer.name);
@@ -377,7 +427,22 @@ const ACTS = {
   'bl-n'(el) { if (+el.dataset.v === B.d.n) return; B.d.n = +el.dataset.v; B.d.inst = []; B.d.part = {}; B.view = 'main'; redraw(); },
   'bl-view'(el) { B.view = el.dataset.v; redraw(); },
   'bl-row-add'() { B.d.rows.push(rowOf({ id: '', plate: '' })); redraw(); },
-  'bl-row-del'(el) { if (B.d.rows.length > 1) { B.d.rows.splice(+el.dataset.i, 1); redraw(); } },
+  'bl-row-del'(el) {
+    if (B.d.rows.length < 2 || B.aiBusy != null) return;
+    B.d.rows.splice(+el.dataset.i, 1);
+    for (const p of [...(B.ai || [])]) if (p.startsWith('rows.')) { B.ai.delete(p); B.aiLow?.delete(p); }   // row numbers moved
+    redraw();
+  },
+  async 'bl-ins-add'(el) {
+    const me = B, n = me?.newIns; if (!n || !x.admin?.()) return;
+    el.disabled = true;
+    try {
+      const added = await addInsurer(n, (a, b) => insurerKey(a) === insurerKey(b));
+      SET = await loadBillSettings();
+      if (B !== me) return;
+      me.newIns = null; x.toast(x.t(added ? 'bill.insAdded' : 'bill.insThere')); redraw();
+    } catch (e) { if (B === me) { el.disabled = false; x.toast(x.t('bill.insAddErr', { e: e?.message || e?.code || '' }), 'err'); } }
+  },
   'bl-paid'(el) { return setPaid(el.dataset.k, el.dataset.v === '1'); },
   'bl-zoom'(el) { setZoom(el.dataset.v); },
   'bl-full'() { setFull(!FULL); },
