@@ -175,7 +175,22 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.4.0 (pending PR; backend Version 23 pending deploy)**: fixed customer numbers. Frontend **v5.4.0** (`APP_VERSION`
+- **v5.5.0 (PR feature/invoice-v2; backend Version 25 DEPLOYED)**: new bills (ใบแจ้งหนี้ / ใบวางบิล), see CHANGELOG.
+  Frontend **v5.5.0** (`APP_VERSION` 5.5.0, SW cache `bimeyar-v5.5.0`, shell lists every bill JS/CSS/font/harfbuzz file,
+  checked by `tests/sw-shell.test.mjs`). Code: `js/bill*.js` (`bill.js` satang maths = `blTotals` in Code.gs; parity test),
+  `js/billui.js` (form, preview zoom, paid, AI read), `js/billpaper.js` + `css/bill.css` (paper, fixed colours, self-hosted
+  OFL fonts), `js/billedit.js` / `billlayout.js` (layout editor, A4 px), `js/billexport.js` / `billpdf.js` / `billglyph.js`
+  (vector PDF, harfbuzz) / `billdocx.js` / `zip.js`, `js/billset*.js` (Bill settings), `js/billai.js`.
+  Backend (add-only): `billSettingsGet/Save`, `billLayoutGet/Save`, `billSave/List/Get/Status`, `blSeqReset` (Version 24)
+  + `billAiRead` (Version 25; shares `aiReadCore` with `aiExtract`, which is unchanged; cache `bl1_`, aiLog `kind:'bill'`).
+  Data: record JSON root/_app/bills (tag `bill`), ONE PDF per number in vehicle folder 4 (`kind:'bill'`, `blid`, `invNo`),
+  shortcuts `billsc` in the other vehicles' folders; `BL_SEQ` = { BE year: n }, numbers never reused (trash counts);
+  `BL_TEST_CID` (set by hand) → `TEST-BL-…` from `BL_TEST_SEQ`. NO BigInt in Code.gs (`tests/gs-syntax.test.mjs`).
+  Old RI-/PRB- invoices: creating and the RI "Edit" removed; existing ones listed / viewable / Paid. Non-Motor and
+  พ.ร.บ. bills come later (owner's answers in the local docs/invoice/PROGRESS.md: Non-Motor columns, PRB on the shared BL
+  series, PRB PDF in the insured's folder). **Rollback**: frontend tag **`v5.4.0-stable`** + backend **Version 23**
+  (bills already in Drive stay; v5.4.0 does not show them).
+- **v5.4.0 (live; backend Version 23)**: fixed customer numbers. Frontend **v5.4.0** (`APP_VERSION`
   5.4.0, SW cache `bimeyar-v5.4.0`, shell adds `js/custno.js`) + backend **Version 23** (`cnoInit` / `cnoSwap` / `cnoUndo`,
   `list` returns `cno`, `toCustomer` returns `no`). The list, the section pages (Motor / Non-Motor / พ.ร.บ.) and search
   show the same fixed number and sort by it; before numbering, the shown numbers = the old row numbers (name order), so
@@ -196,8 +211,9 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 22** (v5.3.0) live; after the v5.4.0 merge → **Version 23**, same `/exec`
-  URL. Roll back: Manage deployments → edit → choose **Version 22** (then Version 21 = v5.2.0, Version 20 = v5.1.1).
+- **Backend**: Apps Script deployment **Version 25** (v5.5.0 bills + billAiRead) live, same `/exec` URL; Version 24 =
+  bills without billAiRead, Version 23 = v5.4.0. Roll back: Manage deployments → edit → choose **Version 23** (then
+  Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1).
   `backend/Code.gs` on `main` must stay identical to the deployed version (compare before the next backend deploy).
   Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
   Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
@@ -205,7 +221,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.4.0 after this PR (live before it: v5.3.0). Rollback: tag **`v5.3.0-stable`** (= v5.3.0) +
+- **Frontend**: `main` = v5.5.0 after the bills PR (live before it: v5.4.0). Rollback: tag **`v5.4.0-stable`** (= v5.4.0) +
+  backend **Version 23**. Earlier: tag **`v5.3.0-stable`** (= v5.3.0) +
   backend **Version 22**; `v5.2.0-stable` + Version 21. v5.2.0 = PR #29 (shell adds `js/sections.js` and `js/viewer.js`);
   `v5.1.3-stable` (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.
   Before the v5 redesign: tag **`v4.10.0-stable`** + backend Version 19. `v5.1.1-stable` = v5.1.1.
@@ -221,6 +238,9 @@ to a production system. Talk to the owner (Pejman) in Persian.
   (optional vehicle fields `payDays`, `paid` ('1'), `paidDate`; missing payDays = 30 IN CODE ONLY, never written to old
   records). Only the current policy of each plate, unpaid, due not older than 60 days (owner's decision). The พ.ร.บ.
   expiring chart uses the พ.ร.บ. section rows (`prbList`), newest PRB per chassis/plate only.
+- Tests (v5.5 bills): `node tests/bill.test.mjs` (satang maths, all spec cases), `billset`, `billlayout`, `billsave`
+  (backend save / numbering / PDF per number on the fake Drive), `billexport`, `billai`, `gs-syntax` (no BigInt), `sw-shell`.
+  Local testing: `python serve.py` (no-cache, port 8765).
 - Tests: `node tests/custno.test.mjs` (v5.4 customer numbers: migration order, next number, swap, undo, no duplicates) + `node tests/custno-guard.test.mjs` (a customer whose description is not a JSON object is skipped, never overwritten), `node tests/sections.test.mjs` (v5.2 classification + backend tags), `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 

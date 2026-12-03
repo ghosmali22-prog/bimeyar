@@ -2,8 +2,15 @@
 // Customer data never goes into this cache: API calls go to script.google.com (another origin) and are
 // never touched here, and only the files listed below are ever stored.
 // v5.2: pdf.js comes from cdnjs (another origin): never cached here; customer files are never cached either.
-const CACHE = 'bimeyar-v5.4.0';
-const SHELL = ['./', 'index.html', 'css/app.css', 'css/print.css', 'js/glass.js', 'js/tabslide.js', 'js/motion.js', 'js/sections.js', 'js/viewer.js', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
+const CACHE = 'bimeyar-v5.5.0';
+// v5.5 bills: every file the bill screen and its exports load (JS, CSS, logo, fonts for preview + PDF/Word, the harfbuzz shaper),
+// so a phone never keeps an old copy from the browser cache. tests/sw-shell.test.mjs checks the list against the repo.
+const BILL = ['css/bill.css', 'assets/rich-mark-invoice.png', 'assets/vendor/harfbuzz/index.mjs', 'assets/vendor/harfbuzz/harfbuzz.js', 'assets/vendor/harfbuzz/harfbuzz.wasm',
+  ...['bill', 'billdocx', 'billedit', 'billexport', 'billglyph', 'billlayout', 'billpaper', 'billpdf', 'billset', 'billsetui', 'billui', 'billai', 'zip'].map(f => `js/${f}.js`),
+  ...['cormorant-garamond-latin-500', 'cormorant-garamond-latin-600',
+    ...[400, 500, 600, 700].flatMap(w => [`ibm-plex-sans-thai-latin-${w}`, `ibm-plex-sans-thai-thai-${w}`]),
+    ...[400, 500].flatMap(w => [`noto-serif-thai-latin-${w}`, `noto-serif-thai-thai-${w}`])].flatMap(f => [`assets/fonts/${f}-normal.woff2`, `assets/fonts/${f}-normal.woff`])];
+const SHELL = ['./', 'index.html', 'css/app.css', 'css/print.css', ...BILL,'js/glass.js', 'js/tabslide.js', 'js/motion.js', 'js/sections.js', 'js/viewer.js', 'js/app.js', 'js/util.js', 'js/i18n.js', 'js/config.js', 'js/store-local.js', 'js/store-remote.js',
   'js/auth.js', 'js/assistant.js', 'js/demo.js', 'js/invoice.js', 'js/validate.js', 'js/ai.js', 'js/aiconsent.js', 'js/aiask.js', 'js/custno.js', 'js/naming.js', 'js/device.js', 'js/vehicles.js', 'js/dates.js', 'js/prb.js', 'js/dash.js', 'js/appearance.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'icons/favicon-64.png', 'assets/rich-mark-128.png', 'assets/rich-logo-320.png', 'assets/rich-mark-transparent.png', 'assets/rich-logo-transparent.png',

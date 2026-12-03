@@ -1,5 +1,29 @@
 # Changelog
 
+## v5.5.0 (2026-12-03) — new bills (ใบแจ้งหนี้ / ใบวางบิล), backend Version 25
+
+- **New Motor bill** (model 2, A4, Thai): form + live preview, company / personal (1% WHT), up to 6 instalments and
+  per-instalment bills (`-k`), all maths in integer satang (`js/bill.js`, tested). Layout editor (move, A−/A+, hide,
+  edit wording, undo, reset); the last edit of a bill type becomes the person's default (`billLayoutSave`).
+- **Preview**: Fit page (default) / Fit width / 100 % + full screen; the editor works at every zoom. Phone: fit width.
+- **Export** PDF (vector text, harfbuzz shaping) / PNG / Word. Every export saves the bill: `BL-{BE year}-NNNN`
+  (`BL_SEQ`, numbers never reused, trashed bills count), record JSON in `_app/bills`, ONE PDF per number in the vehicle's
+  folder 4 (updated in place) + shortcuts in the other vehicles' folders. Test series `TEST-BL-…` via `BL_TEST_CID`.
+- **Paid**: whole bill or each instalment (`billStatus`); status pill in the bill and the Invoices list.
+- **AI read** (`billAiRead`): fills a row from a policy (net / stamp / VAT / total, policy no., period, plate, insurer,
+  insured). Claude first; when Claude fails the app asks every time (retry / Gemini once / cancel). Marked fields until
+  edited; nothing saved before Export. Unknown insurer → admin can add it to the insurer table.
+- **Bill settings** (Settings): bank accounts (import box, default), issuer, VAT / credit / reminder / instalments,
+  insurer table; admin "Reset counter" (`blSeqReset`, refused while any BL bill exists, also in the trash).
+- **Old invoices**: creating RI-… / PRB-… invoices and the RI "Edit" are removed in every section; existing ones stay
+  listed, viewable, downloadable and can be marked paid. Non-Motor and พ.ร.บ. get the new bill later.
+  "Company details" in Settings is now labelled "for old invoices".
+- **Cache**: SW cache `bimeyar-v5.5.0`; every bill JS / CSS / font / harfbuzz file is in the network-first shell
+  (`tests/sw-shell.test.mjs`). `serve.py` = local no-cache dev server.
+- **Backend Version 25** (add-only; v5.4.0 keeps working with it): bill settings / layouts / save / list / get / status /
+  counter reset (Version 24) + `billAiRead` (shared transport with `aiExtract`, which is unchanged). No new scopes.
+  Rollback: tag `v5.4.0-stable` + Version 23.
+
 ## v5.2.0 (2026-11-30) — section pages and inline viewer
 
 - **Motor / Non-Motor / พ.ร.บ.** (`#motor`, `#nonmotor`, `#prb`): numbered people list with search, Non-Motor chips
