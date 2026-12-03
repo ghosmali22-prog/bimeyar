@@ -1,13 +1,13 @@
 import { APP_VERSION, API_URL, MAX_UPLOAD_MB, FOLDERS, CSLOTS } from './config.js';
 import { t, num, lang, setLang, applyDir, LANGS } from './i18n.js';
-import { $, $$, esc, digits, norm, fmtDay, dateFmt, setDateFmt, todayIso, addDays, monthKey, monthName, daysLeft, fmtSize, TYPES, typeLabel, isImage, isPdf, icon, hue, makeThumb, compressImage } from './util.js';
+import { $, $$, esc, digits, norm, fmtDay, dateFmt, setDateFmt, todayIso, monthKey, monthName, daysLeft, fmtSize, TYPES, typeLabel, isImage, isPdf, icon, hue, makeThumb, compressImage } from './util.js';
 import { LocalStore } from './store-local.js';
 import { ApiStore } from './store-remote.js';
 import * as auth from './auth.js';
 import * as device from './device.js';
 import { ask } from './assistant.js';
 import { seedDemo } from './demo.js';
-import { calcTotals, baht, lineAmount, invoiceHtml, INVOICE_CSS } from './invoice.js';
+import { baht, invoiceHtml, INVOICE_CSS } from './invoice.js';
 import { prepare, normalize, diff, fileNote, FIELD_GROUPS, DATE_FIELDS } from './ai.js';
 import { checkCustomer, findDuplicates, thaiPhone, money, latinDigits } from './validate.js';
 import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, monthOf, extOf, withExt, safeName, uniqueIn } from './naming.js';
@@ -344,7 +344,7 @@ const VIEWS = {
     const due = S.invoices.filter(i => i.status !== 'paid').reduce((a, i) => a + (i.t?.bal || 0), 0);
     // v5.2: the existing invoices (RI-… and PRB-…) by insurance type; creating an invoice is unchanged
     return `<section class="title-row"><div><h1>${t('inv.title')}</h1><p>${S.invoices.length ? t('inv.outstanding', { x: `<b>${baht(due)}</b>` }) : t('inv.noneText')}</p></div>
-      <div class="title-actions" data-need="edit"><button class="btn primary" data-act="new-invoice">${icon('plus')}<span>${t('inv.create')}</span></button></div></section>
+      <div class="title-actions" data-need="edit"><button class="btn primary" id="invCreate" data-act="new-invoice" ${S.invTab === 'motor' ? '' : 'hidden style="display:none"'}>${icon('plus')}<span>${t('inv.create')}</span></button></div></section>
     <div class="itabs-row"><div class="itabs" id="invTabs" role="tablist" aria-label="${esc(t('inv.tabs'))}"></div></div>
     <section class="filters" id="filters"></section>
     <section class="explist" id="invlist" role="tabpanel"></section>`;
@@ -1161,7 +1161,7 @@ function caseFile(c, mine) {
         ${!tab || tab === 'old' ? oldHtml : ''}
         <section class="dsec">
           <header class="dsec-h"><span class="fico">${icon('invoice', 16)}</span><div><b>${t('inv.title')}</b></div><em class="cnt">${num(invs.length)}</em>
-            <button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button></header>
+            ${!['nonmotor', 'prb'].includes(S.view) ? `<button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button>` : ''}</header>
           <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="open-invoice" data-id="${esc(inv.id)}">
             <span class="cmain"><b dir="ltr">${esc(inv.no)}</b><small>${fmtDay(inv.issue)}${inv.veh?.plate ? ` · <bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''}</small></span><b class="amt">${baht(inv.t?.total || 0)}</b>${invPillDark(inv.status)}</button>`).join('') : `<p class="none">${t('inv.noneHere')}</p>`}</div>
         </section>
@@ -1263,7 +1263,7 @@ function drawSection(anim) {
   if (stats) stats.innerHTML = statPill(sts.length, 'sec.policies', '') + statPill(sts.filter(s => s === 'soon').length, 'sec.expiring', 'warn') + statPill(sts.filter(s => s === 'expired').length, 'sec.expired', 'bad');
   if (!list.some(x => x.key === st.sel)) st.sel = narrow() ? '' : list[0]?.key || '';
   const cur = list.find(x => x.key === st.sel) || null;
-  if (kind === 'prb' && cur?.e?.ins && P.insured !== cur.e.ins.id) { P.insured = cur.e.ins.id; P.selected.clear(); }
+  if (kind === 'prb' && cur?.e?.ins && P.insured !== cur.e.ins.id) { P.insured = cur.e.ins.id; }
   if (!cur) S.secDetail = false;
   if (!$('.sec-grid', el)) {
     el.innerHTML = `<div class="sec-grid">
@@ -1402,6 +1402,8 @@ const INV_TABS = ['motor', 'nonmotor', 'prb'];
 function drawInv() {
   const el = $('#invlist'); if (!el) return;
   const F = S.filters, q = norm(F.q), tab = INV_TABS.includes(S.invTab) ? S.invTab : 'motor';
+  const create = $('#invCreate');
+  if (create) { create.hidden = tab !== 'motor'; create.style.display = create.hidden ? 'none' : ''; }
   const prbInv = (prbData()?.invoices || []).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)));
   if (!prbData() && !P.loading && !P.error && S.store) loadPrb().then(() => { if (S.view === 'inv') drawInv(); });
   const ri = k => S.invoices.filter(i => invKind(i) === k);
@@ -2241,126 +2243,6 @@ async function shareBlob(blob, name) {
 }
 
 /* ---------- invoices ---------- */
-let I = null;   // invoice editor state
-const invItemDefault = l => l === 'th' ? 'เบี้ยประกันภัยรถยนต์' : l === 'en' ? 'Car insurance premium' : 'เบี้ยประกันภัยรถยนต์ / Car insurance premium';
-/** Vehicle and policy lines of an invoice, from a vehicle (v4) or the old customer details */
-const invVeh = (v, c) => ({ brand: v?.brand || c.brand || '', model: v?.model || c.model || (!c.brand ? c.car || '' : ''), plate: v?.plate || plateOnly(c.plate, c.province) || '', province: v?.province || c.province || '' });
-const invPol = (v, c) => v ? { type: v.policyType || '', insurer: v.insurer || '', no: v.policyNo || '', start: v.policyStart || '', end: v.policyExpiry || '' }
-  : { type: c.policyType || '', insurer: c.insurer || '', no: c.policyNo || '', start: c.policyStart || '', end: c.policyExpiry || S.exp[c.id]?.exp || '' };
-function newInvoice(cid, vid = '') {
-  const c = cust(cid); if (!c) return pickCustomerSheet('invoice');
-  const vs = vehOf(c);
-  const v = vehById(vid) || (S.sel === cid ? vehById(S.openVeh) : null) || latestOf(vs)[0] || null;
-  let l = 'both'; try { l = localStorage.getItem('by_invlang') || 'both'; } catch { }
-  I = { id: '', tab: 'edit', d: {
-    customerId: c.id, vehicleId: v?.id || '', issue: todayIso(), due: addDays(todayIso(), 7), lang: l,
-    cust: { name: c.name, phone: c.phone || '', address: c.address || '' },
-    veh: invVeh(v, c), pol: invPol(v, c),
-    items: [{ d: invItemDefault(l), q: 1, p: v?.premium || c.premium || '' }], discount: '', vat: false, paid: '', notes: '',
-  } };
-  invoiceEditor();
-}
-/** v4: the vehicle of a new invoice (its PDF is saved in folder 4 of that vehicle) */
-function invPickVehicle(vid) {
-  const c = cust(I.d.customerId), v = vehById(vid);
-  I.d.vehicleId = v?.id || '';
-  I.d.veh = invVeh(v, c); I.d.pol = invPol(v, c);
-  if (v?.premium && I.d.items.length === 1 && !String(I.d.items[0].p).trim()) I.d.items[0].p = v.premium;
-  invoiceEditor();
-}
-function editInvoice(id) {
-  const inv = S.invoices.find(i => i.id === id); if (!inv) return;
-  I = { id, tab: 'edit', no: inv.no, d: JSON.parse(JSON.stringify({ customerId: inv.customerId, issue: inv.issue, due: inv.due, lang: inv.lang, cust: inv.cust, veh: inv.veh, pol: inv.pol, items: inv.items, discount: inv.discount || '', vat: !!inv.vat, paid: inv.paid || '', notes: inv.notes || '' })) };
-  invoiceEditor();
-}
-function invTotals() {
-  try { return { t: calcTotals(I.d.items.map(it => ({ q: +latinDigits(it.q) || 0, p: it.p || 0 })), I.d.discount || 0, I.d.vat, I.d.paid || 0) }; }
-  catch (e) { return { err: e.key || 'inv.badAmount' }; }
-}
-function invoiceEditor() {
-  const d = I.d;
-  const f = (label, path, v, attrs = '') => `<label class="fld"><span class="fl">${label}</span><input data-i="${path}" value="${esc(v ?? '')}" ${attrs}></label>`;
-  const seg = ['th', 'en', 'both'].map(k => `<button type="button" class="${d.lang === k ? 'on' : ''}" data-act="inv-lang" data-v="${k}">${t('il.' + k)}</button>`).join('');
-  sheet({ title: I.id ? t('inv.edit', { x: esc(I.no) }) : t('inv.new'), sub: esc(d.cust.name), cls: 'wide',
-    body: `<div class="seg" role="tablist"><button class="${I.tab === 'edit' ? 'on' : ''}" data-act="inv-tab" data-v="edit">${t('inv.tabEdit')}</button><button class="${I.tab === 'pv' ? 'on' : ''}" data-act="inv-tab" data-v="pv">${t('inv.tabPreview')}</button></div>
-    ${I.tab === 'pv' ? `<div class="inv-pv-wrap"><div class="inv-pv" id="invPv">${invPreviewHtml()}</div></div>` : `
-    <form class="form" data-form="invoice" id="iform" novalidate>
-      <fieldset class="fgroup"><legend>${t('inv.lang')}</legend><div class="seg">${seg}</div>
-        <div class="fgrid">${f(t('inv.issue'), 'issue', d.issue, 'type="date"')}${f(t('inv.due'), 'due', d.due, 'type="date"')}</div></fieldset>
-      <fieldset class="fgroup"><legend>${t('g.customer')}</legend><div class="fgrid">${f(t('cf.name') + ' *', 'cust.name', d.cust.name, 'required')}${f(t('cf.phone'), 'cust.phone', d.cust.phone, 'inputmode="tel" dir="ltr"')}</div>
-        <label class="fld"><span class="fl">${t('cf.address')}</span><textarea data-i="cust.address" rows="2">${esc(d.cust.address)}</textarea></label></fieldset>
-      <fieldset class="fgroup"><legend>${t('g.vehicle')}</legend>
-        ${!I.id && vehOf(d.customerId).length ? `<label class="fld"><span class="fl">${t('vh.invVehicle')}</span><select data-inv-veh>${opt('', '—', d.vehicleId)}${vehOf(d.customerId).map(v => opt(v.id, vehLabel(v), d.vehicleId)).join('')}</select></label>` : ''}
-        <div class="fgrid">${f(t('cf.brand'), 'veh.brand', d.veh.brand)}${f(t('cf.model'), 'veh.model', d.veh.model)}${f(t('cf.plate'), 'veh.plate', d.veh.plate)}${f(t('cf.province'), 'veh.province', d.veh.province, 'list="dl-prov"')}</div></fieldset>
-      <fieldset class="fgroup"><legend>${t('g.policy')}</legend><div class="fgrid">${f(t('cf.policyType'), 'pol.type', d.pol.type, 'list="dl-ptype"')}${f(t('cf.insurer'), 'pol.insurer', d.pol.insurer)}${f(t('cf.policyNo'), 'pol.no', d.pol.no, 'dir="ltr"')}${f(t('cf.policyStart'), 'pol.start', d.pol.start, 'type="date"')}${f(t('cf.policyExpiry'), 'pol.end', d.pol.end, 'type="date"')}</div></fieldset>
-      <fieldset class="fgroup"><legend>${t('inv.items')}</legend><div id="invItems">${invItemsHtml()}</div>
-        <button type="button" class="btn ghost block" data-act="inv-add-line">${icon('plus', 17)}<span>${t('inv.addLine')}</span></button></fieldset>
-      <fieldset class="fgroup"><legend>${t('inv.payment')}</legend><div class="fgrid">
-        ${f(t('inv.discount'), 'discount', d.discount, 'inputmode="decimal" placeholder="0.00"')}${f(t('inv.paid'), 'paid', d.paid, 'inputmode="decimal" placeholder="0.00"')}</div>
-        <label class="check"><input type="checkbox" data-i="vat" ${d.vat ? 'checked' : ''}><span>${t('inv.vat')}</span></label>
-        <label class="fld"><span class="fl">${t('inv.notes')}</span><textarea data-i="notes" rows="2" maxlength="500">${esc(d.notes)}</textarea></label></fieldset>
-      ${datalists()}
-    </form>`}
-    <div class="totals" id="invTot">${invTotalsHtml()}</div>`,
-    foot: `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" data-act="inv-save" id="invGo">${icon('invoice', 18)}<span>${I.id ? t('inv.regen') : t('inv.createPdf')}</span></button>` });
-  sheetClose = () => { I = null; };
-}
-function invItemsHtml() {
-  return I.d.items.map((it, i) => `<div class="line" data-line="${i}">
-    <input class="l-d" data-i="items.${i}.d" value="${esc(it.d)}" placeholder="${t('inv.desc')}" aria-label="${t('inv.desc')}">
-    <input class="l-q" data-i="items.${i}.q" value="${esc(it.q)}" inputmode="decimal" aria-label="${t('inv.qty')}">
-    <input class="l-p" data-i="items.${i}.p" value="${esc(it.p)}" inputmode="decimal" placeholder="0.00" aria-label="${t('inv.price')}">
-    <b class="l-a" id="la${i}">${baht(lineAmount({ q: +latinDigits(it.q) || 0, p: it.p }))}</b>
-    <button type="button" class="icon-btn sm" data-act="inv-del-line" data-i="${i}" aria-label="${t('u.remove')}" ${I.d.items.length < 2 ? 'disabled' : ''}>${icon('x', 15)}</button></div>`).join('');
-}
-function invTotalsHtml() {
-  const r = invTotals();
-  if (r.err) return `<p class="ferr">${icon('alert', 15)} ${t(r.err)}</p>`;
-  const T = r.t;
-  return `<div><span>${t('inv.sub')}</span><b>${baht(T.sub)}</b></div>${T.disc ? `<div><span>${t('inv.discount')}</span><b>-${baht(T.disc)}</b></div>` : ''}
-    ${I.d.vat ? `<div><span>VAT 7%</span><b>${baht(T.vat)}</b></div>` : ''}<div class="tot"><span>${t('inv.total')}</span><b>${baht(T.total)}</b></div>
-    ${T.paid ? `<div><span>${t('inv.paid')}</span><b>${baht(T.paid)}</b></div><div class="tot2"><span>${t('inv.bal')}</span><b>${baht(T.bal)}</b></div>` : ''}
-    <div class="st-line">${invPill(T.status)}</div>`;
-}
-function invPreviewHtml() {
-  const r = invTotals();
-  return invoiceHtml({ ...I.d, no: I.no || t('inv.auto'), t: r.t, status: r.t?.status || 'unpaid' }, S.company || {}, dfmt());
-}
-function setPath(obj, path, val) {
-  const ks = path.split('.'); let o = obj;
-  for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]];
-  o[ks.at(-1)] = val;
-}
-function invValidate() {
-  const d = I.d;
-  if (!d.cust.name.trim()) return 'inv.needName';
-  d.items = d.items.filter(it => String(it.d).trim() || String(it.p).trim());
-  if (!d.items.length) { d.items = [{ d: '', q: 1, p: '' }]; return 'inv.needLine'; }
-  for (const it of d.items) {
-    const q = Number(latinDigits(it.q)); if (!isFinite(q) || q <= 0) return 'inv.badQty';
-    if (it.p !== '' && money(it.p) == null) return 'inv.badAmount';
-    it.q = q; it.p = it.p === '' ? 0 : money(it.p);
-  }
-  for (const k of ['discount', 'paid']) if (d[k] !== '' && d[k] != null && money(d[k]) == null) return 'inv.badAmount';
-  if (d.due && d.issue && d.due < d.issue) return 'inv.badDue';
-  const r = invTotals(); if (r.err) return r.err;
-  return '';
-}
-async function invSave(btn) {
-  const e = invValidate();
-  if (e) { if (I.tab === 'edit' && $('#invItems')) $('#invItems').innerHTML = invItemsHtml(); $('#invTot').innerHTML = invTotalsHtml(); return toast(t(e), 'err'); }
-  btn.disabled = true; btn.innerHTML = `<span class="spin sm"></span><span>${t('inv.making')}</span>`;
-  try { localStorage.setItem('by_invlang', I.d.lang); } catch { }
-  try {
-    if (!I.id && I.d.vehicleId?.startsWith('L:')) I.d.vehicleId = (await realVehicle(vehById(I.d.vehicleId), I.d.customerId)).id;   // the PDF goes into that vehicle's folder 4
-    const data = { ...I.d, discount: money(I.d.discount) || 0, paid: money(I.d.paid) || 0 };
-    const inv = I.id ? await S.store.updateInvoice(I.id, data, dfmt()) : await S.store.createInvoice(data, dfmt());
-    sheetClose = null; I = null;
-    await reload();
-    toast(t('inv.saved', { x: inv.no }));
-    invoiceSheet(inv.id);
-  } catch (err) { btn.disabled = false; btn.innerHTML = `${icon('invoice', 18)}<span>${t('inv.retry')}</span>`; throw err; }
-}
 let curInv = null;
 function invoiceSheet(id) {
   const inv = S.invoices.find(i => i.id === id); if (!inv) return;
@@ -2374,7 +2256,6 @@ function invoiceSheet(id) {
       <div class="inv-pv-wrap"><div class="inv-pv">${invoiceHtml(inv, S.company || {}, dfmt())}</div></div>
       ${local ? `<p class="note">${icon('info', 15)}<span>${t('inv.localNote')}</span></p>` : `<p class="muted">${t('inv.savedIn', { x: inv.vehicleId ? `${esc(vehById(inv.vehicleId)?.plate || '')} · ${slotName('4')}` : iso(FOLDER.pay.th) })}</p>`}`,
     foot: `${c ? `<button class="icon-btn" data-act="open-customer" data-id="${esc(c.id)}" title="${t('inv.openCustomer')}">${icon('users', 17)}</button>` : ''}
-      <button class="icon-btn" data-act="inv-edit" data-need="edit" data-id="${esc(id)}" title="${t('inv.editBtn')}">${icon('edit', 17)}</button>
       ${inv.status !== 'paid' ? `<button class="btn ghost" data-act="inv-paid" data-need="edit" data-id="${esc(id)}">${icon('check', 17)}<span>${t('inv.markPaid')}</span></button>` : ''}
       <span class="sp"></span>
       ${local ? `<button class="btn primary" data-act="inv-print" data-id="${esc(id)}">${icon('download', 18)}<span>${t('inv.print')}</span></button>`
@@ -3207,7 +3088,7 @@ const uploadSpot = cid => {
 /* ================= compulsory motor insurance ================= */
 let P = null, PR = null;
 function resetPrb() {
-  P = { store: null, data: null, loading: false, error: false, insured: '', q: '', status: '', selected: new Set() };
+  P = { store: null, data: null, loading: false, error: false, insured: '', q: '', status: '' };
   PR = null;
 }
 resetPrb();
@@ -3224,7 +3105,6 @@ async function loadPrb() {
       S.prbDashRequest++; // A completed PRB edit supersedes any older dashboard request.
       S.prbDash = data; S.prbDashStore = store;
       if (!data.insured.some(i => i.id === state.insured)) state.insured = data.insured[0]?.id || '';
-      state.selected = new Set([...state.selected].filter(id => data.rows.some(r => r.id === id && r.insuredId === state.insured)));
     } catch (e) { if (state === P) { state.error = true; handleError(e); } }
     finally { state.loading = false; if (state === P && S.view === 'prb' && !S.gate) drawPrb(); }
   })();
@@ -3235,9 +3115,9 @@ function prbRows() {
   return sortRows((P.data?.rows || []).filter(r => r.insuredId === P.insured && (!P.status || prbStatus(r) === P.status) &&
     (!P.q || norm([r.name, ...PRB_FIELDS.map(k => r[k])].join(' ')).includes(norm(P.q)))));
 }
-function prbTable(rows, selectable = false) {
+function prbTable(rows) {
   const totals = prbTotals(rows), cols = ['prbNo', 'plate', 'model', 'vin', 'start', 'end', 'netPremium', 'stamps', 'vat', 'total'];
-  return `<div class="prb-wrap prb-cards" tabindex="0" role="region" aria-label="${esc(t('prb.records'))}"><table class="prb-table"><thead><tr>${selectable ? `<th><input type="checkbox" data-prb-all aria-label="${esc(t('prb.selectAll'))}" ${rows.length && rows.every(r => P.selected.has(r.id)) ? 'checked' : ''} ${rows.length ? '' : 'disabled'}></th>` : ''}${cols.map(k => `<th scope="col">${esc(t('prb.' + k))}</th>`).join('')}<th scope="col">${t('prb.status')}</th></tr></thead><tbody>${rows.map((r, i) => `<tr>${selectable ? `<td class="c-sel"><input type="checkbox" data-prb-select="${esc(r.id)}" aria-label="${esc(t('prb.select') + ' ' + (r.prbNo || r.plate || r.name))}" ${P.selected.has(r.id) ? 'checked' : ''}></td>` : ''}<td class="c-no" data-l="${esc(t('prb.prbNo'))}">${r.id ? `<button class="link prb-open" data-act="prb-open" data-id="${esc(r.id)}">${esc(r.prbNo || '—')}</button>` : esc(r.prbNo || '—')}</td><td data-l="${esc(t('prb.plate'))}">${esc(r.plate || '—')}</td><td data-l="${esc(t('prb.model'))}">${esc(r.model || r.brand || '—')}</td><td data-l="${esc(t('prb.vin'))}"><bdi dir="ltr">${esc(r.vin || '—')}</bdi></td><td data-l="${esc(t('prb.start'))}">${esc(fmtDay(r.start))}</td><td data-l="${esc(t('prb.end'))}">${esc(fmtDay(r.end))}</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals.lines[i][k])}</td>`).join('')}<td class="c-st">${stPill(prbStatus(r))}</td></tr>`).join('')}</tbody><tfoot><tr><td class="c-sum" colspan="${selectable ? 7 : 6}">${t('prb.total')} (${num(rows.length)})</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals[k])}</td>`).join('')}<td class="c-st"></td></tr></tfoot></table></div>`;
+  return `<div class="prb-wrap prb-cards" tabindex="0" role="region" aria-label="${esc(t('prb.records'))}"><table class="prb-table"><thead><tr>${cols.map(k => `<th scope="col">${esc(t('prb.' + k))}</th>`).join('')}<th scope="col">${t('prb.status')}</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td class="c-no" data-l="${esc(t('prb.prbNo'))}">${r.id ? `<button class="link prb-open" data-act="prb-open" data-id="${esc(r.id)}">${esc(r.prbNo || '—')}</button>` : esc(r.prbNo || '—')}</td><td data-l="${esc(t('prb.plate'))}">${esc(r.plate || '—')}</td><td data-l="${esc(t('prb.model'))}">${esc(r.model || r.brand || '—')}</td><td data-l="${esc(t('prb.vin'))}"><bdi dir="ltr">${esc(r.vin || '—')}</bdi></td><td data-l="${esc(t('prb.start'))}">${esc(fmtDay(r.start))}</td><td data-l="${esc(t('prb.end'))}">${esc(fmtDay(r.end))}</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals.lines[i][k])}</td>`).join('')}<td class="c-st">${stPill(prbStatus(r))}</td></tr>`).join('')}</tbody><tfoot><tr><td class="c-sum" colspan="6">${t('prb.total')} (${num(rows.length)})</td>${['net', 'stamps', 'vat', 'total'].map((k, j) => `<td class="r c-${k}" data-l="${esc(t('prb.' + ['netPremium', 'stamps', 'vat', 'total'][j]))}">${baht(totals[k])}</td>`).join('')}<td class="c-st"></td></tr></tfoot></table></div>`;
 }
 /** v5.2: the พ.ร.บ. page is a section page (drawSection); the records table, invoices and tools of the chosen insured
  *  stay below its policy cards ("Records & invoices"), with the same actions as before. */
@@ -3251,10 +3131,7 @@ function prbToolsHtml() {
   const insRows = d.rows.filter(r => r.insuredId === P.insured), invoices = d.invoices.filter(i => i.insuredId === P.insured);
   const trashIns = ins && canEdit() && !insRows.length && !invoices.length ? prbButton('prb-trash-insured', 'prb.trashInsured', ins.id, 'danger-ghost sm') : '';
   const rstSeq = isAdmin() && !d.invoices.length ? prbButton('prb-seq-reset', 'prb.seqReset') : '';
-  return `<div class="prb-detail"><div class="prb-toolbar"><p class="muted">${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p><span class="sp"></span>${trashIns}${prbButton('prb-refresh', 'prb.refresh', '', 'ghost sm')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows, canEdit())}</div><div class="prb-toolbar" id="prbSelection">${prbSelection()}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></div>`;
-}
-function prbSelection() {
-  return canEdit() ? `<span>${t('prb.selected', { n: P.selected.size })}</span><button class="btn primary" data-act="prb-invoice" ${P.selected.size ? '' : 'disabled'}>${t('inv.create')}</button>${prbButton('prb-clear', 'f.clear')}` : '';
+  return `<div class="prb-detail"><div class="prb-toolbar"><p class="muted">${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p><span class="sp"></span>${trashIns}${prbButton('prb-refresh', 'prb.refresh', '', 'ghost sm')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows)}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></div>`;
 }
 async function prbPick(camera) {
   if (!canEdit() || !S.store) return;
@@ -3384,7 +3261,7 @@ async function prbSave() {
     const result = await prbSaveOne(it, session);
     if (session.store !== S.store) return;
     // Advance before refreshing: a failed refresh must never upload the same file twice.
-    session.index++; P.insured = result.row.insuredId; P.selected.clear();
+    session.index++; P.insured = result.row.insuredId;
     await loadPrb();
     toast(t('t.saved')); if (PR === session) prbReview();
   } finally { if (PR === session) prbBusy(false); }
@@ -3514,7 +3391,7 @@ async function prbSaveAll() {
     if (PR === session) prbBatchRedrawRow(i);
   }
   session.busy = false;
-  if (last) { P.insured = last; P.selected.clear(); }
+  if (last) { P.insured = last; }
   await loadPrb();
   if (PR !== session) return;
   toast(t('prb.saveSummary', { ok, bad }), bad ? 'err' : '');
@@ -3549,27 +3426,6 @@ async function prbImportSheet() {
   sheet({ title: t('prb.import'), sub: t('prb.importHint'), cls: 'wide', body: `<div class="prb-import-list">${list.map((r, i) => `<label class="prb-import-row"><input type="checkbox" data-prb-import="${i}" ${r.imported ? 'disabled' : ''}><span><b>${esc(r.name)}</b><small>${esc(r.customer)} · ${esc(r.plate)} ${r.imported ? '· ' + t('prb.imported') : ''}</small></span></label>`).join('') || `<p>${t('prb.noImport')}</p>`}</div>`, foot: prbButton('prb-import-review', 'prb.review') });
   P.importPlan = list;
 }
-function prbInvoiceSheet() {
-  const rows = sortRows(P.data.rows.filter(r => r.insuredId === P.insured && P.selected.has(r.id)));
-  if (!canEdit() || !rows.length) return;
-  sheet({ title: t('inv.create'), sub: esc(P.data.insured.find(i => i.id === P.insured)?.name || ''), cls: 'xwide', body: `<form id="prbInvoiceForm" class="form" data-form="prb-invoice">${prbTable(rows)}<div class="prb-form"><label class="field"><span>${t('prb.issueDate')}</span><input name="issue" type="date" value="${todayIso()}" required></label><label class="field"><span>${t('prb.due')}</span><input name="due" type="date"></label><label class="field"><span>${t('set.lang')}</span><select name="lang"><option value="both">ไทย / English</option><option value="th">ไทย</option><option value="en">English</option></select></label><label class="field"><span>${t('prb.note')}</span><input name="notes" maxlength="500"></label></div></form>`, foot: `<button class="btn primary" type="submit" form="prbInvoiceForm">${t('inv.create')}</button>` });
-}
-async function prbCreateInvoice(form) {
-  if (!canEdit() || form.dataset.busy) return;
-  const req = Object.fromEntries(new FormData(form));
-  req.issue = parseDate(req.issue); req.due = req.due ? parseDate(req.due) : '';
-  if (!req.issue || (req.due && req.due < req.issue)) throw new Error(t('prb.badPeriod'));
-  const state = P, store = S.store;
-  req.insuredId = state.insured; req.rowIds = sortRows(state.data.rows.filter(r => r.insuredId === state.insured && state.selected.has(r.id))).map(r => r.id); req.dateFmt = dfmt();
-  if (!req.rowIds.length) return;
-  form.dataset.busy = '1'; const btn = $('[form="prbInvoiceForm"]'); btn.disabled = true;
-  try {
-    const inv = await store.prbInvoice(req);
-    if (state !== P || store !== S.store) return;
-    state.selected.clear(); state.data.invoices.push(inv);
-    closeSheet(); await loadPrb(); prbInvoiceOpen(inv.id);
-  } finally { delete form.dataset.busy; if (btn.isConnected) btn.disabled = false; }
-}
 /** Invoice lines only: PRB no., plate, model, net premium, stamps, VAT, total + grand total (saved invoice values) */
 function prbInvTable(inv) {
   const m = ['net', 'stamps', 'vat', 'total'], hd = ['prbNo', 'plate', 'model', 'netPremium', 'stamps', 'vat', 'total'];
@@ -3589,7 +3445,7 @@ async function prbDownload(id, share = false) {
 }
 
 /* ================= actions ================= */
-const EDIT_ACTS = new Set(['ae-file', 'ae-cust', 'ae-save', 'ae-undo', 'smart', 'veh-add', 'veh-edit', 'del-vehicle', 'mv-slot', 'share-link', 'share-stop', 'upload', 'camera', 'add-file', 'do-upload', 'up-more', 'new-customer', 'edit-customer', 'del-file', 'del-customer', 'as-new', 'ai-new', 'up-ai-retry', 'new-invoice', 'inv-save', 'inv-paid', 'inv-edit', 'dup-update', 'dup-apply', 'dup-create', 'pick-customer', 'add']);
+const EDIT_ACTS = new Set(['ae-file', 'ae-cust', 'ae-save', 'ae-undo', 'smart', 'veh-add', 'veh-edit', 'del-vehicle', 'mv-slot', 'share-link', 'share-stop', 'upload', 'camera', 'add-file', 'do-upload', 'up-more', 'new-customer', 'edit-customer', 'del-file', 'del-customer', 'as-new', 'ai-new', 'up-ai-retry', 'new-invoice', 'inv-paid', 'dup-update', 'dup-apply', 'dup-create', 'pick-customer', 'add']);
 const ACT = {
   'prb-save-all': () => prbSaveAll(),
   'prb-accept'(el) {
@@ -3620,8 +3476,7 @@ const ACT = {
     prbBatchChecks();
   },
   'prb-refresh': async () => { await loadPrb(); },
-  'prb-insured'(el) { P.insured = el.dataset.id; P.selected.clear(); drawPrb(); },
-  'prb-clear'() { P.selected.clear(); drawPrb(); },
+  'prb-insured'(el) { P.insured = el.dataset.id; drawPrb(); },
   'prb-upload': () => prbPick(false),
   'prb-camera': () => prbPick(true),
   'prb-ai': prbReadAi,
@@ -3643,7 +3498,7 @@ const ACT = {
     if (!await confirmBox(esc(q + t(S.mode === 'cloud' ? 'del.drive' : 'del.local')))) return;
     if (store !== S.store || !canEdit()) return;
     await store.prbDelete(item.id); if (state !== P) return;
-    state.selected.delete(item.id); await loadPrb();
+    await loadPrb();
   },
   async 'prb-trash-insured'(el) {
     if (!canEdit()) return;
@@ -3652,7 +3507,7 @@ const ACT = {
     if (!await confirmBox(esc(t('prb.trashInsuredQ', { x: ins.name }) + t(S.mode === 'cloud' ? 'del.drive' : 'del.local')))) return;
     if (store !== S.store || !canEdit()) return;
     await store.prbDeleteInsured(ins.id); if (state !== P) return;
-    state.insured = ''; state.selected.clear(); await loadPrb();
+    state.insured = ''; await loadPrb();
   },
   async 'prb-seq-reset'() {
     if (!isAdmin()) return toast(t('err.role'), 'err');
@@ -3685,7 +3540,6 @@ const ACT = {
     if (items.length) return prbStart(items);
     toast(t('prb.pickImport'));
   },
-  'prb-invoice': prbInvoiceSheet,
   'prb-invoice-open': el => prbInvoiceOpen(el.dataset.id),
   'prb-print'() {
     const source = $('#prbInvoicePrint'); if (!source) return;
@@ -3699,14 +3553,14 @@ const ACT = {
   'dash-prb-card'(el) {
     if (!S.prbDash || S.prbDashStore !== S.store) { S.view = 'prb'; routeSet(); return mount(); }
     if (P.store !== S.store) resetPrb();
-    P.data = S.prbDash; P.store = S.store; P.q = ''; P.status = el.dataset.st || ''; P.selected.clear();
+    P.data = S.prbDash; P.store = S.store; P.q = ''; P.status = el.dataset.st || '';
     S.view = 'prb'; closeSheet(); mount(); routeSet(); scrollTo({ top: 0, behavior: 'smooth' });
   },
   'dues-prb'(el) {
     if (!S.prbDash || S.prbDashStore !== S.store) return;
     if (P.store !== S.store) resetPrb();
     P.data = S.prbDash; P.store = S.store; P.insured = el.dataset.id;
-    P.q = ''; P.status = ''; P.selected.clear();
+    P.q = ''; P.status = '';
     S.sec.prb.sel = 'i:' + el.dataset.id; S.sec.prb.q = ''; S.secDetail = true;
     S.view = 'prb'; closeSheet(); mount(); routeSet();
   },
@@ -3760,7 +3614,7 @@ const ACT = {
     const kind = $('#sec')?.dataset.kind; if (!kind) return;
     if (S.sec[kind].sel !== el.dataset.key && viewerOpen()) { closeViewer(true); markViewing(''); }   // the viewer shows only the chosen person's files
     S.sec[kind].sel = el.dataset.key; S.secDetail = true;
-    if (kind === 'prb' && el.dataset.key.startsWith('i:')) { P.insured = el.dataset.key.slice(2); P.selected.clear(); P.q = ''; P.status = ''; }
+    if (kind === 'prb' && el.dataset.key.startsWith('i:')) { P.insured = el.dataset.key.slice(2); P.q = ''; P.status = ''; }
     drawSection(true);
     if (narrow()) scrollTo({ top: 0 }); else $('#secMain')?.scrollIntoView({ block: 'nearest' });
   },
@@ -3890,18 +3744,7 @@ const ACT = {
   },
   'open-bill'(el) { return openSavedBill(el.dataset.id); },
   'new-invoice'(el) { const id = el.dataset.id || (caseOnScreen() ? S.sel : hasPanel() ? '' : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); openBill(cust(id), el.dataset.veh || ''); },
-  'inv-tab'(el) { I.tab = el.dataset.v; invoiceEditor(); },
-  'inv-lang'(el) {
-    const old = I.d.lang, l = el.dataset.v; I.d.lang = l;
-    for (const it of I.d.items) if (it.d === invItemDefault(old)) it.d = invItemDefault(l);
-    for (const b of $$('[data-act="inv-lang"]')) b.classList.toggle('on', b.dataset.v === l);
-    $('#invItems').innerHTML = invItemsHtml();
-  },
-  'inv-add-line'() { I.d.items.push({ d: '', q: 1, p: '' }); $('#invItems').innerHTML = invItemsHtml(); $(`[data-i="items.${I.d.items.length - 1}.d"]`)?.focus(); },
-  'inv-del-line'(el) { I.d.items.splice(+el.dataset.i, 1); $('#invItems').innerHTML = invItemsHtml(); $('#invTot').innerHTML = invTotalsHtml(); },
-  'inv-save'(el) { return invSave(el); },
   'open-invoice'(el) { invoiceSheet(el.dataset.id); },
-  'inv-edit'(el) { editInvoice(el.dataset.id); },
   async 'inv-paid'(el) {
     const inv = S.invoices.find(i => i.id === el.dataset.id);
     if (!await confirmBox(t('inv.paidQ', { x: esc(inv.no), y: baht(inv.t?.total || 0) }), t('inv.markPaid'), false)) return;
@@ -3967,11 +3810,11 @@ const ACT = {
     teamSheet(); drawTeam(list); toast(t('team.removed', { x: email }));
   },
 };
-// v5.5 bills (invoice v2): js/billui.js; the old RI form stays for Non-Motor
+// v5.5 bills (invoice v2): Motor creation is handled by js/billui.js.
 Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () => S.store, vehicles: cid => latestOf(vehOf(cust(cid))), onClose: f => { sheetClose = f; },
   customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); },
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
-  oldForm: (cid, vid) => newInvoice(cid, vid) }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
+  }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
 
 /* ================= events ================= */
 document.addEventListener('click', e => {
@@ -3990,7 +3833,6 @@ document.addEventListener('submit', e => {
   const btn = $(`[form="${form.id}"]`) || form.querySelector('.btn.primary');
   run(async () => {
     if (kind === 'prb') return prbSave();
-    if (kind === 'prb-invoice') return prbCreateInvoice(form);
     if (kind === 'cn') return isAdmin() ? cnoSave() : undefined;
     if (kind === 'unlock') {
       const pin = form.pin.value;
@@ -4073,7 +3915,7 @@ document.addEventListener('input', e => {
     prbBatchChecks(); return;
   }
   if (el.id === 'prbSearch') {
-    P.q = el.value; $('#prbRows').innerHTML = prbTable(prbRows(), canEdit()); return;
+    P.q = el.value; $('#prbRows').innerHTML = prbTable(prbRows()); return;
   }
   if (el.id === 'prbStatus') { P.status = el.value; drawPrb(); return; }
   if (el.id === 'secQ') {   // v5.2: only the list and the chosen person change; the box keeps focus
@@ -4108,7 +3950,6 @@ document.addEventListener('input', e => {
     const g = MV.groups[+row.dataset.g], b = $(`[data-act="mv-apply"][data-g="${row.dataset.g}"]`), ok = g.rows.filter(x => x.on && !x.done && x.plate && x.slot && x.ym).length;
     if (b) { b.disabled = !ok; b.textContent = t('mv.apply', { n: ok }); }
   }
-  else if (el.dataset.invVeh !== undefined && I) invPickVehicle(el.value);
   else if (el.dataset.ae && AE) { const r = AE.rows[+el.closest('.ae-row').dataset.aei]; if (el.dataset.ae === 'name') aePick(r, 'name', el.value); else aePick(r, el.dataset.ae, el.value); }
   else if (el.dataset.rsName !== undefined && RS) { RS.rows[+el.closest('.rs-row').dataset.rs].want = el.value; rsBtn(); }
   else if (el.dataset.rsBack !== undefined && RS) RS.rows[+el.closest('.rs-row').dataset.rs].back = el.value === '1';
@@ -4120,13 +3961,6 @@ document.addEventListener('input', e => {
   }
   else if (el.dataset.rnName && RN) { RN.rows[+el.dataset.rnName].name = el.value; }
   else if (el.dataset.diff && U) { U.toggles[el.dataset.diff] = el.checked; drawUpload(); }
-  else if (el.dataset.i && I) {
-    const p = el.dataset.i;
-    setPath(I.d, p, el.type === 'checkbox' ? el.checked : el.value);
-    const m = p.match(/^items\.(\d+)\./);
-    if (m) { const it = I.d.items[+m[1]]; const la = $('#la' + m[1]); if (la) la.textContent = baht(lineAmount({ q: +latinDigits(it.q) || 0, p: it.p })); }
-    $('#invTot').innerHTML = invTotalsHtml();
-  }
   else if (el.id === 'asq') drawAsk(el.value);
 });
 // checkboxes fire "change" (not always "input") in older Safari
@@ -4144,13 +3978,6 @@ document.addEventListener('change', e => {
     const it = U.items[+e.target.dataset.prbRoute];
     it.prbRoute = e.target.checked; if (!it.prbRoute) placeRow(it);
     hintRows(); drawUpload(); return;
-  }
-  if (e.target.matches('[data-prb-select], [data-prb-all]')) {
-    if (!canEdit()) return;
-    const ids = e.target.hasAttribute('data-prb-all') ? prbRows().map(r => r.id) : [e.target.dataset.prbSelect];
-    for (const id of ids) { if (e.target.checked) P.selected.add(id); else P.selected.delete(id); }
-    $('#prbRows').innerHTML = prbTable(prbRows(), true);
-    $('#prbSelection').innerHTML = prbSelection(); return;
   }
   const el = e.target;
   if (el.dataset.nvF && U) { drawUpload(); return; }   // a new vehicle's plate or month: month column and names
@@ -4177,7 +4004,6 @@ document.addEventListener('change', e => {
     (card.dataset.nc ? U.newCust[card.dataset.nc] : U.newVeh[card.dataset.nv]).ok = el.checked;
     card.classList.toggle('ok', el.checked);
   }
-  if (el.dataset.i === 'vat' && I) { I.d.vat = el.checked; $('#invTot').innerHTML = invTotalsHtml(); }
 });
 
 // drag & drop, and paste from the clipboard (editors only): files go to the open case file
