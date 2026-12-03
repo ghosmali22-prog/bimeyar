@@ -3418,11 +3418,20 @@ const blLatinDigits = s => String(s ?? '').replace(/[\u0e50-\u0e59\u06f0-\u06f9\
   return d;
 });
 const blBad = (key = 'bill.badAmount') => { throw err('bad_request', key); };
-const blSafe = n => { const v = Number(n); if (!Number.isSafeInteger(v)) blBad(); return v; };
-const blAmount = n => { if (!Number.isSafeInteger(n)) blBad(); return BigInt(n); };
-const blPositive = n => { const v = blAmount(n); if (v < 0n) blBad(); return v; };
-const blSum = values => blSafe(values.reduce((s, v) => s + blAmount(v), 0n));
-const blHalfUp = (n, d) => (n * 2n + d) / (2n * d);
+const blSafe = n => { if (!Number.isSafeInteger(n)) blBad(); return n; };
+const blAmount = n => blSafe(n);
+const blPositive = n => { const v = blAmount(n); if (v < 0) blBad(); return v; };
+const blSum = values => values.reduce((s, v) => blSafe(s + blAmount(v)), 0);
+// Subtract the remainder before division: a rounded floating quotient can cross an integer boundary.
+const blDiv = (n, d) => {
+  blPositive(n); blPositive(d); if (!d) blBad();
+  return blSafe(blSafe(n - blSafe(n % d)) / d);
+};
+const blHalfUp = (n, d) => {
+  const q = blDiv(n, d), r = blSafe(n % d);
+  const half = blSafe(blDiv(d, 2) + blSafe(d % 2));
+  return blSafe(q + (r >= half ? 1 : 0));
+};
 
 // Expand numeric scientific notation as a blDecimal string; never multiply money as floats.
 function blDecimal(v) {
@@ -3431,26 +3440,38 @@ function blDecimal(v) {
   if (typeof v === 'number' && /e/i.test(s)) {
     const m = s.match(/^(\d+)(?:\.(\d+))?e([+-]?\d+)$/i);
     if (!m) blBad();
-    const digits = m[1] + (m[2] || ''), point = m[1].length + Number(m[3]);
+    const digits = m[1] + (m[2] || ''), point = blSafe(m[1].length + blSafe(Number(m[3])));
     s = point <= 0 ? '0.' + '0'.repeat(-point) + digits
       : point >= digits.length ? digits + '0'.repeat(point - digits.length)
         : digits.slice(0, point) + '.' + digits.slice(point);
   }
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?$|^\.\d+$/.test(s)) blBad();
   const [whole, fraction = ''] = s.replace(/,/g, '').split('.');
-  return [BigInt((whole || '0') + fraction), 10n ** BigInt(fraction.length)];
+  return [whole || '0', fraction];
 }
 
+// Only the first three fractional digits affect half-up rounding to integer hundredths.
+function blHundredths(whole, fraction) {
+  let n = 0;
+  for (const digit of whole + fraction.padEnd(2, '0').slice(0, 2)) {
+    n = blSafe(blSafe(n * 10) + blSafe(Number(digit)));
+  }
+  return blSafe(n + (fraction.length > 2 && fraction[2] >= '5' ? 1 : 0));
+}
 function blToSatang(v) {
   if (v == null || (typeof v === 'string' && !v.trim())) return null;
-  const [n, d] = blDecimal(v);
-  return blSafe(blHalfUp(n * 100n, d));
+  return blHundredths(...blDecimal(v));
 }
 
-const blStampOf = net => blSafe((blPositive(net) + 24999n) / 25000n * 100n);
+const blStampOf = net => {
+  const q = blDiv(net, 25000), r = blSafe(net % 25000);
+  return blSafe(blSafe(q + (r ? 1 : 0)) * 100);
+};
 function blVatOf(net, stamp, ratePercent = 7) {
-  const [n, d] = blDecimal(ratePercent);
-  return blSafe(blHalfUp((blPositive(net) + blPositive(stamp)) * n, d * 100n));
+  const [whole, fraction] = blDecimal(ratePercent);
+  if (fraction.replace(/0+$/, '').length > 2) blBad();
+  const bp = blHundredths(whole, fraction), base = blSafe(blPositive(net) + blPositive(stamp));
+  return blHalfUp(blSafe(base * bp), 10000);
 }
 const blWhtOf = (net, stamp) => blVatOf(net, stamp, 1);
 
@@ -3689,6 +3710,6 @@ function billStatus(req, user) {
   });
 }
 function billBaht(satang) {
-  const n = BigInt(satang), a = n < 0n ? -n : n;
-  return (n < 0n ? '-' : '') + String(a / 100n) + '.' + String(a % 100n).padStart(2, '0');
+  const n = blAmount(satang), a = blSafe(Math.abs(n));
+  return (n < 0 ? '-' : '') + String(blDiv(a, 100)) + '.' + String(blSafe(a % 100)).padStart(2, '0');
 }

@@ -1,14 +1,14 @@
 // Synthetic customer and policy data only. Run: node tests/billsave.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { billTotals } from '../js/bill.js';
+import { billTotals, toSatang, stampOf, vatOf, whtOf } from '../js/bill.js';
 import { loadBackend, FOLDER } from './fake-drive.mjs';
 
 let checks = 0;
 const eq = (a, b, message = '') => { assert.deepEqual(a, b, message); checks++; };
 const throws = (fn, code = 'bad_request') => { assert.throws(fn, e => e.code === code); checks++; };
 const rejects = async (promise, code = 'bad_request') => { await assert.rejects(promise, e => e.code === code); checks++; };
-const env = loadBackend('ACTIONS, blTotals, blToSatang, billClean, billSummary, billBaht, billPdfBytes, assertCustomer, assertFile, DriveApp, LockService, doPost, testAuth: email => { verify = () => ({ email }); json = x => x; }');
+const env = loadBackend('ACTIONS, blTotals, blToSatang, blStampOf, blVatOf, blWhtOf, blSum, blHalfUp, billClean, billSummary, billBaht, billPdfBytes, assertCustomer, assertFile, DriveApp, LockService, doPost, testAuth: email => { verify = () => ({ email }); json = x => x; }');
 const { B, Drive, props, root, logs, cache } = env;
 const user = { email: 'owner@example.com' };
 const run = (action, req = {}) => B.ACTIONS[action].run(req, user);
@@ -356,16 +356,58 @@ for (let i = 0; i < 505; i++) many.Drive.Files.create({ name: 'test.json', mimeT
 eq(many.B.ACTIONS.billList.run({}).bills.length, 500);
 eq(many.B.ACTIONS.billList.run({}).bills[0].no, '504');
 
-// Calculation parity includes all specified rows, both customer types, overrides, errors and 300 seeded inputs.
+// Calculation parity includes both customer types, overrides and 2000 seeded inputs.
 for (const company of [false, true]) eq(B.blTotals(inputs, { company }), billTotals(inputs, { company }));
 let seed = 1979;
 const rand = n => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
-for (let i = 0; i < 300; i++) {
-  const rows = Array.from({ length: 1 + rand(8) }, () => Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'final']
-    .map(k => [k, rand(3) ? (rand(100000000) / 100).toFixed(2) : ''])));
-  const opt = { company: !!rand(2), vatRate: rand(3001) / 100 };
+const rates = [7, 7.5, 0, 30, 1];
+for (let i = 0; i < 2000; i++) {
+  const nearLimit = i % 10 === 0;
+  const rows = Array.from({ length: 1 + rand(8) }, () => nearLimit
+    ? { net: `999999999999.${String(99 - rand(10)).padStart(2, '0')}` }
+    : Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'final']
+      .map(k => [k, rand(3) ? (rand(100000000) / 100).toFixed(2) : ''])));
+  // At trillion-baht scale only zero tax keeps base * basisPoints in the safe integer range.
+  const rate = i % 2 ? rates[i % rates.length] : rand(3001) / 100;
+  const opt = { company: nearLimit ? false : !!rand(2), vatRate: nearLimit ? 0 : i % 3 ? rate : String(rate) };
   eq(B.blTotals(rows, opt), billTotals(rows, opt), 'random calculation ' + i);
 }
+// Parsing rounds from decimal digits, including long fractions and safe-integer boundaries.
+for (const v of [null, '', '0', '.0049999999999999999999', '.005', '1.999',
+  '0001.00500000000000000001', '1.' + '0'.repeat(400), Number.MIN_VALUE,
+  1e-7, 1e-2, '90071992547409.904', '90071992547409.905', '90071992547409.914']) {
+  eq(B.blToSatang(v), toSatang(v));
+}
+for (const v of ['90071992547409.915', '90071992547409.92', '1e3', '1,23', '-.01', NaN, Infinity, 1e21, {}, true]) {
+  throws(() => B.blToSatang(v));
+}
+const max = Number.MAX_SAFE_INTEGER;
+for (const n of [0, 1, 24999, 25000, 25001, max - 1, max]) eq(B.blStampOf(n), stampOf(n));
+for (const n of [0, 1, 49, 50, 51, max - 1, max]) {
+  for (const d of [1, 2, 3, 100, 10000, max]) {
+    eq(B.blHalfUp(n, d), Number((BigInt(n) * 2n + BigInt(d)) / (2n * BigInt(d))));
+  }
+}
+for (const rate of rates) {
+  const bp = rate * 100, base = bp ? Math.floor(max / bp) : max;
+  for (const n of [0, 1, base - 1, base]) eq(B.blVatOf(n, 0, String(rate)), vatOf(n, 0, rate));
+  if (bp) {
+    throws(() => B.blVatOf(base + 1, 0, rate));
+    throws(() => B.blTotals([{ net: '999999999999.99' }], { vatRate: rate }));
+  }
+}
+eq(B.blVatOf(10000, 0, '7.5000'), vatOf(10000, 0, '7.5000'));
+eq(B.blWhtOf(12345, 100), whtOf(12345, 100));
+throws(() => B.blTotals([{ net: '999999999999.99' }], { company: true, vatRate: 0 }));
+throws(() => B.blVatOf(1, 0, '7.501'));
+throws(() => B.blVatOf(max, 1, 0));
+throws(() => B.blSum([max, 1, -1]));
+throws(() => B.blSum([-max, -1]));
+eq(B.blSum([max, -max, 1]), 1);
+for (const [n, d] of [[1, 0], [-1, 2], [1, -2], [1.5, 2], [max + 1, 2]]) throws(() => B.blHalfUp(n, d));
+for (const n of [max + 1, NaN, Infinity, 1.5, '1']) throws(() => B.billBaht(n));
+eq(B.billBaht(-max), '-90071992547409.91');
+eq(B.billBaht(0), '0.00');
 for (const v of ['฿ ๑,๒๓๔.๕๐', '۱۲۳.۴۵', '١٢٣.٤٥', 1e-7, 1.005, '90071992547409.91']) {
   eq(B.blTotals([{ net: v, stamp: '0' }], { vatRate: 0 }), billTotals([{ net: v, stamp: '0' }], { vatRate: 0 }));
 }
@@ -466,4 +508,4 @@ eq(calls[0], ['billSave', { bill }, null, 240000]);
 eq(calls[1], ['billStatus', { id: 'record', paid: { main: '' } }]);
 await remote.billList('customer'); await remote.billGet('record'); await remote.blSeqReset();
 eq(calls.slice(2), [['billList', { cid: 'customer' }], ['billGet', { id: 'record' }], ['blSeqReset']]);
-console.log(`All ${checks} bill save checks passed (including 300 randomized calculation parity cases).`);
+console.log(`All ${checks} bill save checks passed (including 2000 randomized calculation parity cases).`);
