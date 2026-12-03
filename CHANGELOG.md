@@ -1,5 +1,12 @@
 # Changelog
 
+## v5.5.1 (2026-12-03)
+
+- Normalize insurer Unicode, legal suffixes and punctuation; match optional Thai/English aliases in Bill settings. Unmatched vehicle/AI names ask for confirmation instead of blocking.
+- Read saved policies from the same vehicle's folders 1 and 5.2, newest upload preselected, through the existing Claude-first / ask-before-Gemini flow. Manual uploads remain available.
+- Block company bill exports when an amount is entered without the net premium needed for 1% withholding. Personal bills retain the warning.
+- Backend: add-only optional insurer aliases. **Deploy Apps Script Version 26 on the existing deployment before merge.** No new scopes, setup run, or file-read action.
+
 ## v5.5.0 (2026-12-03) — new bills (ใบแจ้งหนี้ / ใบวางบิล), backend Version 25
 
 - **New Motor bill** (model 2, A4, Thai): form + live preview, company / personal (1% WHT), up to 6 instalments and

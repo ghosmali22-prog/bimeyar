@@ -44,7 +44,7 @@ function bankCard(b, i) {
 }
 function insCard(v, i) {
   return `<div class="bl-row"><div class="bl-row-h"><b><bdi>${x.esc(v.name || '—')}</bdi></b><span class="sp"></span>${btn('bs-ins-del', 'bs.del', 'trash', i, 'danger-ghost sm')}</div>
-    ${f(`insurers.${i}.name`, 'bs.insName', v.name)}${f(`insurers.${i}.address`, 'cf.address', v.address)}${f(`insurers.${i}.taxId`, 'bill.taxId', v.taxId, 'dir="ltr" inputmode="numeric"')}</div>`;
+    ${f(`insurers.${i}.name`, 'bs.insName', v.name)}${f(`insurers.${i}.aliases`, 'bs.aliases', Array.isArray(v.aliases) ? v.aliases.join(' | ') : v.aliases)}${f(`insurers.${i}.address`, 'cf.address', v.address)}${f(`insurers.${i}.taxId`, 'bill.taxId', v.taxId, 'dir="ltr" inputmode="numeric"')}</div>`;
 }
 /* Admin: reset the BL-… counter (blSeqReset). The backend refuses while ANY BL bill exists, also one in the Drive trash.
    Two taps (the second within 5 s) instead of a confirm sheet, so this sheet and its unsaved edits stay. */

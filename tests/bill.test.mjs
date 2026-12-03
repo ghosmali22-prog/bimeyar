@@ -138,9 +138,9 @@ test('per-instalment bills use net payments and typed overrides', () => {
 });
 test('insurer normalization, file names and sequences', () => {
   const rows = ['บริษัท ทดสอบ ประกันภัย จำกัด (มหาชน)', 'บมจ. ทดสอบประกันภัย', '', null].map(insurer => ({ insurer }));
-  eq(b.sameInsurer(rows), true); eq(b.insurerKey(rows[0].insurer), 'ทดสอบประกันภัย');
+  eq(b.sameInsurer(rows), true); eq(b.insurerKey(rows[0].insurer), 'ทดสอบ');
   eq(b.sameInsurer([...rows, { insurer: 'อื่นประกันภัย' }]), false); eq(b.sameInsurer([]), true);
-  eq(b.sameInsurer([{ insurer: 'ทดสอบ' }, { insurer: 'ทดสอบประกันภัย' }]), false);
+  eq(b.sameInsurer([{ insurer: 'ทดสอบ' }, { insurer: 'ทดสอบประกันภัย' }]), true);
   eq(b.billName({ plate: '70-1234 กท', customer: { name: 'X' }, month: 10, no: 'BL-2569-0001' }), '70-1234 - X(10) - ใบวางบิล BL-2569-0001.pdf');
   eq(b.billName({ customer: 'X', month: 1, no: 'BL-2569-0001' }), 'X(1) - ใบวางบิล BL-2569-0001.pdf');
   eq(b.instNo('BL-2569-0002', 2), 'BL-2569-0002-2');

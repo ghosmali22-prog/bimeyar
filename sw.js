@@ -2,7 +2,7 @@
 // Customer data never goes into this cache: API calls go to script.google.com (another origin) and are
 // never touched here, and only the files listed below are ever stored.
 // v5.2: pdf.js comes from cdnjs (another origin): never cached here; customer files are never cached either.
-const CACHE = 'bimeyar-v5.5.0';
+const CACHE = 'bimeyar-v5.5.1';
 // v5.5 bills: every file the bill screen and its exports load (JS, CSS, logo, fonts for preview + PDF/Word, the harfbuzz shaper),
 // so a phone never keeps an old copy from the browser cache. tests/sw-shell.test.mjs checks the list against the repo.
 const BILL = ['css/bill.css', 'assets/rich-mark-invoice.png', 'assets/vendor/harfbuzz/index.mjs', 'assets/vendor/harfbuzz/harfbuzz.js', 'assets/vendor/harfbuzz/harfbuzz.wasm',
