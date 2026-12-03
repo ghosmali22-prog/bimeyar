@@ -3,7 +3,7 @@
 import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCompanyName, policyNoShort, plateShort, insurerKey, billName } from './bill.js';
 import { DEF_SETTINGS } from './billset.js';
 import { loadBillSettings } from './billsetui.js';
-import { renderBill, fitBill, billFonts, LOGO } from './billpaper.js';
+import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
 import { isoToday } from './dates.js';
 
@@ -135,11 +135,48 @@ function draw() {
       <fieldset class="fgroup"><legend>${t('bill.inst')}</legend>${seg('bl-n', d.n, Array.from({ length: s.maxInst }, (_, i) => [i + 1, i ? i + 1 : t('bill.once')]))}${instForm(c)}</fieldset>
       <fieldset class="fgroup"><legend>${t('bill.bank')}</legend>${s.banks.length ? `<select data-bl-bank>${s.banks.map((b, i) => `<option value="${i}" ${b.id === d.bank.id ? 'selected' : ''}>${x.esc(b.label)}</option>`).join('')}</select>` : `<p class="muted">${t('bill.noBank')}</p>`}</fieldset>
       <div class="totals" id="blSum">${sumHtml(c)}</div>
-      <button type="button" class="btn ghost block" data-act="bl-old">${x.icon('invoice', 17)}<span>${t('bill.oldForm')}</span></button>
-    </form><div class="bl-pv">${editorBar()}<div class="bill-host" id="blHost"></div></div></div>`,
+    </form><div class="bl-pv"><div class="bl-pvtop">${editorBar()}${zoomBar()}</div><div class="bl-scroll" id="blScroll"><div class="bill-host" id="blHost"></div></div></div></div>`,
     foot: footHtml() });
-  x.onClose(() => { B = null; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; });
+  x.onClose(() => { B = null; FULL = false; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; });
+  $('.sheet.bill')?.classList.toggle('bl-full', FULL);
   preview();
+}
+
+/* ---------- preview size: the whole A4 page by default; positions stay in A4 px, so the editor works at every size ---------- */
+const ZOOMS = ['page', 'width', '100'];
+let ZOOM = (() => { try { const z = localStorage.getItem('by_bill_zoom'); return ZOOMS.includes(z) ? z : 'page'; } catch { return 'page'; } })();
+let FULL = false;
+const phone = () => matchMedia('(max-width: 900px)').matches;
+const FULL_SVG = on => `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${on
+  ? '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>' : '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'}</svg>`;
+function zoomBar() {
+  const t = x.t, lab = { page: t('bill.zPage'), width: t('bill.zWidth'), 100: '100%' };
+  return `<div class="bl-zoom" role="group" aria-label="${x.esc(t('bill.zoom'))}"><div class="seg">${ZOOMS.map(z => `<button type="button" class="${z === ZOOM ? 'on' : ''}" aria-pressed="${z === ZOOM}" data-act="bl-zoom" data-v="${z}">${lab[z]}</button>`).join('')}</div>
+    <button type="button" class="icon-btn sm bl-fullb" data-act="bl-full" aria-pressed="${FULL}" title="${x.esc(t(FULL ? 'bill.fullExit' : 'bill.full'))}" aria-label="${x.esc(t(FULL ? 'bill.fullExit' : 'bill.full'))}">${FULL_SVG(FULL)}</button></div>`;
+}
+/** Scale of the sheets: fit the whole page (width AND height) / the width / 100 %. The phone always fits the width. */
+function fit() {
+  const sc = $('#blScroll'), host = $('#blHost'); if (!sc || !host) return;
+  const cs = getComputedStyle(sc), mode = phone() && !FULL ? 'width' : ZOOM;
+  const w = sc.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const h = sc.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  let k = mode === '100' ? 1 : w / PAGE.w;
+  if (mode === 'page' && h > 0) k = Math.min(k, h / PAGE.h);
+  k = Math.max(.15, Math.floor(k * 1000) / 1000);
+  host.style.setProperty('--bill-k', k);
+  host.dataset.zoom = mode;
+}
+function setZoom(z) {
+  if (!ZOOMS.includes(z)) return;
+  ZOOM = z; try { localStorage.setItem('by_bill_zoom', z); } catch { }
+  const bar = $('.bl-zoom'); if (bar) bar.outerHTML = zoomBar();
+  fit(); const sc = $('#blScroll'); if (sc) sc.scrollTo(0, 0);
+}
+function setFull(on) {
+  FULL = !!on;
+  $('.sheet.bill')?.classList.toggle('bl-full', FULL);
+  const bar = $('.bl-zoom'); if (bar) bar.outerHTML = zoomBar();
+  fit();
 }
 /** Redraw without losing the scroll position of the form (the whole sheet on the phone). */
 function redraw() {
@@ -157,10 +194,11 @@ function preview() {
     const c = calc(); if (c.err) { host.innerHTML = `<p class="ferr">${x.icon('alert', 15)} ${x.t(c.err)}</p>`; return; }   // never an old bill
     const vm = viewModel(c);
     renderBill(host, vm, layoutOf(vm.type));
-    fitBill(host);
+    fit();
     markEditor(vm.type);
     if (B.no && !B.ex.busy) paintFoot();   // "changed since the last export"
-    ro?.disconnect(); ro = new ResizeObserver(() => fitBill(host)); ro.observe(host);
+    const sc = $('#blScroll');
+    if (sc && ro?.el !== sc) { ro?.disconnect(); ro = new ResizeObserver(() => fit()); ro.el = sc; ro.observe(sc); }
   });
 }
 /** After typing: only the calculated parts change, the field keeps the focus. */
@@ -299,10 +337,13 @@ const ACTS = {
   'bl-view'(el) { B.view = el.dataset.v; redraw(); },
   'bl-row-add'() { B.d.rows.push(rowOf({ id: '', plate: '' })); redraw(); },
   'bl-row-del'(el) { if (B.d.rows.length > 1) { B.d.rows.splice(+el.dataset.i, 1); redraw(); } },
-  'bl-old'() { const c = B.d.customerId, v = B.d.rows[0]?.vehicleId || ''; stopEditor(); B = null; ro?.disconnect(); ro = null; x.oldForm(c, v); },
+  'bl-zoom'(el) { setZoom(el.dataset.v); },
+  'bl-full'() { setFull(!FULL); },
 };
 export function initBill(ctx) {
   x = ctx;
+  // Esc first leaves the full-screen preview (the app's own Esc handler skips a handled event)
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && FULL && B && !e.defaultPrevented) { e.preventDefault(); setFull(false); } }, true);
   document.addEventListener('input', e => onInput(e.target));
   document.addEventListener('change', e => onChange(e.target));
   return { ...ACTS, ...initEditor(ctx) };
