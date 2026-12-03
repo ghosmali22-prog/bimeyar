@@ -17,6 +17,23 @@ export async function loadBillSettings(fresh = false) {
   return cur;
 }
 
+/** Admin: adds an insurer read from a policy to the insurer table (fresh settings first, so nothing newer is overwritten).
+ *  Returns false when the same insurer is already there. */
+export async function addInsurer(ins, same) {
+  const store = x.store();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const s = await loadBillSettings(true);
+    if (s.insurers.some(i => same(i.name, ins.name))) return false;
+    const next = cleanSettings({ ...s, insurers: [...s.insurers, { id: newId(), name: ins.name, address: ins.address || '', taxId: ins.taxId || '' }] });
+    try {
+      const r = await store.billSettingsSave(next, s.rev || 0);
+      if (x.store() === store) { cur = { ...DEF_SETTINGS(), ...r.settings }; curStore = store; }
+      return true;
+    } catch (e) { if (e?.code !== 'changed' || attempt) throw e; }   // changed meanwhile: read again once
+  }
+  return false;
+}
+
 const f = (path, label, v, attrs = '') => `<label class="fld"><span class="fl">${x.t(label)}</span><input data-bs="${path}" value="${x.esc(v ?? '')}" ${attrs} ${x.admin() ? '' : 'disabled'}></label>`;
 const btn = (act, label, ico, i = '', cls = 'ghost block') => x.admin() ? `<button type="button" class="btn ${cls}" data-act="${act}" data-i="${i}">${x.icon(ico, 17)}<span>${x.t(label)}</span></button>` : '';
 
@@ -29,6 +46,30 @@ function insCard(v, i) {
   return `<div class="bl-row"><div class="bl-row-h"><b><bdi>${x.esc(v.name || '—')}</bdi></b><span class="sp"></span>${btn('bs-ins-del', 'bs.del', 'trash', i, 'danger-ghost sm')}</div>
     ${f(`insurers.${i}.name`, 'bs.insName', v.name)}${f(`insurers.${i}.address`, 'cf.address', v.address)}${f(`insurers.${i}.taxId`, 'bill.taxId', v.taxId, 'dir="ltr" inputmode="numeric"')}</div>`;
 }
+/* Admin: reset the BL-… counter (blSeqReset). The backend refuses while ANY BL bill exists, also one in the Drive trash.
+   Two taps (the second within 5 s) instead of a confirm sheet, so this sheet and its unsaved edits stay. */
+let seq = { armed: false, busy: false, msg: '', bad: false }, seqTimer = 0;
+function seqHtml() {
+  const t = x.t, s = seq;
+  return `<p class="muted">${t('bs.counterHint')}</p>
+    <button type="button" class="btn ${s.armed ? 'danger' : 'danger-ghost'} block" data-act="bs-seq-reset" ${s.busy ? 'disabled' : ''}>${s.busy ? '<span class="spin sm"></span>' : x.icon(s.armed ? 'alert' : 'history', 17)}<span>${t(s.armed ? 'bs.counterSure' : 'bs.counterReset')}</span></button>
+    ${s.msg ? `<p class="note${s.bad ? ' warn' : ''}" role="status">${x.icon(s.bad ? 'alert' : 'check', 15)}<span>${t(s.msg)}</span></p>` : ''}`;
+}
+const paintSeq = () => { const el = $('#bsSeq'); if (el) el.innerHTML = seqHtml(); };
+async function seqReset() {
+  if (!x.admin() || seq.busy) return;
+  clearTimeout(seqTimer);
+  if (!seq.armed) { seq = { armed: true, busy: false, msg: '', bad: false }; paintSeq(); seqTimer = setTimeout(() => { seq.armed = false; paintSeq(); }, 5000); return; }
+  const store = x.store();
+  seq = { armed: false, busy: true, msg: '', bad: false }; paintSeq();
+  try { await store.blSeqReset(); if (x.store() === store) seq = { armed: false, busy: false, msg: 'bs.counterDone', bad: false }; }
+  catch (e) {
+    if (x.store() !== store) return;
+    const exists = e?.code === 'bad_request' || /bills exist/i.test(e?.message || '');
+    seq = { armed: false, busy: false, msg: exists ? 'bs.counterRefused' : 'bs.counterErr', bad: true };
+  }
+  paintSeq();
+}
 function draw() {
   const t = x.t, ro = !x.admin(), top = $('.sheet.bs')?.scrollTop || 0, sec = (title, body) => `<fieldset class="fgroup"><legend>${t(title)}</legend>${body}</fieldset>`;
   x.sheet({ title: t('bs.title'), sub: t(ro ? 'bs.subRo' : 'bs.sub'), cls: 'wide bs', body: `<form class="form" data-form="invoice" id="bsForm" novalidate>
@@ -36,7 +77,8 @@ function draw() {
       ${ro ? '' : `<details class="bs-imp"${msg ? ' open' : ''}><summary>${t('bs.import')}</summary><p class="muted">${t('bs.importHint')}</p><textarea id="bsImp" rows="4" dir="ltr" autocomplete="off" spellcheck="false"></textarea>${btn('bs-import', 'bs.importGo', 'download')}${msg ? `<p class="note">${x.icon('info', 15)}<span>${x.esc(msg)}</span></p>` : ''}</details>`}`)}
     ${sec('bs.issuer', `<div class="bl-g3">${f('issuer.name', 'bs.iName', D.issuer.name)}${f('issuer.person', 'bs.iPerson', D.issuer.person)}${f('issuer.licence', 'bs.iLic', D.issuer.licence, 'dir="ltr"')}${f('issuer.phone', 'bs.iPhone', D.issuer.phone, 'dir="ltr"')}</div>${f('issuer.signer', 'bs.iSigner', D.issuer.signer)}`)}
     ${sec('bs.numbers', `<div class="bl-g3">${f('vatRate', 'bs.vat', D.vatRate, 'type="number" min="0" max="30" step="0.01"')}${f('creditDays', 'bs.credit', D.creditDays, 'type="number" min="0" max="365"')}${f('reminderDays', 'bs.remind', D.reminderDays, 'type="number" min="0" max="60"')}${f('maxInst', 'bs.max', D.maxInst, 'type="number" min="1" max="6"')}</div>`)}
-    ${sec('bs.insurers', `${D.insurers.map(insCard).join('')}${btn('bs-ins-add', 'bs.addIns', 'plus')}`)}</form>`,
+    ${sec('bs.insurers', `${D.insurers.map(insCard).join('')}${btn('bs-ins-add', 'bs.addIns', 'plus')}`)}
+    ${ro ? '' : sec('bs.counter', `<div id="bsSeq">${seqHtml()}</div>`)}</form>`,
     foot: ro ? '' : `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button type="button" class="btn primary" data-act="bs-save" id="bsGo">${x.icon('check', 18)}<span>${t('btn.save')}</span></button>` });
   if ($('.sheet.bs')) $('.sheet.bs').scrollTop = top;
   x.onClose(() => {
@@ -54,9 +96,10 @@ async function ask(text, label) {
 }
 
 const ACTS = {
+  'bs-seq-reset'() { return seqReset(); },
   async 'bill-settings'() {
     try { await loadBillSettings(true); } catch (e) { x.toast(x.t('bs.loadErr'), 'err'); return; }
-    D = copy(cur); dirty = false; msg = ''; draw();
+    D = copy(cur); dirty = false; msg = ''; clearTimeout(seqTimer); seq = { armed: false, busy: false, msg: '', bad: false }; draw();
   },
   'bs-add'() { D.banks.push({ id: newId(), label: '', bank: '', name: '', no: '', card: '', promptpay: '', note: '', def: !D.banks.length }); dirty = true; draw(); },
   'bs-def'(el) { D.banks.forEach((b, i) => { b.def = i === +el.dataset.i; }); dirty = true; draw(); },
