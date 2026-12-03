@@ -1,3 +1,5 @@
 .DS_Store
 *.log
 .codex-tasks/
+# owner's private invoice spec + mockup (the repo is public)
+docs/invoice/

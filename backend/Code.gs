@@ -25,6 +25,8 @@
  *   INV_SEQ         last invoice number per year (set automatically, under a lock)
  *   PRB_ROOT_ID     separate compulsory-insurance folder (created on first upload/import)
  *   PRB_SEQ         PRB invoice numbers per CE year, independent of INV_SEQ (under a lock)
+ *   BL_SEQ          v5.5 bill numbers BL-{BE year}-NNNN per BE year (under a lock; numbers in the trash are never reused)
+ *   BL_TEST_CID     optional, set by hand: id of the ONE test customer; its bills get TEST-BL-… numbers (BL_TEST_SEQ)
  *   AI_LOG          last 200 AI calls: time, ms, size, tokens, result. No customer data.
  *   RENAME_LAST     id of the last batch of the "Rename files" tool, for "Undo last rename" (admin)
  *   MOVE_LAST       id of the last batch of the "Move to new folders" tool (v4), for "Undo last move" (admin)
@@ -486,7 +488,8 @@ const ACTIONS = {
       const m = assertFile(f.id);
       const own = ownerOf(m);
       const res = { name: clean(f.name, 200) || undefined, appProperties: { type: type(f.type), expiry: date(f.expiry) } };
-      const isInv = !!(m.appProperties && m.appProperties.kind === 'invoice');
+      const isInv = isInvKind(m.appProperties);
+      if (tagOf(m, 'kind') === 'bill') delete res.name;   // a bill PDF keeps its name (old RI invoices unchanged)
       // v5.2: the insurance type tags change only when the app sends them ('' removes the tag = type from the folder
       // again); older apps never send them, so their saves keep the tags. Never on an invoice.
       if (!isInv && f.ptype !== undefined) res.appProperties.ptype = ptypeOf(f.ptype) || null;
@@ -512,7 +515,7 @@ const ACTIONS = {
       let target, to;
       const customerSlot = cslotRequest(req);
       if (customerSlot) {
-        if (tagOf(m, 'kind') === 'invoice') throw err('bad_request', 'Invoices cannot use customer document folders');
+        if (isInvKind(m.appProperties)) throw err('bad_request', 'Invoices cannot use customer document folders');
         target = withLock(() => cslotDirVerified(own.customer, customerSlot, true));
         to = { customer: own.customer, slot: '', cslot: customerSlot };
       } else if (req.vehicleId) {
@@ -749,7 +752,7 @@ const ACTIONS = {
       Object.keys(tree.slotOf).forEach(id => { if (tree.slotOf[id].slot !== '5') own[id] = tree.slotOf[id].v.customerId; });
       const rows = [];
       all.forEach(f => {
-        if (f.mimeType === FOLDER || tagOf(f, 'kind') === 'invoice') return;
+        if (f.mimeType === FOLDER || isInvKind(f.appProperties)) return;
         const p = (f.parents || [])[0], cid = own[p];
         if (!cid) return;
         const h = nameHistory(descSplit(f.description).meta);
@@ -986,6 +989,7 @@ const ACTIONS = {
       withLock(() => { const acl = aclGet(); delete acl[email]; aclPut(acl); });
       PropertiesService.getScriptProperties().deleteProperty(prefsKey(email));   // v4.10 their display settings
       try { bgTrash(email); } catch (e) { /* background cleanup must never prevent removing access */ }
+      try { billLayTrash(email); } catch (e) { /* layout cleanup must never prevent removing access */ }
       return aclView();
     },
   },
@@ -1091,6 +1095,55 @@ const ACTIONS = {
   },
   bgRemove: { need: 'viewer', run: (req, user) => { bgTrash(user.email); return {}; } },
   // Display settings per signed-in person (never customer data): Script property PREFS_<hash of the email>
+  billSettingsGet: { need: 'editor', run: () => ({ settings: billSetRead(billSetFile(billSetDir(false))) }) },
+  billSettingsSave: { need: 'admin', run: req => {
+    const root = rootId(); // Resolve before taking the write lock (rootId can lock).
+    return withLock(() => {
+      const existingDir = billSetDir(false, root), file = billSetFile(existingDir);
+      const old = billSetRead(file), rev = old ? old.rev : 0;
+      if (rev !== req.rev) throw err('changed', 'Bill settings changed; reload before saving');
+      if (rev >= Number.MAX_SAFE_INTEGER) throw err('server', 'Bill settings revision exhausted');
+      const settings = billSetClean(req.settings);
+      settings.rev = rev + 1;
+      const blob = Utilities.newBlob(JSON.stringify(settings), 'application/json', 'settings.json');
+      if (file) Drive.Files.update({}, file.id, blob);
+      else Drive.Files.create({ name: 'settings.json', mimeType: 'application/json',
+        parents: [existingDir || billSetDir(true, root)], appProperties: { bimeyar: 'billset' } }, blob, { fields: 'id' });
+      return { settings };
+    });
+  } },
+  billSave: { need: 'editor', run: (req, user) => billSave(req, user) },
+  billList: { need: 'viewer', run: req => ({ bills: billRecords(billSetDir(false))
+    .filter(f => !req.cid || tagOf(f, 'cid') === req.cid)
+    .sort((a, b) => String(b.createdTime).localeCompare(String(a.createdTime)) || b.id.localeCompare(a.id))
+    .slice(0, 500).map(f => ({ ...parseObj(f.description), id: f.id })) }) },
+  billGet: { need: 'viewer', run: req => ({ id: req.id, bill: billRead(req.id) }) },
+  billStatus: { need: 'editor', run: (req, user) => billStatus(req, user) },
+  blSeqReset: { need: 'admin', run: () => withLock(() => {
+    // Refused while ANY real BL bill exists, also one in the Drive trash (it could be restored). TEST-BL bills never block it.
+    if (billRecordsAll().some(f => /^BL-/.test(tagOf(f, 'blNo')))) throw err('bad_request', 'Bills exist');
+    PropertiesService.getScriptProperties().deleteProperty('BL_SEQ');
+    return { ok: true };
+  }) },
+  billLayoutGet: { need: 'editor', run: (req, user) => ({ layouts: billLayRead(billLayFiles(billSetDir(false), bgHash(user.email))[0]) }) },
+  billLayoutSave: { need: 'editor', run: (req, user) => {
+    if (!BILL_LAY_TYPES.includes(req.type)) throw err('bad_request', 'Invalid layout type');
+    const uh = bgHash(user.email), root = rootId();
+    return withLock(() => {
+      const dir = billSetDir(false, root), file = billLayFiles(dir, uh)[0], layouts = billLayRead(file);
+      const layout = billLayClean(req.layout);
+      if (JSON.stringify(layouts[req.type]) === JSON.stringify(layout)) return { layouts };
+      const cache = CacheService.getScriptCache(), ck = 'blw_' + uh, n = +(cache.get(ck) || 0);
+      if (n >= 120) throw err('busy', 'Too many changes, try again later');
+      layouts[req.type] = layout;
+      const name = 'layout_' + uh + '.json', blob = Utilities.newBlob(JSON.stringify(layouts), 'application/json', name);
+      if (file) Drive.Files.update({}, file.id, blob);
+      else Drive.Files.create({ name, mimeType: 'application/json', parents: [dir || billSetDir(true, root)],
+        appProperties: { bimeyar: 'billlay', uh } }, blob, { fields: 'id' });
+      cache.put(ck, String(n + 1), 3600);
+      return { layouts };
+    });
+  } },
   prefsGet: { need: 'viewer', run: (req, user) => prefsRead(user.email) },
   prefsSave: {
     need: 'viewer',
@@ -1397,7 +1450,7 @@ function tagQuery(v) { return "appProperties has { key='bimeyar' and value='" + 
 /** Optional customer destination; empty strings are sent by older upload forms. */
 function cslotRequest(req) {
   if (req.cslot === undefined || req.cslot === '') return '';
-  if (typeof req.cslot !== 'string' || !Object.prototype.hasOwnProperty.call(CSLOTS, req.cslot) || req.vehicleId || req.slot || req.folder || req.kind === 'invoice' || req.invoice) {
+  if (typeof req.cslot !== 'string' || !Object.prototype.hasOwnProperty.call(CSLOTS, req.cslot) || req.vehicleId || req.slot || req.folder || isInvKind(req) || req.invoice || req.bill) {
     throw err('bad_request', 'Invalid customer document folder');
   }
   return req.cslot;
@@ -1644,7 +1697,7 @@ function aiLine(l) {
 function aiEditOne(id, it, batch, cid) {
   if (Object.prototype.hasOwnProperty.call(it, 'cslot')) throw err('bad_request', 'AI edit cannot use customer document folders');
   const m = assertFile(id);
-  if (tagOf(m, 'kind') === 'invoice') return { id, status: 'invoice' };
+  if (isInvKind(m.appProperties)) return { id, status: 'invoice' };
   const own = ownerOf(m);
   if (own.customer !== cid) throw err('bad_request', 'This file belongs to another customer');
   if (own.cslot && (it.vehicleId || it.slot || it.folder)) return { id, status: 'cslot' };
@@ -1744,7 +1797,7 @@ function nameHistory(meta) {
 /** One file of restoreNames */
 function restoreOne(id, it, batch) {
   const m = assertFile(id);
-  if (tagOf(m, 'kind') === 'invoice') return { id, status: 'invoice' };   // an invoice keeps its number as name
+  if (isInvKind(m.appProperties)) return { id, status: 'invoice' };   // an invoice keeps its number as name
   const own = ownerOf(m);
   const cur = Drive.Files.get(id, { fields: 'id,name,description,parents' });
   const d = descSplit(cur.description), h = nameHistory(d.meta);
@@ -1796,7 +1849,7 @@ function moveOne(id, it, batch) {
   if (v.customer !== own.customer) throw err('bad_request', 'This vehicle belongs to another customer');
   const slot = String((it && it.slot) || '');
   if (VFILE_SLOTS.indexOf(slot) < 0) throw err('bad_request', 'Unknown folder');
-  const inv = tagOf(m, 'kind') === 'invoice';
+  const inv = isInvKind(m.appProperties);
   const target = vehicleSlots(v.id, true)[slot];
   const from = (m.parents || [])[0];
   if (from === target) return { id, status: 'same' };
@@ -1832,7 +1885,7 @@ function undoMoveOne(id) {
   if (!a.mvf || now !== a.mvt || !folderOfCustomer(a.mvf, own.customer)) { Drive.Files.update({ appProperties: clear }, id); return false; }
   withLock(() => {
     const res = { appProperties: clear };
-    if (a.kind !== 'invoice') {
+    if (!isInvKind(a)) {
       const d = descSplit(f.description);
       let i = d.meta.length - 1;
       while (i >= 0 && d.meta[i].indexOf(MOVED) !== 0) i--;
@@ -2021,12 +2074,13 @@ function toFileOf(x, own) { return toFile(x, own.customer, own.slot, own.vehicle
 function toFile(x, customerId, slot, vehicleId, vslot, cslot) {
   const ap = x.appProperties || {};
   const inv = ap.kind === 'invoice';
-  const d = inv ? { note: '', meta: [] } : descSplit(x.description);
+  const d = isInvKind(ap) ? { note: '', meta: [] } : descSplit(x.description);
   const orig = d.meta.filter(l => l.indexOf(ORIG) === 0)[0];
   return {
     id: x.id, customerId: customerId || (x.parents || [])[0] || '', folder: slot || '', name: x.name, type: ap.type || 'other', expiry: ap.expiry || '',
     note: d.note, mime: x.mimeType, size: +x.size || 0, createdAt: x.createdTime, by: ap.by || '', at: ap.at || x.createdTime,
     invoice: inv ? (ap.invNo || x.name) : '',
+    bill: ap.kind === 'bill' ? (ap.invNo || '') : '',
     orig: orig ? orig.slice(ORIG.length) : '', shared: ap.link === '1',   // v3.2
     vehicleId: vehicleId || '', vslot: vslot || '',                       // v4
     cslot: cslot || '',
@@ -2097,7 +2151,7 @@ function settleName(f, parent) {
 /** One file of the rename tool. Only the name (and the description line + batch tag) change. */
 function renameOne(id, newName, batch) {
   const m = assertFile(id);
-  if (m.appProperties && m.appProperties.kind === 'invoice') return { id, status: 'invoice' };
+  if (isInvKind(m.appProperties)) return { id, status: 'invoice' };
   const cur = Drive.Files.get(id, { fields: 'id,name,description,parents' });
   let name = fileName(newName);
   const e = extOf(cur.name);
@@ -3221,4 +3275,420 @@ function migrationDryRun() {
     from = r.next;
   } while (from !== null);
   console.log('DRY RUN. Customers: ' + tot.customers + ', folders to create: ' + tot.create + ', to adopt: ' + tot.adopt + ', loose files (will stay where they are): ' + tot.loose);
+}
+
+/* Billing settings: data stored only in the dedicated Drive file. */
+// Pure billing settings. Keep the cleaner in sync with billSetClean in Code.gs.
+function billSetDefaults() {
+  return { rev: 0, banks: [], issuer: {
+    // Public repo: no personal / licence / phone data in code; entered once in Settings (stored in Drive).
+    name: 'RICH INSURANCE', person: '', licence: '', phone: '', signer: '',
+  }, vatRate: 7, creditDays: 30, reminderDays: 3, maxInst: 6,
+  insurers: [{ id: 'viriyah', name: 'บริษัท วิริยะประกันภัย จำกัด (มหาชน)',
+    address: '121/28, 121/65 อาคารอาร์ เอส ทาวเวอร์ ถ.รัชดาภิเษก แขวงดินแดง เขตดินแดง กรุงเทพฯ 10400', taxId: '0107555000139' }] };
+}
+
+const BILL_SET_BANK_FIELDS = { label: 60, bank: 100, name: 120, no: 40, card: 40, promptpay: 40, note: 200 };
+const billSetObject = x => x && typeof x === 'object' && !Array.isArray(x) ? x : {};
+const billSetString = (x, cap) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, cap);
+const billSetFields = (x, caps) => Object.fromEntries(Object.entries(caps).map(([k, cap]) => [k, billSetString(billSetObject(x)[k], cap)]));
+function billSetIds(rows, prefix) {
+  const used = new Set(), reserved = new Set(rows.map(r => r.id).filter(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id)));
+  let n = 0;
+  return rows.map(r => {
+    let id = r.id;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(id) || used.has(id)) {
+      do { id = prefix + (++n); } while (used.has(id) || reserved.has(id));
+    }
+    used.add(id);
+    return { ...r, id };
+  });
+}
+
+function billSetClean(x) {
+  x = billSetObject(x);
+  const out = billSetDefaults();
+  out.rev = Number.isSafeInteger(x.rev) && x.rev >= 0 ? x.rev : 0;
+  out.banks = billSetIds((Array.isArray(x.banks) ? x.banks : []).map(b => ({ ...billSetFields(b, BILL_SET_BANK_FIELDS), id: billSetObject(b).id, def: billSetObject(b).def === true }))
+    .filter(b => b.label || b.bank || b.no).slice(0, 20), 'bank_');
+  const selected = Math.max(0, out.banks.findIndex(b => b.def));
+  out.banks.forEach((b, i) => { b.def = i === selected; });
+  for (const k of Object.keys(out.issuer)) {
+    if (Object.prototype.hasOwnProperty.call(billSetObject(x.issuer), k)) out.issuer[k] = billSetString(x.issuer[k], 160);
+  }
+  for (const [k, min, max, decimals] of [['vatRate', 0, 30, 2], ['creditDays', 0, 365, 0], ['reminderDays', 0, 60, 0], ['maxInst', 1, 6, 0]]) {
+    const raw = x[k], n = (typeof raw === 'number' || typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+    if (Number.isFinite(n) && n >= min && n <= max) out[k] = Math.round(n * 10 ** decimals) / 10 ** decimals;
+  }
+  if (Array.isArray(x.insurers)) out.insurers = billSetIds(x.insurers.map(r => ({ ...billSetFields(r, { name: 160, address: 300, taxId: 20 }), id: billSetObject(r).id }))
+    .filter(r => r.name).slice(0, 60), 'insurer_');
+  return out;
+}
+
+
+function billSetDir(create, rootGiven) {
+  const root = rootGiven || prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'bills', 'bills', create) : '';
+}
+function billSetFile(dir) {
+  if (!dir) return null;
+  return listAll("'" + dir + "' in parents and " + tagQuery('billset'))
+    .filter(f => f.mimeType !== FOLDER)
+    .sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)) || String(a.id).localeCompare(String(b.id)))[0] || null;
+}
+function billSetRead(file) {
+  if (!file) return null;
+  try {
+    const value = JSON.parse(DriveApp.getFileById(file.id).getBlob().getDataAsString('UTF-8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.rev) || value.rev < 0) throw new Error();
+    return billSetClean(value);
+  } catch (e) { throw err('server', 'Cannot read bill settings'); }
+}
+
+/* Personal billing layouts; pure cleaners mirror js/billlayout.js. */
+// Pure layout data. Keep the matching billLay* cleaners in Code.gs in sync.
+const BILL_LAY_TYPES = Object.freeze(['full', 'inst', 'part']);
+const BILL_LAY_BLOCKS = Object.freeze(['logo', 'title', 'customer', 'docinfo', 'insurer', 'table', 'instbox', 'summary', 'total', 'notes', 'bank', 'issuer', 'sign_left', 'sign_right']);
+function billLayEmpty() { return { pos: {}, text: {}, hidden: [] }; }
+// Descriptors avoid invoking accessors or reading anything from a prototype.
+function billLayOwn(x, k) {
+  try {
+    const d = x && typeof x === 'object' ? Object.getOwnPropertyDescriptor(x, k) : undefined;
+    return d && Object.prototype.hasOwnProperty.call(d, 'value') ? d.value : undefined;
+  }
+  catch { return undefined; }
+}
+function billLayKeys(x) { try { return x && typeof x === 'object' ? Object.keys(x) : []; } catch { return []; } }
+function billLayNumber(x, fallback) {
+  const n = typeof x === 'number' || typeof x === 'string' && x.trim() !== '' ? Number(x) : NaN;
+  return Number.isFinite(n) ? n : fallback;
+}
+function billLayTextKey(k) { return typeof k === 'string' && /^[a-z0-9_.]{1,30}$/.test(k) && !['__proto__', 'constructor', 'prototype'].includes(k); }
+function billLayClean(x) {
+  const out = billLayEmpty(), pos = billLayOwn(x, 'pos'), text = billLayOwn(x, 'text'), hidden = billLayOwn(x, 'hidden');
+  for (const b of BILL_LAY_BLOCKS) {
+    const p = billLayOwn(pos, b);
+    const v = { x: Math.round(Math.min(1200, Math.max(-1200, billLayNumber(billLayOwn(p, 'x'), 0)))) || 0,
+      y: Math.round(Math.min(1200, Math.max(-1200, billLayNumber(billLayOwn(p, 'y'), 0)))) || 0,
+      s: Math.round(Math.min(3, Math.max(0.3, billLayNumber(billLayOwn(p, 's'), 1))) * 100) / 100 };
+    if (v.x || v.y || v.s !== 1) out.pos[b] = v;
+  }
+  let count = 0;
+  for (const k of billLayKeys(text).sort()) {
+    const v = billLayOwn(text, k);
+    if (!billLayTextKey(k) || typeof v !== 'string') continue;
+    out.text[k] = v.replace(/\r\n|[\r\n]/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, 300);
+    if (++count === 80) break;
+  }
+  const selected = new Set();
+  // Enumerate own indexes so sparse arrays cannot pick up inherited values.
+  for (const k of billLayKeys(hidden)) if (/^(0|[1-9][0-9]*)$/.test(k)) {
+    const b = billLayOwn(hidden, k);
+    if (BILL_LAY_BLOCKS.includes(b)) selected.add(b);
+  }
+  out.hidden = BILL_LAY_BLOCKS.filter(b => selected.has(b));
+  return out;
+}
+function billLayCleanAll(x) { return Object.fromEntries(BILL_LAY_TYPES.map(t => [t, billLayClean(billLayOwn(x, t))])); }
+
+function billLayFiles(dir, uh) {
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('billlay'))
+    .filter(f => f.mimeType !== FOLDER && tagOf(f, 'uh') === uh)
+    .sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)) || String(a.id).localeCompare(String(b.id))) : [];
+}
+function billLayRead(file) {
+  if (!file) return billLayCleanAll(null);
+  try {
+    const value = JSON.parse(DriveApp.getFileById(file.id).getBlob().getDataAsString('UTF-8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        BILL_LAY_TYPES.some(t => !value[t] || typeof value[t] !== 'object' || Array.isArray(value[t]))) throw new Error();
+    return billLayCleanAll(value);
+  } catch (e) { throw err('server', 'Cannot read bill layouts'); }
+}
+function billLayTrash(email) {
+  withLock(() => { billLayFiles(billSetDir(false), bgHash(email)).forEach(f => Drive.Files.update({ trashed: true }, f.id)); });
+}
+
+/* Bill records and PDFs (v2): independent numbering, integer satang arithmetic. */
+function isInvKind(ap) { return !!ap && (ap.kind === 'invoice' || ap.kind === 'bill'); }
+const blLatinDigits = s => String(s ?? '').replace(/[\u0e50-\u0e59\u06f0-\u06f9\u0660-\u0669]/g, d => {
+  for (const start of [0x0e50, 0x06f0, 0x0660]) { const i = d.charCodeAt(0) - start; if (i >= 0 && i < 10) return String(i); }
+  return d;
+});
+const blBad = (key = 'bill.badAmount') => { throw err('bad_request', key); };
+const blSafe = n => { const v = Number(n); if (!Number.isSafeInteger(v)) blBad(); return v; };
+const blAmount = n => { if (!Number.isSafeInteger(n)) blBad(); return BigInt(n); };
+const blPositive = n => { const v = blAmount(n); if (v < 0n) blBad(); return v; };
+const blSum = values => blSafe(values.reduce((s, v) => s + blAmount(v), 0n));
+const blHalfUp = (n, d) => (n * 2n + d) / (2n * d);
+
+// Expand numeric scientific notation as a blDecimal string; never multiply money as floats.
+function blDecimal(v) {
+  if (typeof v !== 'string' && typeof v !== 'number') blBad();
+  let s = blLatinDigits(v).replace(/[\s฿]/g, '');
+  if (typeof v === 'number' && /e/i.test(s)) {
+    const m = s.match(/^(\d+)(?:\.(\d+))?e([+-]?\d+)$/i);
+    if (!m) blBad();
+    const digits = m[1] + (m[2] || ''), point = m[1].length + Number(m[3]);
+    s = point <= 0 ? '0.' + '0'.repeat(-point) + digits
+      : point >= digits.length ? digits + '0'.repeat(point - digits.length)
+        : digits.slice(0, point) + '.' + digits.slice(point);
+  }
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?$|^\.\d+$/.test(s)) blBad();
+  const [whole, fraction = ''] = s.replace(/,/g, '').split('.');
+  return [BigInt((whole || '0') + fraction), 10n ** BigInt(fraction.length)];
+}
+
+function blToSatang(v) {
+  if (v == null || (typeof v === 'string' && !v.trim())) return null;
+  const [n, d] = blDecimal(v);
+  return blSafe(blHalfUp(n * 100n, d));
+}
+
+const blStampOf = net => blSafe((blPositive(net) + 24999n) / 25000n * 100n);
+function blVatOf(net, stamp, ratePercent = 7) {
+  const [n, d] = blDecimal(ratePercent);
+  return blSafe(blHalfUp((blPositive(net) + blPositive(stamp)) * n, d * 100n));
+}
+const blWhtOf = (net, stamp) => blVatOf(net, stamp, 1);
+
+/** Printed amounts win. Each formula uses the selected amounts of its dependencies. */
+function blRowCalc(row, { company = false, vatRate = 7 } = {}) {
+  const warn = [], typedNet = blToSatang(row.net), net = typedNet ?? 0;
+  if (typedNet == null) warn.push({ f: 'net' });
+  const choose = (f, calc) => {
+    const got = blToSatang(row[f]);
+    if (got != null && got !== calc) warn.push({ f, got, calc });
+    return got ?? calc;
+  };
+  const stamp = choose('stamp', blStampOf(net)), vat = choose('vat', blVatOf(net, stamp, vatRate));
+  const total = choose('total', blSum([net, stamp, vat]));
+  const wht = company ? choose('wht', blWhtOf(net, stamp)) : 0;
+  const calc = blSum([total, -wht]), final = blToSatang(row.final), payable = final ?? calc;
+  if (final != null && final > calc) warn.push({ f: 'final', got: final, calc });
+  return { net, stamp, vat, total, wht, payable, discounted: payable < calc, warn };
+}
+function blTotals(rows, opt) {
+  const out = { rows: rows.map(row => blRowCalc(row, opt)) };
+  for (const f of ['net', 'stamp', 'vat', 'total', 'wht', 'payable']) out[f] = blSum(out.rows.map(row => row[f]));
+  return out;
+}
+
+function billMoney(v) {
+  const s = clean(v, 200).replace(/,/g, '');
+  return /^-?\d{1,12}(\.\d{1,2})?$/.test(s) ? s : '';
+}
+function billClean(x) {
+  x = billSetObject(x);
+  const fields = (o, caps) => Object.fromEntries(Object.entries(caps).map(([k, cap]) => [k, clean(billSetObject(o)[k], cap)]));
+  const rec = { v: 2, customerId: clean(x.customerId, 80), company: x.company === true,
+    issue: date(x.issue) || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd'), due: date(x.due),
+    vatRate: billLayNumber(x.vatRate, 7), cust: fields(x.cust, { name: 160, address: 400 }),
+    insurer: fields(x.insurer, { name: 160, address: 400, taxId: 200 }),
+    rows: (Array.isArray(x.rows) ? x.rows : []).slice(0, 200).map(r => {
+      r = billSetObject(r);
+      const row = fields(r, { vehicleId: 80, plate: 200, policyNo: 200, insurer: 160 });
+      for (const k of ['start', 'end']) row[k] = date(r[k]);
+      for (const k of ['net', 'stamp', 'vat', 'total', 'wht', 'final']) row[k] = billMoney(r[k]);
+      return row;
+    }), n: Number(x.n == null ? 1 : x.n),
+    inst: (Array.isArray(x.inst) ? x.inst : []).slice(0, 6).map(r => ({ due: date(billSetObject(r).due), pay: billMoney(billSetObject(r).pay) })),
+    part: {}, bank: fields(x.bank, { id: 200, label: 160, bank: 160, name: 160, no: 200, card: 200, promptpay: 200, note: 200 }),
+    issuer: fields(x.issuer, { name: 160, person: 160, licence: 200, phone: 200, signer: 160 }), layouts: {}, prb: false };
+  if (!rec.cust.name || !rec.rows.length || rec.vatRate < 0 || rec.vatRate > 30 || !Number.isInteger(rec.n) || rec.n < 1 || rec.n > 6) throw err('bad_request', 'Invalid bill');
+  for (let k = 1; k <= 6; k++) {
+    const p = billSetObject(billSetObject(x.part)[k]);
+    rec.part[k] = { issue: date(p.issue), paid: billMoney(p.paid), left: billMoney(p.left) };
+  }
+  for (const type of BILL_LAY_TYPES) {
+    const input = billLayOwn(x.layouts, type), layout = billLayClean(input);
+    // Saved copies allow 400 characters per label; settings retain their existing 300-character cap.
+    for (const k of Object.keys(layout.text)) layout.text[k] = clean(billLayOwn(billLayOwn(input, 'text'), k), 400);
+    rec.layouts[type] = layout;
+  }
+  const totals = blTotals(rec.rows, rec);
+  rec.t = Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'payable'].map(k => [k, totals[k]]));
+  rec.dues = rec.n > 1 ? Array.from({ length: rec.n }, (_, i) => rec.inst[i] ? rec.inst[i].due : '') : [rec.due];
+  billJson(rec, 400 * 1024);
+  return rec;
+}
+function billJson(value, cap) {
+  const json = JSON.stringify(value);
+  if (Utilities.newBlob(json).getBytes().length > cap) throw err('bad_request', 'Bill is too large');
+  return json;
+}
+function billSummary(rec) {
+  const paid = rec.paid || {}, count = Array.from({ length: rec.n }, (_, i) => paid[i + 1]).filter(Boolean).length;
+  const out = { no: rec.no, cid: rec.customerId, name: clean(rec.cust.name, 120), issue: rec.issue, due: rec.due,
+    n: rec.n, payable: rec.t.payable, dues: rec.dues, status: paid.main || count === rec.n ? 'paid' : count ? 'partial' : 'unpaid',
+    pdf: { ...rec.pdf }, vids: [...new Set(rec.rows.map(r => r.vehicleId).filter(Boolean))].slice(0, 20) };
+  while (out.vids.length && Utilities.newBlob(JSON.stringify(out)).getBytes().length > 4096) out.vids.pop();
+  billJson(out, 4096);
+  return out;
+}
+function billRecords(dir) {
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('bill')).filter(f => f.mimeType === 'application/json') : [];
+}
+function billRead(id) {
+  const dir = billSetDir(false), f = meta(id);
+  if (!dir || f.trashed || tagOf(f, 'bimeyar') !== 'bill' || f.mimeType !== 'application/json' || !(f.parents || []).includes(dir)) throw err('not_found', 'Bill not found');
+  try {
+    const rec = JSON.parse(DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'));
+    if (!rec || rec.v !== 2 || rec.no !== tagOf(f, 'blNo') || rec.customerId !== tagOf(f, 'cid') || !rec.t || !Array.isArray(rec.rows)) throw new Error();
+    return rec;
+  } catch (e) { throw err('server', 'Cannot read bill'); }
+}
+// Caller owns the script lock. Sequence is never shared with RI or PRB invoices.
+/** Every bill record ever made, INCLUDING the ones in the Drive trash: a restored bill can never share a number. */
+function billRecordsAll() {
+  return listAll("appProperties has { key='bimeyar' and value='bill' }").filter(f => f.mimeType === 'application/json');
+}
+/** Test series: Script property BL_TEST_CID = id of the one test customer (set and removed by the owner by hand).
+ *  Its bills get TEST-BL-… numbers from BL_TEST_SEQ, so the real BL series is never used by a test. */
+function blTestCustomer(cid) { return !!cid && PropertiesService.getScriptProperties().getProperty('BL_TEST_CID') === cid; }
+function nextBlNo(issue, cid) {
+  const year = Number((date(issue) || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd')).slice(0, 4)) + 543;
+  const test = blTestCustomer(cid), key = test ? 'BL_TEST_SEQ' : 'BL_SEQ', prefix = test ? 'TEST-BL-' : 'BL-';
+  const props = PropertiesService.getScriptProperties(), seq = parseObj(props.getProperty(key));
+  let n = Number(seq[year] || 0), no;
+  if (!Number.isSafeInteger(n) || n < 0) throw err('server', 'Invalid bill sequence');
+  const used = new Set(billRecordsAll().map(f => tagOf(f, 'blNo')));
+  do {
+    if (!Number.isSafeInteger(++n)) throw err('server', 'Bill sequence exhausted');
+    no = prefix + year + '-' + String(n).padStart(4, '0');
+  } while (used.has(no));
+  seq[year] = n;
+  return { no, key, seq };
+}
+function billPdfBytes(pdf) {
+  if (pdf === '') return null;
+  if (typeof pdf !== 'string' || pdf.length > 4 * Math.ceil(8 * 1048576 / 3) || pdf.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(pdf)) throw err('bad_request', 'Invalid PDF');
+  let bytes;
+  try { bytes = Utilities.base64Decode(pdf); } catch (e) { throw err('bad_request', 'Invalid PDF'); }
+  if (bytes.length > 8 * 1048576 || bytes.slice(0, 5).map(b => String.fromCharCode(b & 255)).join('') !== '%PDF-') throw err('bad_request', 'Invalid PDF');
+  return bytes;
+}
+function billVehicles(rec) {
+  return [...new Set(rec.rows.map(r => r.vehicleId).filter(id => id && !id.startsWith('L:')))].map(id => {
+    let v;
+    try { v = assertVehicle(id); } catch (e) { throw err('bad_request', 'Invalid bill vehicle'); }
+    if (v.customer !== rec.customerId) throw err('bad_request', 'Invalid bill vehicle');
+    return v.id;
+  });
+}
+function billPdfFile(id, blid, no, cid) {
+  if (!id) return null;
+  let f;
+  try { f = Drive.Files.get(id, { fields: FIELDS + ',trashed' }); }
+  catch (e) {
+    if (Number(e.code) === 404 || /\b404\b|not found/i.test(String(e.message || e))) return null;
+    throw e;
+  }
+  if (f.trashed || f.mimeType === FOLDER || tagOf(f, 'bimeyar') !== 'item' ||
+      tagOf(f, 'kind') !== 'bill' || tagOf(f, 'blid') !== blid || tagOf(f, 'invNo') !== no) return null;
+  return ownerOf(f).customer === cid ? f : null;
+}
+function billWrite(id, rec) {
+  const summary = billSummary(rec), json = billJson(rec, 400 * 1024);
+  Drive.Files.update({ description: JSON.stringify(summary), appProperties: { status: summary.status } }, id,
+    Utilities.newBlob(json, 'application/json'));
+  return summary;
+}
+function billSave(req, user) {
+  const rec = billClean(req.bill), view = String(req.view || '');
+  if (!/^(main|[1-6])$/.test(view)) throw err('bad_request', 'Invalid bill view');
+  const bytes = billPdfBytes(req.pdf), cache = CacheService.getScriptCache();
+  if (!req.id && (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId))) throw err('bad_request', 'Invalid request id');
+  const cached = !req.id && cache.get('blq_' + req.reqId), root = rootId();
+  if (req.id || cached) {
+    if (billRead(req.id || cached).customerId !== rec.customerId) throw err('bad_request', 'Bill customer cannot change');
+  }
+  assertCustomer(rec.customerId);
+  const vids = billVehicles(rec);
+  // Folder helpers acquire their own locks; resolve destinations before the record mutation lock.
+  const folders = bytes ? vids.map(id => vehicleSlots(id, true)['4']) : [];
+  const fallback = bytes && !folders.length ? ensureSubs(rec.customerId, false).folders.pay : '';
+  let name = clean(req.name, 200);
+  if (!/\.pdf$/i.test(name)) name = name.slice(0, 196) + '.pdf';
+  return withLock(() => {
+    let id = req.id || cache.get('blq_' + req.reqId);
+    if (!id) {
+      // Persisted request tags survive cache expiry and interrupted saves, including trash.
+      const found = listAll("appProperties has { key='bimeyar' and value='bill' } and appProperties has { key='brq' and value='" + req.reqId + "' }")[0];
+      if (found) id = found.id;
+    }
+    const old = id ? billRead(id) : null;
+    if (old && old.customerId !== rec.customerId) throw err('bad_request', 'Bill customer cannot change');
+    assertCustomer(rec.customerId);
+    billVehicles(rec); // Recheck ownership after waiting for the lock.
+    const at = new Date().toISOString();
+    const next = old ? null : nextBlNo(rec.issue, rec.customerId);
+    Object.assign(rec, { no: old ? old.no : next.no, createdAt: old ? old.createdAt : at,
+      createdBy: old ? old.createdBy : clean(user.email, 200), updatedAt: at, updatedBy: clean(user.email, 200),
+      pdf: old ? { ...old.pdf } : {}, paid: old ? { ...old.paid } : {} });
+    billJson(rec, 400 * 1024);
+    if (!id) {
+      const summary = billSummary(rec);
+      id = Drive.Files.create({ name: 'bill_' + rec.no + '.json', mimeType: 'application/json', parents: [billSetDir(true, root)],
+        description: JSON.stringify(summary), appProperties: { bimeyar: 'bill', brq: req.reqId, blNo: rec.no, cid: rec.customerId, status: summary.status } },
+        Utilities.newBlob(billJson(rec, 400 * 1024), 'application/json'), { fields: 'id' }).id;
+      // The record reserves its number even if persisting the counter fails.
+      PropertiesService.getScriptProperties().setProperty(next.key, JSON.stringify(next.seq));
+      // Cache before PDF work: retries after an interrupted export retain this number and record.
+      cache.put('blq_' + req.reqId, id, 21600);
+    }
+    if (bytes) {
+      const no = rec.no + (view === 'main' ? '' : '-' + view), summary = billSummary(rec);
+      let pdf = billPdfFile(rec.pdf[view], id, no, rec.customerId);
+      // Include trash and interrupted exports; validate the live parent chain before restoring.
+      if (!pdf) {
+        const matches = listAll("appProperties has { key='bimeyar' and value='item' } and appProperties has { key='blid' and value='" + id + "' } and appProperties has { key='invNo' and value='" + no + "' }");
+        // Prefer a live replacement left by an older save before restoring a trashed match.
+        pdf = matches.map(f => billPdfFile(f.id, id, no, rec.customerId)).find(Boolean) ||
+          matches.find(f => f.mimeType !== FOLDER && tagOf(f, 'kind') === 'bill' && ownerOf({ parents: f.parents }).customer === rec.customerId) || null;
+      }
+      const ap = { bimeyar: 'item', kind: 'bill', type: 'payment', invNo: no, blid: id, status: summary.status,
+        total: billBaht(rec.t.payable), by: clean(user.email, 100), at, expiry: '' };
+      const blob = Utilities.newBlob(bytes, 'application/pdf', name);
+      if (pdf) Drive.Files.update({ trashed: false, appProperties: ap }, pdf.id, blob);
+      else pdf = Drive.Files.create({ name, mimeType: 'application/pdf', parents: [folders[0] || fallback],
+        description: 'Bill ' + no, appProperties: ap }, blob, { fields: 'id,parents' });
+      rec.pdf[view] = pdf.id;
+    }
+    const summary = billWrite(id, rec);
+    if (bytes && view === 'main') {
+      const pdf = Drive.Files.get(rec.pdf.main, { fields: 'name,parents' });
+      for (const folder of [...new Set(folders.slice(1))]) {
+        if ((pdf.parents || []).includes(folder)) continue;
+        if (listAll("'" + folder + "' in parents and " + tagQuery('billsc')).some(f => tagOf(f, 'blid') === id && tagOf(f, 'invNo') === rec.no &&
+            (!tagOf(f, 'pid') || tagOf(f, 'pid') === rec.pdf.main))) continue;
+        Drive.Files.create({ name: pdf.name, mimeType: 'application/vnd.google-apps.shortcut', parents: [folder],
+          shortcutDetails: { targetId: rec.pdf.main }, appProperties: { bimeyar: 'billsc', invNo: rec.no, blid: id, pid: rec.pdf.main } }, null, { fields: 'id' });
+      }
+    }
+    return { id, no: rec.no, pdfId: rec.pdf[view] || '', view, summary };
+  });
+}
+function billStatus(req, user) {
+  if (!req.paid || typeof req.paid !== 'object' || Array.isArray(req.paid)) throw err('bad_request', 'Invalid payment dates');
+  const paid = billSetObject(req.paid);
+  for (const k of Object.keys(paid)) {
+    if (!/^(main|[1-6])$/.test(k) || typeof paid[k] !== 'string' || (paid[k] !== '' && !date(paid[k]))) throw err('bad_request', 'Invalid payment date');
+  }
+  return withLock(() => {
+    const rec = billRead(req.id);
+    rec.paid = { ...rec.paid, ...paid };
+    rec.updatedAt = new Date().toISOString(); rec.updatedBy = clean(user.email, 200);
+    const summary = billWrite(req.id, rec);
+    for (const [view, id] of Object.entries(rec.pdf)) {
+      if (billPdfFile(id, req.id, rec.no + (view === 'main' ? '' : '-' + view), rec.customerId)) Drive.Files.update({ appProperties: { status: summary.status } }, id);
+    }
+    return summary;
+  });
+}
+function billBaht(satang) {
+  const n = BigInt(satang), a = n < 0n ? -n : n;
+  return (n < 0n ? '-' : '') + String(a / 100n) + '.' + String(a % 100n).padStart(2, '0');
 }

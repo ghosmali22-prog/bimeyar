@@ -20,6 +20,249 @@ function customerSlot(meta) {
 const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
 export class LocalStore {
+  _billError(code, message = code) { return Object.assign(new Error(message), { code }); }
+  _billDate(d) {
+    if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return '';
+    const v = new Date(d + 'T12:00:00Z');
+    return !isNaN(v) && v.toISOString().slice(0, 10) === d ? d : '';
+  }
+  _billJson(value, cap = 400 * 1024) {
+    const json = JSON.stringify(value);
+    if (new Blob([json]).size > cap) throw this._billError('bad_request', 'Bill is too large');
+    return json;
+  }
+  _billRead() {
+    const raw = localStorage.getItem('by_bills');
+    if (raw === null) return { records: {}, requests: {} };
+    try {
+      const d = JSON.parse(raw);
+      if (!d || !d.records || !d.requests || Array.isArray(d.records) || Array.isArray(d.requests) || typeof d.records !== 'object' || typeof d.requests !== 'object') throw new Error();
+      return d;
+    } catch { throw this._billError('server', 'Cannot read bills'); }
+  }
+  _billSummary(rec) {
+    const count = Array.from({ length: rec.n }, (_, i) => rec.paid[i + 1]).filter(Boolean).length;
+    const out = { no: rec.no, cid: rec.customerId, name: rec.cust.name.slice(0, 120), issue: rec.issue, due: rec.due,
+      n: rec.n, payable: rec.t.payable, dues: rec.dues, status: rec.paid.main || count === rec.n ? 'paid' : count ? 'partial' : 'unpaid',
+      pdf: { ...rec.pdf }, vids: [...new Set(rec.rows.map(r => r.vehicleId).filter(Boolean))].slice(0, 20) };
+    while (out.vids.length && new Blob([JSON.stringify(out)]).size > 4096) out.vids.pop();
+    this._billJson(out, 4096);
+    return out;
+  }
+  _billLocked(fn) {
+    if (globalThis.navigator?.locks) return navigator.locks.request('bimeyar-bills', async () => fn());
+    // Serialize across LocalStore instances as well as calls on one instance.
+    const lock = LocalStore.prototype._billLocked;
+    const pending = (lock.tail || Promise.resolve()).then(fn);
+    lock.tail = pending.catch(() => {});
+    return pending;
+  }
+  async billList(cid) {
+    return { bills: Object.entries(this._billRead().records).filter(([, b]) => !cid || b.customerId === cid)
+      .sort((a, b) => b[1].createdAt.localeCompare(a[1].createdAt) || b[1].no.localeCompare(a[1].no))
+      .slice(0, 500).map(([id, b]) => ({ ...this._billSummary(b), id })) };
+  }
+  async billGet(id) {
+    const { records } = this._billRead(), bill = Object.hasOwn(records, id) ? records[id] : null;
+    if (!bill) throw this._billError('not_found');
+    return { id, bill };
+  }
+  async billSave(req) {
+    const rec = await this._billClean(req.bill), view = String(req.view || '');
+    if (!/^(main|[1-6])$/.test(view) || (!req.id && (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId)))) throw this._billError('bad_request');
+    let blob = null;
+    if (req.pdf !== '') {
+      if (typeof req.pdf !== 'string' || req.pdf.length > 4 * Math.ceil(8 * 1048576 / 3) || req.pdf.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(req.pdf)) throw this._billError('bad_request', 'Invalid PDF');
+      let bin;
+      try { bin = atob(req.pdf); } catch { throw this._billError('bad_request', 'Invalid PDF'); }
+      if (bin.length > 8 * 1048576 || !bin.startsWith('%PDF-')) throw this._billError('bad_request', 'Invalid PDF');
+      blob = new Blob([Uint8Array.from(bin, c => c.charCodeAt(0))], { type: 'application/pdf' });
+    }
+    const { nextBillNo } = await import('./bill.js');
+    return this._billLocked(async () => {
+      const d = this._billRead(), retry = Object.hasOwn(d.requests, req.reqId) ? d.requests[req.reqId] : null;
+      let id = req.id || (retry?.until > Date.now() ? retry.id : '');
+      const old = id && Object.hasOwn(d.records, id) ? d.records[id] : null;
+      if (id && !old) throw this._billError('not_found');
+      if (old && old.customerId !== rec.customerId) throw this._billError('bad_request', 'Bill customer cannot change');
+      if (!await rq(this.s('customers').get(rec.customerId))) throw this._billError('not_found');
+      const vids = [...new Set(rec.rows.map(r => r.vehicleId).filter(id => id && !id.startsWith('L:')))];
+      for (const vid of vids) {
+        const v = await rq(this.s('vehicles').get(vid));
+        if (!v || v.customerId !== rec.customerId) throw this._billError('bad_request', 'Invalid bill vehicle');
+      }
+      const at = nowIso();
+      let no = old?.no;
+      if (!old) {
+        let seq, next;
+        try {
+          seq = JSON.parse(localStorage.getItem('by_blseq') || '{}');
+          if (!seq || typeof seq !== 'object' || Array.isArray(seq)) throw new Error();
+          next = nextBillNo(seq, rec.issue, new Set(Object.values(d.records).map(b => b.no)));
+        } catch { throw this._billError('server', 'Invalid bill sequence'); }
+        no = next.no; seq[next.year] = next.n;
+        localStorage.setItem('by_blseq', JSON.stringify(seq));
+        id = uid();
+      }
+      Object.assign(rec, { no, createdAt: old?.createdAt || at, createdBy: old?.createdBy || 'demo', updatedAt: at, updatedBy: 'demo', pdf: { ...old?.pdf }, paid: { ...old?.paid } });
+      this._billJson(rec);
+      d.records[id] = rec;
+      if (!old) {
+        for (const k of Object.keys(d.requests)) if (d.requests[k].until <= Date.now()) delete d.requests[k];
+        d.requests = { ...d.requests, [req.reqId]: { id, until: Date.now() + 21600000 } };
+      }
+      // Persist the identity before file work, so a failed blob write can be retried safely.
+      localStorage.setItem('by_bills', JSON.stringify(d));
+      if (blob) {
+        const number = no + (view === 'main' ? '' : '-' + view);
+        let f = rec.pdf[view] ? await rq(this.s('files').get(rec.pdf[view])) : null;
+        const valid = f => f && f.kind === 'bill' && f.blid === id && f.bill === number && f.customerId === rec.customerId;
+        if (!valid(f)) f = null;
+        if (!f) f = (await rq(this.s('files').getAll())).find(valid) || null;
+        if (!f) {
+          let name = String(req.name ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200);
+          if (!/\.pdf$/i.test(name)) name = name.slice(0, 196) + '.pdf';
+          f = { id: uid(), name, customerId: rec.customerId, vehicleId: vids[0] || '', vslot: vids.length ? '4' : '', folder: vids.length ? '' : 'pay',
+            cslot: '', createdAt: at, kind: 'bill', bill: number, invoice: '', blid: id, note: '', mime: 'application/pdf' };
+        }
+        const n = BigInt(rec.t.payable), a = n < 0n ? -n : n;
+        Object.assign(f, { status: this._billSummary(rec).status, total: (n < 0n ? '-' : '') + String(a / 100n) + '.' + String(a % 100n).padStart(2, '0'), type: 'payment', expiry: '', by: 'demo', at, size: blob.size });
+        const tx = this.db.transaction(['files', 'blobs'], 'readwrite');
+        const done = new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error); });
+        tx.objectStore('files').put(f); tx.objectStore('blobs').put(blob, f.id);
+        await done;
+        rec.pdf[view] = f.id;
+        this._billJson(rec);
+        localStorage.setItem('by_bills', JSON.stringify(d));
+      }
+      return { id, no, pdfId: rec.pdf[view] || '', view, summary: this._billSummary(rec) };
+    });
+  }
+  async billStatus(id, paid) {
+    if (!paid || typeof paid !== 'object' || Array.isArray(paid) || Object.keys(paid).some(k => !/^(main|[1-6])$/.test(k) || typeof paid[k] !== 'string' || paid[k] !== '' && !this._billDate(paid[k]))) throw this._billError('bad_request');
+    return this._billLocked(async () => {
+      const d = this._billRead(), rec = Object.hasOwn(d.records, id) ? d.records[id] : null;
+      if (!rec) throw this._billError('not_found');
+      rec.paid = { ...rec.paid, ...paid }; rec.updatedAt = nowIso(); rec.updatedBy = 'demo';
+      const summary = this._billSummary(rec);
+      for (const [view, pdfId] of Object.entries(rec.pdf)) {
+        const f = await rq(this.s('files').get(pdfId));
+        if (f?.kind === 'bill' && f.blid === id && f.bill === rec.no + (view === 'main' ? '' : '-' + view) && f.customerId === rec.customerId) {
+          f.status = summary.status;
+          await rq(this.s('files', 'readwrite').put(f));
+        }
+      }
+      this._billJson(rec);
+      localStorage.setItem('by_bills', JSON.stringify(d));
+      return summary;
+    });
+  }
+  async blSeqReset() {
+    return this._billLocked(() => {
+      if (Object.keys(this._billRead().records).length) throw this._billError('bad_request', 'Bills exist');
+      localStorage.removeItem('by_blseq');
+      return { ok: true };
+    });
+  }
+  async _billClean(x) {
+    const { billTotals: blTotals } = await import('./bill.js');
+    const { cleanLayout: billLayClean, LAY_TYPES: BILL_LAY_TYPES } = await import('./billlayout.js');
+    const billSetObject = x => x && typeof x === 'object' && !Array.isArray(x) ? x : {};
+    const clean = (s, cap) => String(s == null ? '' : s).replace(/\r\n?/g, '\n').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, cap);
+    const date = d => this._billDate(d), err = (code, msg) => this._billError(code, msg);
+    const billLayNumber = (v, fallback) => (typeof v === 'number' || typeof v === 'string' && v.trim()) && Number.isFinite(Number(v)) ? Number(v) : fallback;
+    const billLayOwn = (x, k) => x && Object.getOwnPropertyDescriptor(x, k)?.value;
+    const billMoney = v => { const s = clean(v, 200).replace(/,/g, ''); return /^-?\d{1,12}(\.\d{1,2})?$/.test(s) ? s : ''; };
+    const billJson = (v, cap) => this._billJson(v, cap);
+    x = billSetObject(x);
+    const fields = (o, caps) => Object.fromEntries(Object.entries(caps).map(([k, cap]) => [k, clean(billSetObject(o)[k], cap)]));
+    const rec = { v: 2, customerId: clean(x.customerId, 80), company: x.company === true,
+      issue: date(x.issue) || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10), due: date(x.due),
+      vatRate: billLayNumber(x.vatRate, 7), cust: fields(x.cust, { name: 160, address: 400 }),
+      insurer: fields(x.insurer, { name: 160, address: 400, taxId: 200 }),
+      rows: (Array.isArray(x.rows) ? x.rows : []).slice(0, 200).map(r => {
+        r = billSetObject(r);
+        const row = fields(r, { vehicleId: 80, plate: 200, policyNo: 200, insurer: 160 });
+        for (const k of ['start', 'end']) row[k] = date(r[k]);
+        for (const k of ['net', 'stamp', 'vat', 'total', 'wht', 'final']) row[k] = billMoney(r[k]);
+        return row;
+      }), n: Number(x.n == null ? 1 : x.n),
+      inst: (Array.isArray(x.inst) ? x.inst : []).slice(0, 6).map(r => ({ due: date(billSetObject(r).due), pay: billMoney(billSetObject(r).pay) })),
+      part: {}, bank: fields(x.bank, { id: 200, label: 160, bank: 160, name: 160, no: 200, card: 200, promptpay: 200, note: 200 }),
+      issuer: fields(x.issuer, { name: 160, person: 160, licence: 200, phone: 200, signer: 160 }), layouts: {}, prb: false };
+    if (!rec.cust.name || !rec.rows.length || rec.vatRate < 0 || rec.vatRate > 30 || !Number.isInteger(rec.n) || rec.n < 1 || rec.n > 6) throw err('bad_request', 'Invalid bill');
+    for (let k = 1; k <= 6; k++) {
+      const p = billSetObject(billSetObject(x.part)[k]);
+      rec.part[k] = { issue: date(p.issue), paid: billMoney(p.paid), left: billMoney(p.left) };
+    }
+    for (const type of BILL_LAY_TYPES) {
+      const input = billLayOwn(x.layouts, type), layout = billLayClean(input);
+      // Saved copies allow 400 characters per label; settings retain their existing 300-character cap.
+      for (const k of Object.keys(layout.text)) layout.text[k] = clean(billLayOwn(billLayOwn(input, 'text'), k), 400);
+      rec.layouts[type] = layout;
+    }
+    let totals;
+    try { totals = blTotals(rec.rows, rec); } catch { throw err('bad_request', 'Invalid bill amount'); }
+    rec.t = Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'payable'].map(k => [k, totals[k]]));
+    rec.dues = rec.n > 1 ? Array.from({ length: rec.n }, (_, i) => rec.inst[i] ? rec.inst[i].due : '') : [rec.due];
+    billJson(rec, 400 * 1024);
+    return rec;
+  }
+
+  async billLayoutGet() {
+    const { cleanLayouts } = await import('./billlayout.js');
+    return { layouts: cleanLayouts(this._billLayoutRead()) };
+  }
+  _billLayoutRead() {
+    const raw = localStorage.getItem('by_billlay');
+    if (raw === null) return null;
+    try {
+      const value = JSON.parse(raw);
+      if (!value || typeof value !== 'object' || Array.isArray(value) ||
+          ['full', 'inst', 'part'].some(t => !value[t] || typeof value[t] !== 'object' || Array.isArray(value[t]))) throw new Error();
+      return value;
+    } catch { throw Object.assign(new Error('Cannot read bill layouts'), { code: 'server' }); }
+  }
+  async billLayoutSave(type, layout) {
+    const { LAY_TYPES, cleanLayout, cleanLayouts } = await import('./billlayout.js');
+    if (!LAY_TYPES.includes(type)) throw Object.assign(new Error('Invalid layout type'), { code: 'bad_request' });
+    // Read and write synchronously after import to preserve concurrent saves of different types.
+    const layouts = cleanLayouts(this._billLayoutRead()), next = cleanLayout(layout);
+    if (JSON.stringify(layouts[type]) !== JSON.stringify(next)) {
+      layouts[type] = next;
+      localStorage.setItem('by_billlay', JSON.stringify(layouts));
+    }
+    return { layouts };
+  }
+  async billSettingsGet() {
+    const { cleanSettings } = await import('./billset.js');
+    const raw = localStorage.getItem('by_billset');
+    if (raw === null) return { settings: null };
+    try {
+      const value = JSON.parse(raw);
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.rev) || value.rev < 0) throw new Error();
+      return { settings: cleanSettings(value) };
+    } catch { throw Object.assign(new Error('Cannot read bill settings'), { code: 'server' }); }
+  }
+  async billSettingsSave(settings, rev) {
+    const { cleanSettings } = await import('./billset.js');
+    // No await between reading the revision and writing: concurrent calls cannot interleave.
+    const raw = localStorage.getItem('by_billset');
+    let old = null;
+    if (raw !== null) {
+      try {
+        old = JSON.parse(raw);
+        if (!old || typeof old !== 'object' || Array.isArray(old) || !Number.isSafeInteger(old.rev) || old.rev < 0) throw new Error();
+      } catch { throw Object.assign(new Error('Cannot read bill settings'), { code: 'server' }); }
+    }
+    const current = old ? old.rev : 0;
+    if (current !== rev) throw Object.assign(new Error('Bill settings changed; reload before saving'), { code: 'changed' });
+    if (current >= Number.MAX_SAFE_INTEGER) throw Object.assign(new Error('Bill settings revision exhausted'), { code: 'server' });
+    settings = cleanSettings(settings);
+    settings.rev = current + 1;
+    localStorage.setItem('by_billset', JSON.stringify(settings));
+    return { settings };
+  }
   kind = 'local';
   /** No AI in "this device" mode. Automated tests may set globalThis.BIMEYAR_TEST_AI (a fake reader) before the app starts. */
   get aiReady() { return typeof globalThis.BIMEYAR_TEST_AI === 'function'; }

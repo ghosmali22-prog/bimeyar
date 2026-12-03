@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 export const FOLDER = 'application/vnd.google-apps.folder';
 export function fakeDrive() {
   let n = 0;
-  const files = {}, perms = {}, blobs = {};
+  const files = {}, perms = {}, blobs = {}, revisions = {};
   const pick = f => JSON.parse(JSON.stringify(f));
   const one = (f, q) => {
     q = q.trim();
@@ -24,6 +24,7 @@ export function fakeDrive() {
   const Drive = {
     files,
     blobs,
+    revisions,
     perms,
     permPageSize: 0,
     Files: {
@@ -34,6 +35,7 @@ export function fakeDrive() {
         const f = files[id]; if (!f) throw new Error('404');
         for (const k of ['name', 'description', 'trashed']) if (k in res) f[k] = res[k];
         if (res.appProperties) setProps(f, res.appProperties);
+        if (blob) { blobs[id] = [...blob.getBytes()]; revisions[id] = (revisions[id] || 0) + 1; }
         if (opt && opt.addParents) f.parents = (f.parents || []).filter(p => p !== opt.removeParents).concat([opt.addParents]);
         return Drive.Files.get(id);
       },
@@ -68,7 +70,8 @@ export function loadBackend(extra = 'ACTIONS, descSplit') {
   const Utilities = {
     base64Decode: s => [...Buffer.from(s, 'base64')],
     base64Encode: b => Buffer.from(b).toString('base64'),
-    newBlob: (b, mime, name) => ({ b, mime, name, getBytes: () => b, getContentType: () => mime }),
+    newBlob: (b, mime, name) => ({ b, mime, name, getBytes: () => typeof b === 'string' ? [...Buffer.from(b, 'utf8')] : b,
+      getDataAsString: () => typeof b === 'string' ? b : Buffer.from(b).toString('utf8'), getContentType: () => mime }),
     formatDate: (d, tz, f) => f === 'yyyy-MM' ? '2026-11' : '2026-11-21',
     DigestAlgorithm: { SHA_256: 'sha256' },
     computeDigest: (alg, s) => [...createHash('sha256').update(String(s), 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),

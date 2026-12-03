@@ -24,6 +24,8 @@ import { openViewer, closeViewer, viewerOpen, viewerDocked } from './viewer.js';
 import { setAiAsk } from './aiconsent.js';
 import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
+import { initBill, openBill, openSavedBill } from './billui.js';
+import { initBillSettings } from './billsetui.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -158,6 +160,7 @@ async function reload(remount = false) {
   S.vehicles = vehicles || [];
   S.files = files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
+  S.bills = null;   // v5.5 bills: loaded again when the Invoices page needs them
   S.gate = null;
   computeStatus();
   if (!cust(S.sel)) S.sel = S.customers[0]?.id || null;
@@ -1402,7 +1405,9 @@ function drawInv() {
   const prbInv = (prbData()?.invoices || []).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)));
   if (!prbData() && !P.loading && !P.error && S.store) loadPrb().then(() => { if (S.view === 'inv') drawInv(); });
   const ri = k => S.invoices.filter(i => invKind(i) === k);
-  const counts = { motor: ri('motor').length, nonmotor: ri('nonmotor').length, prb: ri('prb').length + prbInv.length };
+  if (!S.bills) loadBills();
+  const bills = (S.bills || []).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)));
+  const counts = { motor: ri('motor').length + bills.length, nonmotor: ri('nonmotor').length, prb: ri('prb').length + prbInv.length };
   const tabs = $('#invTabs');
   if (tabs) {
     if (!tabs.childElementCount) tabs.innerHTML = '<span class="itabs-pill" aria-hidden="true"></span>' + INV_TABS.map(k => `<button role="tab" data-act="invlist-tab" data-v="${k}" ${k === 'prb' ? 'lang="th"' : ''}><span>${KIND_LABEL[k]}</span><i></i></button>`).join('');
@@ -1428,7 +1433,12 @@ function drawInv() {
       ${prb ? (inv.status ? invPill(inv.status) : '') : invPill(inv.status)}
       <button class="icon-btn" data-act="${act}" data-id="${esc(inv.id)}" title="${t('inv.open')}" aria-label="${t('inv.open')}">${icon('chev', 17)}</button></div>`;
   };
-  const rows = riRows.map(i => row(i, false)).join('') + prbRowsL.map(i => row(i, true)).join('');
+  const billRows = tab !== 'motor' ? '' : bills.filter(b => (!F.customer || b.cid === F.customer) && (!F.inv || (b.status || 'unpaid') === F.inv) && hit(`${b.no} ${b.name} ${cust(b.cid)?.name || ''}`))
+    .map(b => `<div class="erow card inv-row" style="--i:${Math.min(n++, 14)}"><span class="ft">${icon('invoice', 20)}</span>
+      <button class="emain" data-act="open-bill" data-id="${esc(b.id)}"><b dir="ltr">${esc(b.no)}</b><small>${[esc(cust(b.cid)?.name || b.name || '—'), fmtDay(b.issue), b.n > 1 ? `${num(b.n)} ×` : ''].filter(Boolean).join(' · ')}</small></button>
+      <span class="edate"><small>${t('bill.payable')}</small><b class="amt">${baht((+b.payable || 0) / 100)}</b></span>${invPill(b.status || 'unpaid')}
+      <button class="icon-btn" data-act="open-bill" data-id="${esc(b.id)}" title="${t('bill.open')}" aria-label="${t('bill.open')}">${icon('chev', 17)}</button></div>`).join('');
+  const rows = billRows + riRows.map(i => row(i, false)).join('') + prbRowsL.map(i => row(i, true)).join('');
   const empty = () => {
     if (tab === 'prb') return `<div class="empty"><div class="gate-ico">${icon('shield', 34)}</div><h3>${t('inv.prbNone')}</h3><p>${t('inv.prbHint')}</p>
       <div class="gate-actions"><button class="btn ghost" data-act="go" data-view="prb"><span lang="th">พ.ร.บ.</span></button></div></div>`;
@@ -1436,6 +1446,14 @@ function drawInv() {
     return `<div class="empty"><div class="gate-ico">${icon('invoice', 34)}</div><h3>${S.invoices.length ? t('inv.nomatch') : t('inv.none')}</h3><p>${S.invoices.length ? '' : t('inv.noneText')}</p></div>`;
   };
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
+}
+/** v5.5 bills (BL-…): summaries only; an older backend without billList simply shows none */
+let billsBusy = false;
+function loadBills() {
+  const store = S.store; if (billsBusy || !store?.billList) return;
+  billsBusy = true;
+  store.billList().then(r => { if (S.store === store) S.bills = r?.bills || []; }, () => { if (S.store === store) S.bills = []; })
+    .finally(() => { billsBusy = false; if (S.view === 'inv' && S.store === store) drawInv(); });
 }
 /** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
 function placeInvPill(bar) {
@@ -3103,6 +3121,7 @@ function settingsSheet() {
         <span class="lbl">${t('dv.idle')}</span>
         <div class="seg dv-seg" role="group" aria-label="${esc(t('dv.idle'))}">${[0, 1].map(n => `<button class="${+device.idleLock() === n ? 'on' : ''}" data-act="dv-idle" data-v="${n}" aria-pressed="${+device.idleLock() === n}">${t(n ? 'dv.on' : 'dv.off')}</button>`).join('')}</div></div>` : ''}
       ${S.store ? card('invoice', t('co.title'), isAdmin() ? t('co.sub') : t('co.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="company">${icon('edit', 17)}<span>${t('co.title')}</span></button>`) : ''}
+      ${S.store && canEdit() ? card('receipt', t('bs.title'), isAdmin() ? t('bs.sub') : t('bs.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="bill-settings">${icon('edit', 17)}<span>${t('bs.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('move', t('mv.title'), t('mv.sub'), `<span class="sp"></span><button class="btn ghost" data-act="move-tool">${icon('move', 17)}<span>${t('mv.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('wand', t('ae.list'), t('ae.listSub'), `<span class="sp"></span><button class="btn ghost" data-act="ae-list">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('calendar', t('mc.title'), t('mc.sub'), `<span class="sp"></span><button class="btn ghost" data-act="month-check">${icon('calendar', 17)}<span>${t('mc.open')}</span></button>`) : ''}
@@ -3821,7 +3840,7 @@ const ACT = {
   'pick-customer'(el) { pickCustomerSheet(el.dataset.next || 'file'); },
   picked(el) {
     const id = el.dataset.id;
-    if (el.dataset.next === 'invoice') return newInvoice(id);
+    if (el.dataset.next === 'invoice') return openBill(cust(id));
     S.sel = id;
     sourceSheet(files => startUpload(files, { cid: id }));
   },
@@ -3869,7 +3888,8 @@ const ACT = {
     if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + t(S.store.kind === 'cloud' ? 'del.drive' : 'del.local'))) return;
     await S.store.deleteCustomer(c.id); S.mobileDetail = false; await reload(); toast(t('t.customerDeleted'));
   },
-  'new-invoice'(el) { const id = el.dataset.id || (caseOnScreen() ? S.sel : hasPanel() ? '' : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); newInvoice(id, el.dataset.veh || ''); },
+  'open-bill'(el) { return openSavedBill(el.dataset.id); },
+  'new-invoice'(el) { const id = el.dataset.id || (caseOnScreen() ? S.sel : hasPanel() ? '' : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); openBill(cust(id), el.dataset.veh || ''); },
   'inv-tab'(el) { I.tab = el.dataset.v; invoiceEditor(); },
   'inv-lang'(el) {
     const old = I.d.lang, l = el.dataset.v; I.d.lang = l;
@@ -3947,6 +3967,11 @@ const ACT = {
     teamSheet(); drawTeam(list); toast(t('team.removed', { x: email }));
   },
 };
+// v5.5 bills (invoice v2): js/billui.js; the old RI form stays for Non-Motor
+Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () => S.store, vehicles: cid => latestOf(vehOf(cust(cid))), onClose: f => { sheetClose = f; },
+  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); },
+  realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
+  oldForm: (cid, vid) => newInvoice(cid, vid) }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
 
 /* ================= events ================= */
 document.addEventListener('click', e => {

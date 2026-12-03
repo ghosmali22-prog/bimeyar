@@ -1,0 +1,309 @@
+// Bill screen (invoice v2): the form and the live A4 preview. The app passes what it needs in `x` (see initBill in app.js).
+// Amounts in the state stay exactly as typed (baht text); js/bill.js does all the maths.
+import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCompanyName, policyNoShort, plateShort, insurerKey, billName } from './bill.js';
+import { DEF_SETTINGS } from './billset.js';
+import { loadBillSettings } from './billsetui.js';
+import { renderBill, fitBill, billFonts, LOGO } from './billpaper.js';
+import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
+import { isoToday } from './dates.js';
+
+const MONEY = ['net', 'stamp', 'vat', 'total', 'wht', 'final'];
+
+let x = null, B = null, raf = 0, ro = null;
+const $ = s => document.querySelector(s);
+let opening = 0;
+let SET = null;   // bill settings when the bill was opened
+const set = () => SET || DEF_SETTINGS();
+
+/** Table entry of an insurer: the same company written in full or short ("วิริยะประกันภัย") */
+export function insurerOf(name, list) {
+  const k = insurerKey(name);
+  return (k && list.find(i => insurerKey(i.name) === k)) || null;
+}
+
+const rowOf = v => ({ vehicleId: v.id, plate: plateShort(v.plate, v.province), policyNo: policyNoShort(v.policyNo), start: v.policyStart || '', end: v.policyExpiry || '',
+  insurer: v.insurer || '', net: '', stamp: '', vat: '', total: v.premium || '', wht: '', final: '' });
+
+const newReq = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+
+/** A bill saved before: its own data, bank, wording and layout (an old bill keeps its look). */
+export async function openSavedBill(id) {
+  const store = x.store(), my = ++opening;
+  const [rec, setOk, lays] = await Promise.all([store.billGet(id), loadBillSettings().then(s => { SET = s; return true; }, () => { SET = null; return false; }), loadLayouts()]);
+  if (x.store() !== store || my !== opening) return;
+  if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
+  const r = rec.bill, k = v => v ?? '';
+  stopEditor(); startEditor(lays, r.layouts, () => preview());
+  B = { tab: 'edit', view: 'main', err: '', id: rec.id, no: r.no, reqId: newReq(), ex: { open: false, done: [] }, paid: r.paid || {}, d: {
+    customerId: r.customerId, company: !!r.company, issue: r.issue, due: r.due, dueTyped: true, vatRate: r.vatRate,
+    cust: { name: k(r.cust?.name), address: k(r.cust?.address) }, insurer: { name: '', address: '', taxId: '', ...r.insurer },
+    rows: (r.rows || []).map(w => ({ vehicleId: '', plate: '', policyNo: '', start: '', end: '', insurer: '', net: '', stamp: '', vat: '', total: '', wht: '', final: '', ...w })),
+    n: r.n || 1, inst: r.inst || [], part: r.part || {}, bank: { bank: '', name: '', no: '', ...r.bank }, issuer: { ...set().issuer, ...r.issuer },
+  } };
+  B.sig = sig();
+  draw();
+}
+
+export async function openBill(c, vid = '') {
+  const store = x.store(), my = ++opening;
+  const [setOk, lays] = await Promise.all([loadBillSettings().then(s => { SET = s; return true; }, () => { SET = null; return false; }), loadLayouts()]);
+  if (x.store() !== store || my !== opening) return;   // signed out, or another bill was opened meanwhile
+  if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
+  stopEditor(); startEditor(lays, null, () => preview());
+  const s = set(), vs = x.vehicles(c.id), v = vs.find(i => i.id === vid) || vs[0], issue = isoToday();
+  const ins = insurerOf(v?.insurer, s.insurers);
+  B = { tab: 'edit', view: 'main', err: '', id: '', no: '', reqId: newReq(), ex: { open: false, done: [] }, paid: {}, d: {
+    customerId: c.id, company: isCompanyName(c.name), issue, due: dueDefault(issue, s.creditDays), dueTyped: false, vatRate: s.vatRate,
+    cust: { name: c.name || '', address: c.address || '' }, insurer: ins ? { ...ins } : { name: v?.insurer || '', address: '', taxId: '' },
+    rows: v ? [rowOf(v)] : [rowOf({ id: '', plate: '' })], n: 1, inst: [], part: {},
+    bank: { bank: '', name: '', no: '', ...(s.banks.find(b => b.def) || s.banks[0] || {}) }, issuer: { ...s.issuer },
+  } };
+  draw();
+}
+
+/** Everything calculated from the form, or { err } (i18n key). */
+function calc() {
+  const d = B.d;
+  try {
+    const totals = billTotals(d.rows, { company: d.company, vatRate: d.vatRate });
+    const start = d.rows.map(r => r.start).filter(Boolean).sort()[0] || d.issue;
+    const edited = d.inst.map(i => ({ due: i?.due || undefined, pay: toSatang(i?.pay) ?? undefined }));
+    const plan = instPlan({ totals, company: d.company, n: d.n, start, edited });
+    return { totals, plan, part: k => instBill({ plan, totals, k, paidTyped: toSatang(d.part[k]?.paid), leftTyped: toSatang(d.part[k]?.left) }) };
+  } catch (e) { return { err: e.key || 'bill.badAmount' }; }
+}
+export function viewModel(c = calc()) {
+  const d = B.d, k = B.view === 'main' ? 0 : +B.view, no = B.no || 'BL-25xx-xxxx', plan = c.plan;
+  const type = k ? 'part' : d.n > 1 ? 'inst' : 'full';
+  return { type, company: d.company, vatRate: d.vatRate, no: k ? instNo(no, k) : no, issue: (k && d.part[k]?.issue) || d.issue,
+    due: k ? plan.list[k - 1].due : d.n > 1 ? plan.list[0].due : d.due, cust: d.cust, insurer: d.insurer,
+    rows: d.rows.map((r, i) => ({ ...r, ...c.totals.rows[i] })), totals: c.totals, inst: plan.list, part: k ? c.part(k) : null, bank: d.bank, issuer: d.issuer };
+}
+
+/* ---------- form ---------- */
+const fld = (label, path, v, attrs = '') => `<label class="fld"><span class="fl">${label}</span><input data-bl="${path}" value="${x.esc(v ?? '')}" ${attrs}></label>`;
+const seg = (act, val, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" class="${String(v) === String(val) ? 'on' : ''}" data-act="${act}" data-v="${v}">${l}</button>`).join('')}</div>`;
+
+function rowCard(r, i, c) {
+  const t = x.t, R = c.totals?.rows[i];
+  const m = k => fld(t('bill.f.' + k), `rows.${i}.${k}`, r[k], `inputmode="decimal" dir="ltr" placeholder="${R ? fmt(k === 'final' ? R.payable : R[k]) : '0.00'}"`);
+  return `<div class="bl-row"><div class="bl-row-h"><b><bdi>${x.esc(r.plate) || t('bill.row')}</bdi></b><span class="bl-pay" id="blPay${i}">${R ? fmt(R.payable) : ''}</span>
+      <button type="button" class="icon-btn sm" data-act="bl-row-del" data-i="${i}" aria-label="${t('u.remove')}" ${B.d.rows.length < 2 ? 'disabled' : ''}>${x.icon('x', 15)}</button></div>
+    <div class="bl-g3">${fld(t('cf.plate'), `rows.${i}.plate`, r.plate)}${fld(t('cf.policyNo'), `rows.${i}.policyNo`, r.policyNo, 'dir="ltr"')}${fld(t('cf.policyStart'), `rows.${i}.start`, r.start, 'type="date"')}${fld(t('cf.policyExpiry'), `rows.${i}.end`, r.end, 'type="date"')}${MONEY.filter(k => k !== 'wht' || B.d.company).map(m).join('')}</div>
+    <div class="bl-warn" id="blWarn${i}">${warnHtml(R)}</div></div>`;
+}
+function warnHtml(R) {
+  if (!R) return '';
+  const list = R.warn.some(w => w.f === 'net') ? R.warn.filter(w => w.f === 'net') : R.warn;
+  return list.map(w => `<p class="note warn">${x.icon('alert', 15)}<span>${w.f === 'net' ? x.t('bill.w.net') : x.t(w.f === 'final' ? 'bill.w.final' : 'bill.w.diff', { f: x.t('bill.f.' + w.f), a: `<bdi>${fmt(w.got)}</bdi>`, b: `<bdi>${fmt(w.calc)}</bdi>` })}</span></p>`).join('');
+}
+function instForm(c) {
+  const t = x.t, d = B.d;
+  if (d.n < 2) return '';
+  const k = B.view === 'main' ? 0 : +B.view, p = k && !c.err ? c.part(k) : null;
+  return `${Array.from({ length: d.n }, (_, i) => { const L = c.plan?.list[i]; return `<div class="bl-inst"><b>${i + 1}</b>${fld(t('bill.instDue'), `inst.${i}.due`, d.inst[i]?.due || L?.due, 'type="date"')}${fld(t('bill.instPay'), `inst.${i}.pay`, d.inst[i]?.pay, `inputmode="decimal" dir="ltr" placeholder="${L ? fmt(L.pay) : ''}"`)}</div>`; }).join('')}
+    <div id="blDiff">${diffHtml(c)}</div>
+    <span class="fl">${t('bill.which')}</span>${seg('bl-view', B.view, [['main', t('bill.main')], ...Array.from({ length: d.n }, (_, i) => [i + 1, `${i + 1}/${d.n}`])])}
+    ${p ? `<div class="bl-g3">${fld(t('bill.partIssue'), `part.${k}.issue`, d.part[k]?.issue || d.issue, 'type="date"')}${fld(t('bill.partPaid'), `part.${k}.paid`, d.part[k]?.paid, `inputmode="decimal" dir="ltr" placeholder="${fmt(p.paid)}"`)}${fld(t('bill.partLeft'), `part.${k}.left`, d.part[k]?.left, `inputmode="decimal" dir="ltr" placeholder="${fmt(p.left)}"`)}</div>` : ''}`;
+}
+function diffHtml(c) {
+  if (c.err) return '';
+  const k = B.view === 'main' ? 0 : +B.view;
+  return (c.plan.diff ? `<p class="note warn">${x.icon('alert', 15)}<span>${x.t('bill.w.inst', { a: `<bdi>${fmt(c.plan.sum)}</bdi>`, b: `<bdi>${fmt(c.totals.payable)}</bdi>` })}</span></p>` : '')
+    + (k && c.part(k).warn ? `<p class="note warn">${x.icon('alert', 15)}<span>${x.t('bill.w.part')}</span></p>` : '');
+}
+function sumHtml(c) {
+  if (c.err) return `<p class="ferr">${x.icon('alert', 15)} ${x.t(c.err)}</p>`;
+  const T = c.totals;
+  return `<div><span>${x.t('bill.f.total')}</span><b>${fmt(T.total)}</b></div>${B.d.company ? `<div><span>${x.t('bill.f.wht')}</span><b>${fmt(T.wht)}</b></div>` : ''}<div class="tot"><span>${x.t('bill.payable')}</span><b>${fmt(T.payable)}</b></div>`;
+}
+
+function draw() {
+  const t = x.t, d = B.d, c = calc(), s = set(), used = new Set(d.rows.map(r => r.vehicleId));
+  const free = x.vehicles(d.customerId).filter(v => !used.has(v.id));
+  x.sheet({ title: B.no ? x.t('bill.reopen', { no: `<bdi dir="ltr">${x.esc(B.no)}</bdi>` }) : t('bill.title'), sub: x.esc(d.cust.name), cls: 'bill', body: `
+    <div class="seg bl-tabs"><button class="${B.tab === 'edit' ? 'on' : ''}" data-act="bl-tab" data-v="edit">${t('inv.tabEdit')}</button><button class="${B.tab === 'pv' ? 'on' : ''}" data-act="bl-tab" data-v="pv">${t('inv.tabPreview')}</button></div>
+    <div class="bl-cols" data-tab="${B.tab}"><form class="form bl-form" data-form="invoice" id="blForm" novalidate>
+      <fieldset class="fgroup"><legend>${t('g.customer')}</legend>${seg('bl-co', d.company ? 1 : 0, [[1, t('bill.company')], [0, t('bill.personal')]])}
+        ${fld(t('cf.name'), 'cust.name', d.cust.name)}<label class="fld"><span class="fl">${t('cf.address')}</span><textarea data-bl="cust.address" rows="2">${x.esc(d.cust.address)}</textarea></label></fieldset>
+      <fieldset class="fgroup"><legend>${t('bill.doc')}</legend><div class="fgrid">${fld(t('inv.issue'), 'issue', d.issue, 'type="date"')}${fld(t('inv.due'), 'due', d.due, 'type="date"')}</div></fieldset>
+      <fieldset class="fgroup"><legend>${t('cf.insurer')}</legend>${fld(t('cf.name'), 'insurer.name', d.insurer.name, 'list="blIns"')}<datalist id="blIns">${s.insurers.map(i => `<option value="${x.esc(i.name)}">`).join('')}</datalist>
+        <label class="fld"><span class="fl">${t('cf.address')}</span><textarea data-bl="insurer.address" rows="2">${x.esc(d.insurer.address)}</textarea></label>${fld(t('bill.taxId'), 'insurer.taxId', d.insurer.taxId, 'dir="ltr" inputmode="numeric"')}</fieldset>
+      <fieldset class="fgroup"><legend>${t('bill.rows')} (${d.rows.length})</legend>${d.rows.map((r, i) => rowCard(r, i, c)).join('')}
+        ${free.length ? `<label class="fld"><span class="fl">${t('bill.addVehicle')}</span><select data-bl-add><option value="">—</option>${free.map(v => `<option value="${x.esc(v.id)}">${x.esc(x.vehLabel(v))}</option>`).join('')}</select></label>` : ''}
+        <button type="button" class="btn ghost block" data-act="bl-row-add">${x.icon('plus', 17)}<span>${t('bill.addRow')}</span></button></fieldset>
+      <fieldset class="fgroup"><legend>${t('bill.inst')}</legend>${seg('bl-n', d.n, Array.from({ length: s.maxInst }, (_, i) => [i + 1, i ? i + 1 : t('bill.once')]))}${instForm(c)}</fieldset>
+      <fieldset class="fgroup"><legend>${t('bill.bank')}</legend>${s.banks.length ? `<select data-bl-bank>${s.banks.map((b, i) => `<option value="${i}" ${b.id === d.bank.id ? 'selected' : ''}>${x.esc(b.label)}</option>`).join('')}</select>` : `<p class="muted">${t('bill.noBank')}</p>`}</fieldset>
+      <div class="totals" id="blSum">${sumHtml(c)}</div>
+      <button type="button" class="btn ghost block" data-act="bl-old">${x.icon('invoice', 17)}<span>${t('bill.oldForm')}</span></button>
+    </form><div class="bl-pv">${editorBar()}<div class="bill-host" id="blHost"></div></div></div>`,
+    foot: footHtml() });
+  x.onClose(() => { B = null; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; });
+  preview();
+}
+/** Redraw without losing the scroll position of the form (the whole sheet on the phone). */
+function redraw() {
+  const top = $('#blForm')?.scrollTop || 0, sh = $('.sheet.bill')?.scrollTop || 0;
+  draw();
+  if ($('#blForm')) $('#blForm').scrollTop = top;
+  if ($('.sheet.bill')) $('.sheet.bill').scrollTop = sh;
+}
+function preview() {
+  if (raf) return;
+  raf = requestAnimationFrame(async () => {
+    try { await billFonts(); } catch { /* offline: the fallback font is used */ }
+    raf = 0;
+    const host = $('#blHost'); if (!B || !host) return;
+    const c = calc(); if (c.err) { host.innerHTML = `<p class="ferr">${x.icon('alert', 15)} ${x.t(c.err)}</p>`; return; }   // never an old bill
+    const vm = viewModel(c);
+    renderBill(host, vm, layoutOf(vm.type));
+    fitBill(host);
+    markEditor(vm.type);
+    if (B.no && !B.ex.busy) paintFoot();   // "changed since the last export"
+    ro?.disconnect(); ro = new ResizeObserver(() => fitBill(host)); ro.observe(host);
+  });
+}
+/** After typing: only the calculated parts change, the field keeps the focus. */
+function refresh() {
+  const c = calc();
+  $('#blSum').innerHTML = sumHtml(c);
+  if ($('#blDiff')) $('#blDiff').innerHTML = diffHtml(c);
+  if (c.err) return preview();
+  B.d.rows.forEach((r, i) => {
+    const R = c.totals.rows[i], w = $('#blWarn' + i), p = $('#blPay' + i);
+    if (w) w.innerHTML = warnHtml(R);
+    if (p) p.textContent = fmt(R.payable);
+    for (const k of MONEY) { const el = $(`[data-bl="rows.${i}.${k}"]`); if (el) el.placeholder = fmt(k === 'final' ? R.payable : R[k]); }
+  });
+  c.plan.list.forEach((l, i) => {
+    const el = $(`[data-bl="inst.${i}.pay"]`); if (el) el.placeholder = fmt(l.pay);
+    const du = $(`[data-bl="inst.${i}.due"]`); if (du && !B.d.inst[i]?.due && du !== document.activeElement) du.value = l.due;
+  });
+  preview();
+}
+
+function onInput(el) {
+  const path = el.dataset?.bl; if (!path || !B) return;
+  const d = B.d, ks = path.split('.');
+  let o = d;
+  for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]] ??= {};
+  o[ks.at(-1)] = el.value;
+  if (path === 'due') d.dueTyped = true;
+  if (path === 'issue' && !d.dueTyped) { d.due = dueDefault(d.issue, set().creditDays); const f = $('[data-bl="due"]'); if (f) f.value = d.due; }
+  if (path === 'insurer.name') {
+    const hit = insurerOf(el.value, set().insurers);
+    if (hit) for (const k of ['address', 'taxId']) { d.insurer[k] = hit[k]; const f = $(`[data-bl="insurer.${k}"]`); if (f) f.value = hit[k]; }
+  }
+  refresh();
+}
+function onChange(el) {
+  if (!B) return;
+  if (el.matches?.('[data-bl-add]')) {
+    const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
+    const a = insurerKey(v.insurer), b = insurerKey(B.d.insurer.name);
+    if (a && b && a !== b) { el.value = ''; return x.toast(x.t('bill.mixed'), 'err'); }   // one invoice = one insurer
+    if (a && !b) B.d.insurer = { name: v.insurer, address: '', taxId: '', ...(insurerOf(v.insurer, set().insurers) || {}) };
+    if (B.d.rows.length === 1 && !B.d.rows[0].vehicleId && !B.d.rows[0].plate) B.d.rows = [];
+    B.d.rows.push(rowOf(v)); redraw();
+  } else if (/^rows\.\d+\.policyNo$/.test(el.dataset?.bl || '')) {   // typed / pasted with the branch prefix: the bill shows it without
+    const i = +el.dataset.bl.split('.')[1], s = policyNoShort(el.value);
+    if (B.d.rows[i] && s !== el.value) { B.d.rows[i].policyNo = el.value = s; preview(); }
+  } else if (el.dataset?.bl === 'insurer.name') {   // short name typed: the bill prints the full registered name
+    const hit = insurerOf(el.value, set().insurers);
+    if (hit) { B.d.insurer.name = el.value = hit.name; preview(); }
+  } else if (el.matches?.('[data-bl-bank]')) { B.d.bank = { ...set().banks[+el.value] }; preview(); }
+}
+/* ---------- export + save (phase 6): every export saves the bill and its ONE PDF per number; PNG / Word are only downloaded ---------- */
+const FMTS = ['pdf', 'png', 'docx'];
+const FL = { pdf: 'bill.exPdf', png: 'bill.exPng', docx: 'bill.exDocx' };
+const sig = () => JSON.stringify([B.d, allLayouts()]);
+const fmtBtn = f => `<button type="button" class="btn ${f === 'pdf' ? 'primary' : 'ghost'}" data-act="bl-ex-go" data-f="${f}">${x.t(FL[f])}</button>`;
+function footHtml() {
+  const t = x.t, E = B.ex, local = x.store()?.kind === 'local';
+  const close = `<button type="button" class="btn ghost" data-act="close-sheet">${t('btn.close')}</button>`;
+  if (E.busy) return `<span class="bl-exst" role="status"><span class="spin sm"></span><span>${t('bill.exBusy', { f: t(FL[E.busy]) })}</span></span><span class="sp"></span>`;
+  const no = B.no ? `<span class="bl-exst"><b dir="ltr">${x.esc(B.no)}</b>${B.sig && B.sig !== sig() ? `<small>${t('bill.changedAfter')}</small>` : ''}</span>` : `<span class="bl-exst"><small>${t('bill.noNo')}</small></span>`;
+  if (E.open) return `<div class="bl-ex"><p class="muted">${t(local ? 'bill.exHintLocal' : 'bill.exHint')}</p><div class="bl-exb">${FMTS.map(fmtBtn).join('')}</div></div><span class="sp"></span>${close}`;
+  if (E.done.length) return `<div class="bl-ex">${no}<div class="bl-exb"><small>${t('bill.exAlso')}</small>${FMTS.filter(f => !E.done.includes(f)).map(fmtBtn).join('')}</div></div><span class="sp"></span>${close}`;
+  return `${no}<span class="sp"></span>${close}<button type="button" class="btn primary" data-act="bl-ex">${x.icon('download', 17)}<span>${t('bill.export')}</span></button>`;
+}
+function paintFoot() { const f = $('.sheet.bill .sh-actions.foot'); if (f && B) f.innerHTML = footHtml(); }
+/** What is saved: the form as typed; the instalment due dates as shown (the reminders use them), amounts only when typed. */
+function data() {
+  const c = calc(), inst = B.d.n > 1 ? Array.from({ length: B.d.n }, (_, i) => ({ due: B.d.inst[i]?.due || c.plan?.list[i]?.due || '', pay: B.d.inst[i]?.pay || '' })) : [];
+  return { ...B.d, inst, layouts: allLayouts(), prb: false };
+}
+const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+/** The bill at scale 1, off screen (the exports measure it); the editor's marks are not on it. */
+async function renderOff(vm) {
+  try { await billFonts(); } catch { /* measured with the fallback font */ }
+  const host = document.createElement('div');
+  host.className = 'bill-host';
+  host.style.cssText = 'position:fixed;left:-20000px;top:0;width:794px;max-width:none;pointer-events:none;--bill-k:1';
+  host.setAttribute('aria-hidden', 'true');
+  document.body.append(host);
+  renderBill(host, vm, layoutOf(vm.type));
+  await Promise.all([...host.querySelectorAll('img')].map(i => i.decode().catch(() => { })));
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return { list: [...host.querySelectorAll('.bill-sheet')], done: () => host.remove() };
+}
+async function logoBytes() {
+  const blob = await (await fetch(LOGO)).blob(), bmp = await createImageBitmap(blob);
+  const r = { logoPng: new Uint8Array(await blob.arrayBuffer()), logoW: bmp.width, logoH: bmp.height }; bmp.close?.(); return r;
+}
+function fileName(no) {
+  const d = B.d, r = d.rows.find(w => w.vehicleId) || d.rows[0] || {}, v = x.vehicles(d.customerId).find(i => i.id === r.vehicleId);
+  const month = +String(v?.ym || '').slice(5, 7) || +String(d.issue || '').slice(5, 7) || new Date().getMonth() + 1;
+  return billName({ plate: r.plate || '', customer: x.customer(d.customerId) || d.cust.name, month, no });
+}
+async function doExport(f) {
+  if (!B || B.ex.busy) return;
+  const c = calc(); if (c.err) return x.toast(x.t(c.err), 'err');
+  const me = B, store = x.store();
+  B.ex.busy = f; B.ex.open = false; paintFoot();
+  let off = null, ok = false;
+  try {
+    for (const r of me.d.rows) if (r.vehicleId) r.vehicleId = await x.realVid(r.vehicleId, me.d.customerId);   // the PDF goes into a real vehicle folder 4
+    if (B !== me) return;
+    if (!B.no) { const r = await store.billSave({ reqId: B.reqId, bill: data(), view: 'main', name: '', pdf: '' }); if (B !== me) return; B.id = r.id; B.no = r.no; }
+    const vm = viewModel(calc()), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);
+    off = await renderOff(vm);
+    const ex = await import('./billexport.js');
+    const pdf = await ex.exportPdf(off.list, { title: vm.no }), saved = data();
+    if (B !== me) return;   // closed or another bill opened meanwhile: nothing is saved from a stale screen
+    try {
+      await store.billSave({ id: me.id, reqId: me.reqId, bill: saved, view, name, pdf: await b64(pdf.blob) });
+      if (B === me) B.sig = sig();
+      x.toast(x.t(store.kind === 'local' ? 'bill.saved' : 'bill.savedPdf', { no: '⁦' + vm.no + '⁩' }));   // toast escapes; LTR isolate for the number
+    } catch (er) { x.toast(x.t('bill.saveErr', { e: er.message || er.code || '' }), 'err'); }   // the download still works
+    if (pdf.mode === 'image') x.toast(x.t('bill.pdfImage'));
+    const base = name.replace(/\.pdf$/i, '');
+    if (f === 'pdf') x.download(pdf.blob, base + '.pdf');
+    else if (f === 'png') { const pngs = await ex.exportPng(off.list); pngs.forEach((b, i) => x.download(b, base + (pngs.length > 1 ? ` (${i + 1})` : '') + '.png')); }
+    else { const { billDocx } = await import('./billdocx.js'); x.download(await billDocx(vm, layoutOf(vm.type), await logoBytes()), base + '.docx'); }
+    ok = true;
+    x.changed?.();
+  } catch (er) { x.toast(x.t('bill.exErr', { e: er.message || er.code || '' }), 'err'); }
+  finally {
+    off?.done();
+    if (B === me) { B.ex.busy = ''; if (ok) B.ex.done = [f]; redraw(); }
+  }
+}
+
+const ACTS = {
+  'bl-ex'() { if (B) { B.ex.open = true; paintFoot(); } },
+  'bl-ex-go'(el) { return doExport(el.dataset.f); },
+  'bl-tab'(el) { B.tab = el.dataset.v; draw(); },
+  'bl-co'(el) { B.d.company = el.dataset.v === '1'; redraw(); },
+  'bl-n'(el) { if (+el.dataset.v === B.d.n) return; B.d.n = +el.dataset.v; B.d.inst = []; B.d.part = {}; B.view = 'main'; redraw(); },
+  'bl-view'(el) { B.view = el.dataset.v; redraw(); },
+  'bl-row-add'() { B.d.rows.push(rowOf({ id: '', plate: '' })); redraw(); },
+  'bl-row-del'(el) { if (B.d.rows.length > 1) { B.d.rows.splice(+el.dataset.i, 1); redraw(); } },
+  'bl-old'() { const c = B.d.customerId, v = B.d.rows[0]?.vehicleId || ''; stopEditor(); B = null; ro?.disconnect(); ro = null; x.oldForm(c, v); },
+};
+export function initBill(ctx) {
+  x = ctx;
+  document.addEventListener('input', e => onInput(e.target));
+  document.addEventListener('change', e => onChange(e.target));
+  return { ...ACTS, ...initEditor(ctx) };
+}

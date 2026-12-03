@@ -170,6 +170,23 @@ export class ApiStore {
   avatarGet(cids) { return call('avatarGet', { cids }); }
   avatarSet(customerId, data, mime = 'image/jpeg') { return call('avatarSet', { customerId, data, mime }); }
   avatarRemove(customerId) { return call('avatarRemove', { customerId }); }
+  billLayoutGet() { return call('billLayoutGet'); }
+  async billSave(req) {
+    const r = await call('billSave', req, null, 240000);
+    for (const id of Object.values(r.summary?.pdf || {})) { this.blobCache.delete(id); this.thumbCache.delete(id); }
+    return r;
+  }
+  billList(cid) { return call('billList', { cid }); }
+  billGet(id) { return call('billGet', { id }); }
+  async billStatus(id, paid) {
+    const r = await call('billStatus', { id, paid });
+    for (const pdfId of Object.values(r.pdf || {})) { this.blobCache.delete(pdfId); this.thumbCache.delete(pdfId); }
+    return r;
+  }
+  blSeqReset() { return call('blSeqReset'); }
+  billLayoutSave(type, layout) { return call('billLayoutSave', { type, layout }); }
+  billSettingsGet() { return call('billSettingsGet'); }
+  billSettingsSave(settings, rev) { return call('billSettingsSave', { settings, rev }); }
   prefsGet() { return call('prefsGet'); }
   prefsSave(prefs) { return call('prefsSave', { prefs }); }
   bgGet() { return call('bgGet'); }
