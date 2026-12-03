@@ -139,6 +139,22 @@
 .bs-imp textarea { width: 100%; margin: 8px 0; }
 .bl-warn:empty { display: none; }
 .bl-warn .note, #blDiff .note { margin: 0 0 4px; }
+/* paid status of a saved bill */
+.bl-pay legend { display: flex; align-items: center; gap: 8px; }
+.bl-pay legend .pill { font-size: 11.5px; }
+.bl-paid { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.bl-paid:last-of-type { border-bottom: 0; }
+.bl-paid-l { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.bl-paid-l b { color: var(--ink); font-weight: 600; }
+.bl-paid-l small { color: var(--ink-2); font-size: 12px; }
+.bl-paid-a { font-weight: 700; font-variant-numeric: tabular-nums; direction: ltr; color: var(--ink); }
+.bl-paid.on .bl-paid-a { color: var(--ok-ink, var(--ink)); }
+.bl-paid > .ico, .bl-paid > svg { color: var(--ok-ink, var(--acc)); flex: none; }
+.bl-paid .btn { flex: none; }
+.bl-paid .bl-mark { color: var(--acc-text); }
+.bl-paid.on .btn { color: var(--ink-2); }
+.bl-pay .btn.block { margin-top: 8px; }
+@media (max-width: 900px) { .bl-paid .btn { min-height: 44px; } }
 .bl-inst { display: grid; grid-template-columns: 20px 1fr 1fr; gap: 10px; align-items: end; }
 .bl-inst > b { padding-bottom: 12px; color: var(--ink-2); }
 /* export chooser in the sheet's foot */

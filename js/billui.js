@@ -80,6 +80,45 @@ export function viewModel(c = calc()) {
     rows: d.rows.map((r, i) => ({ ...r, ...c.totals.rows[i] })), totals: c.totals, inst: plan.list, part: k ? c.part(k) : null, bank: d.bank, issuer: d.issuer };
 }
 
+/* ---------- paid (saved bills only): the whole bill, or each instalment; a date per part, '' = not paid ---------- */
+const STATUS_CLS = { paid: 'ok', partial: 'warn', unpaid: '' };
+function payStatus() {
+  const n = B.d.n, p = B.paid || {}, count = Array.from({ length: n }, (_, i) => p[i + 1]).filter(Boolean).length;
+  return p.main || (n > 1 && count === n) || (n === 1 && p[1]) ? 'paid' : count ? 'partial' : 'unpaid';
+}
+function payHtml(c) {
+  if (!B.id) return '';
+  const t = x.t, d = B.d, p = B.paid || {}, edit = x.canEdit?.() && !B.payBusy, st = payStatus();
+  const row = (key, label, amount, due) => {
+    const on = p[key];
+    return `<div class="bl-paid${on ? ' on' : ''}"><span class="bl-paid-l"><b>${label}</b><small>${[due ? `${t('inv.due')} <bdi>${x.fmtDay(due)}</bdi>` : '', on ? t('bill.paidOn', { d: `<bdi>${x.fmtDay(on)}</bdi>` }) : ''].filter(Boolean).join(' · ')}</small></span>
+      ${amount != null ? `<span class="bl-paid-a">${fmt(amount)}</span>` : ''}
+      ${edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.unpaid')}</button>`
+        : `<button type="button" class="btn ghost sm bl-mark" data-act="bl-paid" data-k="${key}" data-v="1">${x.icon('check', 15)}<span>${t('inv.markPaid')}</span></button>`) : on ? x.icon('check', 17) : ''}</div>`;
+  };
+  const list = c.err ? [] : c.plan.list;
+  const rows = d.n > 1 && !p.main ? list.map((l, i) => row(String(i + 1), `${t('bill.instK', { k: i + 1, n: d.n })}`, l.pay, l.due)).join('')
+    : row('main', t('bill.whole'), c.err ? null : c.totals.payable, d.n > 1 ? '' : d.due);
+  const all = d.n > 1 && edit && !p.main && st !== 'paid' ? `<button type="button" class="btn ghost sm block" data-act="bl-paid" data-k="main" data-v="1">${t('bill.allPaid')}</button>` : '';
+  return `<fieldset class="fgroup bl-pay" id="blPayBox"><legend>${t('bill.payState')} <em class="pill st ${STATUS_CLS[st]}">${t('is.' + st)}</em></legend>${rows}${all}</fieldset>`;
+}
+async function setPaid(key, on) {
+  if (!B?.id || B.payBusy || !x.canEdit?.()) return;
+  const me = B, store = x.store(), date = on ? isoToday() : '';
+  const send = { [key]: date };
+  if (key === 'main' && !on) for (let k = 1; k <= me.d.n; k++) if (me.paid[k]) send[k] = '';   // "not paid" on the whole bill clears every part
+  me.payBusy = true; paintPay();
+  try {
+    await store.billStatus(me.id, send);
+    if (B !== me) return;
+    me.paid = { ...me.paid, ...send };
+    x.toast(x.t(on ? 'bill.paidDone' : 'bill.unpaidDone'));
+    x.changed?.();
+  } catch (er) { if (B === me) x.toast(x.t('bill.paidErr', { e: er.message || er.code || '' }), 'err'); }
+  finally { if (B === me) { me.payBusy = false; paintPay(); } }
+}
+function paintPay() { const el = $('#blPayBox'); if (el && B) el.outerHTML = payHtml(calc()) || ''; }
+
 /* ---------- form ---------- */
 const fld = (label, path, v, attrs = '') => `<label class="fld"><span class="fl">${label}</span><input data-bl="${path}" value="${x.esc(v ?? '')}" ${attrs}></label>`;
 const seg = (act, val, opts) => `<div class="seg">${opts.map(([v, l]) => `<button type="button" class="${String(v) === String(val) ? 'on' : ''}" data-act="${act}" data-v="${v}">${l}</button>`).join('')}</div>`;
@@ -135,6 +174,7 @@ function draw() {
       <fieldset class="fgroup"><legend>${t('bill.inst')}</legend>${seg('bl-n', d.n, Array.from({ length: s.maxInst }, (_, i) => [i + 1, i ? i + 1 : t('bill.once')]))}${instForm(c)}</fieldset>
       <fieldset class="fgroup"><legend>${t('bill.bank')}</legend>${s.banks.length ? `<select data-bl-bank>${s.banks.map((b, i) => `<option value="${i}" ${b.id === d.bank.id ? 'selected' : ''}>${x.esc(b.label)}</option>`).join('')}</select>` : `<p class="muted">${t('bill.noBank')}</p>`}</fieldset>
       <div class="totals" id="blSum">${sumHtml(c)}</div>
+      ${payHtml(c)}
     </form><div class="bl-pv"><div class="bl-pvtop">${editorBar()}${zoomBar()}</div><div class="bl-scroll" id="blScroll"><div class="bill-host" id="blHost"></div></div></div></div>`,
     foot: footHtml() });
   x.onClose(() => { B = null; FULL = false; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; });
@@ -205,6 +245,7 @@ function preview() {
 function refresh() {
   const c = calc();
   $('#blSum').innerHTML = sumHtml(c);
+  paintPay();
   if ($('#blDiff')) $('#blDiff').innerHTML = diffHtml(c);
   if (c.err) return preview();
   B.d.rows.forEach((r, i) => {
@@ -337,6 +378,7 @@ const ACTS = {
   'bl-view'(el) { B.view = el.dataset.v; redraw(); },
   'bl-row-add'() { B.d.rows.push(rowOf({ id: '', plate: '' })); redraw(); },
   'bl-row-del'(el) { if (B.d.rows.length > 1) { B.d.rows.splice(+el.dataset.i, 1); redraw(); } },
+  'bl-paid'(el) { return setPaid(el.dataset.k, el.dataset.v === '1'); },
   'bl-zoom'(el) { setZoom(el.dataset.v); },
   'bl-full'() { setFull(!FULL); },
 };
