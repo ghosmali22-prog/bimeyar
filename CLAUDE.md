@@ -175,6 +175,10 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v5.5.1 (PR #34; backend Version 26 DEPLOYED)**: frontend **v5.5.1** (`APP_VERSION` 5.5.1,
+  SW cache `bimeyar-v5.5.1`): insurer normalization and aliases, saved vehicle policy AI reading, and company
+  withholding-tax export safety. Owner confirmed Version 26 was deployed on **3 Dec 2026 at 15:20**,
+  using `backend/Code.gs` from commit `8f4450c`. **Rollback**: tag **`v5.5.0-stable`** (`44c0f17`) + **Version 25**.
 - **v5.5.0 (PR feature/invoice-v2; backend Version 25 DEPLOYED)**: new bills (ใบแจ้งหนี้ / ใบวางบิล), see CHANGELOG.
   Frontend **v5.5.0** (`APP_VERSION` 5.5.0, SW cache `bimeyar-v5.5.0`, shell lists every bill JS/CSS/font/harfbuzz file,
   checked by `tests/sw-shell.test.mjs`). Code: `js/bill*.js` (`bill.js` satang maths = `blTotals` in Code.gs; parity test),
@@ -211,8 +215,9 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 25** (v5.5.0 bills + billAiRead) live, same `/exec` URL; Version 24 =
-  bills without billAiRead, Version 23 = v5.4.0. Roll back: Manage deployments → edit → choose **Version 23** (then
+- **Backend**: Apps Script deployment **Version 26** (v5.5.1 optional insurer aliases) live, same `/exec` URL;
+  Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0.
+  Roll back: Manage deployments → edit → choose **Version 25** (then Version 23 = v5.4.0,
   Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1).
   `backend/Code.gs` on `main` must stay identical to the deployed version (compare before the next backend deploy).
   Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
@@ -221,8 +226,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.5.0 after the bills PR (live before it: v5.4.0). Rollback: tag **`v5.4.0-stable`** (= v5.4.0) +
-  backend **Version 23**. Earlier: tag **`v5.3.0-stable`** (= v5.3.0) +
+- **Frontend**: `main` = v5.5.1 after PR #34. Rollback: tag **`v5.5.0-stable`** (= v5.5.0) +
+  backend **Version 25**. Earlier: tag **`v5.4.0-stable`** (= v5.4.0) + Version 23; tag **`v5.3.0-stable`** (= v5.3.0) +
   backend **Version 22**; `v5.2.0-stable` + Version 21. v5.2.0 = PR #29 (shell adds `js/sections.js` and `js/viewer.js`);
   `v5.1.3-stable` (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.
   Before the v5 redesign: tag **`v4.10.0-stable`** + backend Version 19. `v5.1.1-stable` = v5.1.1.

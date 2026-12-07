@@ -1,10 +1,10 @@
 // Bill screen (invoice v2): the form and the live A4 preview. The app passes what it needs in `x` (see initBill in app.js).
 // Amounts in the state stay exactly as typed (baht text); js/bill.js does all the maths.
-import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCompanyName, policyNoShort, plateShort, insurerKey, billName } from './bill.js';
+import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCompanyName, policyNoShort, plateShort, insurerKey, insurerOf, missingWhtNet, billName } from './bill.js';
 import { DEF_SETTINGS } from './billset.js';
 import { loadBillSettings, addInsurer } from './billsetui.js';
 import { prepare } from './ai.js';
-import { billFromAi } from './billai.js';
+import { billFromAi, policyFiles } from './billai.js';
 import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
 import { isoToday } from './dates.js';
@@ -18,9 +18,15 @@ let SET = null;   // bill settings when the bill was opened
 const set = () => SET || DEF_SETTINGS();
 
 /** Table entry of an insurer: the same company written in full or short ("วิริยะประกันภัย") */
-export function insurerOf(name, list) {
-  const k = insurerKey(name);
-  return (k && list.find(i => insurerKey(i.name) === k)) || null;
+export { insurerOf } from './bill.js';
+
+async function confirmInsurer() {
+  const me = B, store = x.store();
+  x.onClose(null); // the confirmation temporarily replaces the bill sheet
+  const ok = await x.confirm(x.t('bill.mixedQ'), x.t('bill.addAnyway'), false);
+  if (B !== me || x.store() !== store) return false;
+  redraw();
+  return ok;
 }
 
 const rowOf = v => ({ vehicleId: v.id, plate: plateShort(v.plate, v.province), policyNo: policyNoShort(v.policyNo), start: v.policyStart || '', end: v.policyExpiry || '',
@@ -140,23 +146,32 @@ function rowCard(r, i, c) {
 function aiRowHtml(i) {
   const t = x.t, busy = B.aiBusy === i, marked = [...(B.ai || [])].some(p => p.startsWith(`rows.${i}.`));
   if (!x.canEdit?.() || !x.store()?.billAiRead) return '';
+  const files = policyFiles(x.files?.() || [], B.d.customerId, B.d.rows[i].vehicleId);
+  const selected = B.policy?.[i] || files[0]?.id;
   return `<div class="bl-airead">${marked ? `<p class="note">${x.icon('sparkle', 15)}<span>${t('bill.aiCheck')}</span></p>` : ''}
+    ${files.length ? `<label class="fld"><span class="fl">${t('bill.savedPolicy')}</span><select data-bl-policy="${i}" ${B.aiBusy != null ? 'disabled' : ''}>${files.map(f => `<option value="${x.esc(f.id)}" ${f.id === selected ? 'selected' : ''}>${x.esc(f.vslot + ' · ' + f.name)}</option>`).join('')}</select></label><button type="button" class="btn ghost sm" data-act="bl-ai-drive" data-i="${i}" ${B.aiBusy != null ? 'disabled' : ''}>${t('bill.readSaved')}</button>` : ''}
     <label class="btn ghost sm bl-aibtn${busy ? ' busy' : ''}"${B.aiBusy != null ? ' aria-disabled="true"' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('sparkle', 15)}<span>${t(busy ? 'bill.aiBusy' : 'bill.aiRead')}</span>
       <input type="file" accept="application/pdf,image/*" multiple data-bl-ai="${i}" class="sr-only" ${B.aiBusy != null ? 'disabled' : ''}></label></div>`;
 }
-async function aiRead(i, files) {
-  if (!B || B.aiBusy != null || !files.length || !B.d.rows[i]) return;
+async function aiRead(i, files, savedId = '') {
+  if (!B || B.aiBusy != null || (!files.length && !savedId) || !B.d.rows[i]) return;
   const me = B, store = x.store(), s = set();
   me.aiBusy = i; redraw();
   try {
+    if (savedId) {
+      const f = policyFiles(x.files?.() || [], me.d.customerId, me.d.rows[i].vehicleId).find(f => f.id === savedId);
+      if (!f) return;
+      const blob = await store.getBlob(f.id);
+      if (B !== me || x.store() !== store) return;
+      files = [new File([blob], f.name, { type: blob.type || f.mime })];
+    }
     const res = await store.billAiRead(await prepare(files));
     if (B !== me || x.store() !== store) return;
     const { row, insurer, cust, low } = billFromAi(res);
     const d = me.d, keys = Object.keys(row);
     if (!keys.length && !insurer.name) return x.toast(x.t('bill.aiNothing'), 'err');
-    // one bill = one insurer: another row of this bill with a different insurer refuses the result
-    const other = insurer.name && d.insurer.name && insurerKey(d.insurer.name) !== insurerKey(insurer.name) && d.rows.some((r, k) => k !== i && (r.vehicleId || r.plate || r.net));
-    if (other) return x.toast(x.t('bill.mixed'), 'err');
+    const other = insurer.name && d.insurer.name && insurerKey(d.insurer.name, s.insurers) !== insurerKey(insurer.name, s.insurers) && d.rows.some((r, k) => k !== i && (r.vehicleId || r.plate || r.net));
+    if (other && !await confirmInsurer()) return;
     me.ai ||= new Set(); me.aiLow ||= new Set();
     const mark = (path, key) => { me.ai.add(path); if (low.includes(key)) me.aiLow.add(path); else me.aiLow.delete(path); };
     for (const k of keys) { d.rows[i][k] = row[k]; mark(`rows.${i}.${k}`, 'row.' + k); }
@@ -324,13 +339,14 @@ function onInput(el) {
   }
   refresh();
 }
-function onChange(el) {
+async function onChange(el) {
   if (!B) return;
+  if (el.matches?.('[data-bl-policy]')) { (B.policy ||= {})[+el.dataset.blPolicy] = el.value; return; }
   if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; aiRead(+el.dataset.blAi, files); return; }
   if (el.matches?.('[data-bl-add]')) {
     const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
-    const a = insurerKey(v.insurer), b = insurerKey(B.d.insurer.name);
-    if (a && b && a !== b) { el.value = ''; return x.toast(x.t('bill.mixed'), 'err'); }   // one invoice = one insurer
+    const a = insurerKey(v.insurer, set().insurers), b = insurerKey(B.d.insurer.name, set().insurers);
+    if (a && b && a !== b && !await confirmInsurer()) { el.value = ''; return; }
     if (a && !b) B.d.insurer = { name: v.insurer, address: '', taxId: '', ...(insurerOf(v.insurer, set().insurers) || {}) };
     if (B.d.rows.length === 1 && !B.d.rows[0].vehicleId && !B.d.rows[0].plate) B.d.rows = [];
     B.d.rows.push(rowOf(v)); redraw();
@@ -387,6 +403,7 @@ function fileName(no) {
 }
 async function doExport(f) {
   if (!B || B.ex.busy) return;
+  if (!exportReady()) return;
   const c = calc(); if (c.err) return x.toast(x.t(c.err), 'err');
   const me = B, store = x.store();
   B.ex.busy = f; B.ex.open = false; paintFoot();
@@ -419,8 +436,18 @@ async function doExport(f) {
   }
 }
 
+function exportReady() {
+  try {
+    if (missingWhtNet(B.d.rows, B.d.company)) { x.toast(x.t('bill.whtNetRequired'), 'err'); return false; }
+    return true;
+  } catch (e) { x.toast(x.t(e.key || 'bill.badAmount'), 'err'); return false; }
+}
 const ACTS = {
-  'bl-ex'() { if (B) { B.ex.open = true; paintFoot(); } },
+  'bl-ai-drive'(el) {
+    const i = +el.dataset.i, files = policyFiles(x.files?.() || [], B.d.customerId, B.d.rows[i]?.vehicleId);
+    return aiRead(i, [], B.policy?.[i] || files[0]?.id || '');
+  },
+  'bl-ex'() { if (B && exportReady()) { B.ex.open = true; paintFoot(); } },
   'bl-ex-go'(el) { return doExport(el.dataset.f); },
   'bl-tab'(el) { B.tab = el.dataset.v; draw(); },
   'bl-co'(el) { B.d.company = el.dataset.v === '1'; redraw(); },
@@ -430,6 +457,7 @@ const ACTS = {
   'bl-row-del'(el) {
     if (B.d.rows.length < 2 || B.aiBusy != null) return;
     B.d.rows.splice(+el.dataset.i, 1);
+    B.policy = {}; // indices changed; preselect each vehicle's newest file again
     for (const p of [...(B.ai || [])]) if (p.startsWith('rows.')) { B.ai.delete(p); B.aiLow?.delete(p); }   // row numbers moved
     redraw();
   },

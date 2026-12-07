@@ -4,6 +4,15 @@ import { beToCe, realDate } from './dates.js';
 
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = v => typeof v === 'string' ? v.trim() : '';
+/** Only policies belonging to this exact customer and vehicle; newest upload first. */
+export function policyFiles(files, customerId, vehicleId) {
+  if (!vehicleId) return [];
+  const time = f => Date.parse(f.createdAt || f.at || '') || 0;
+  return files.filter(f => f.customerId === customerId && f.vehicleId === vehicleId
+    && ['1', '5.2'].includes(f.vslot) && !f.invoice && !f.bill
+    && (/^application\/pdf$|^image\/(jpeg|png|webp|heic|heif)$/i.test(f.mime || '') || /\.pdf$/i.test(f.name || '')))
+    .sort((a, b) => time(b) - time(a) || String(a.id).localeCompare(String(b.id)));
+}
 function date(v) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return '';
   const [year, month, day] = v.split('-').map(Number), y = beToCe(year);

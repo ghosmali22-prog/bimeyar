@@ -147,8 +147,18 @@ export function thaiDate(iso) {
   return `${d} ${MONTHS[m - 1]} ${ceToBe(y)}`;
 }
 export const beDMY = iso => fmtDMY(parseDate(iso), 'be');
-export const insurerKey = name => String(name ?? '').replace(/บริษัท|จำกัด|\(\s*มหาชน\s*\)|บมจ\.?|\s+/g, '').toLowerCase();
-export const sameInsurer = rows => new Set(rows.map(row => insurerKey(row.insurer)).filter(Boolean)).size <= 1;
+const insurerNameKey = name => String(name ?? '').normalize('NFC').replace(/\u0e4d\u0e32/g, '\u0e33').toLowerCase()
+  .replace(/บริษัท|บจก\.?|บมจ\.?|จำกัด|มหาชน|ประกันภัย|\bpublic\s+company\s+limited\b|\bcompany\s+limited\b|\bco\s*\.?\s*,?\s*ltd\.?|\binsurance\b/g, '')
+  .replace(/[\p{P}\p{S}\s]/gu, '');
+export function insurerOf(name, list = []) {
+  const key = insurerNameKey(name);
+  return (key && list.find(r => [r.name, ...(Array.isArray(r.aliases) ? r.aliases : String(r.aliases || '').split(/[|\n]/))]
+    .some(n => insurerNameKey(n) === key))) || null;
+}
+export const insurerKey = (name, list = []) => insurerNameKey(insurerOf(name, list)?.name || name);
+export const sameInsurer = (rows, list = []) => new Set(rows.map(row => insurerKey(row.insurer, list)).filter(Boolean)).size <= 1;
+export const missingWhtNet = (rows, company) => !!company && rows.some(r => toSatang(r.net) == null
+  && ['stamp', 'vat', 'total', 'wht', 'final'].some(k => toSatang(r[k]) != null));
 export const billName = ({ plate, customer, month, no }) => buildName({ plate: plateShort(plate),
   customer: typeof customer === 'string' ? { name: customer } : customer, month, doc: `ใบวางบิล ${no}`, ext: '.pdf' });
 export const instNo = (no, k) => `${no}-${k}`;
