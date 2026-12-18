@@ -3854,7 +3854,10 @@ const ACT = {
 };
 // v5.5 bills (invoice v2): Motor creation is handled by js/billui.js.
 Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () => S.store, vehicles: cid => latestOf(vehOf(cust(cid))), onClose: f => { sheetClose = f; },
-  files: () => S.files, confirm: confirmBox,
+  files: () => S.files, confirm: confirmBox, ymText,
+  // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
+  allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids) : Promise.resolve({}),
+  preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id) }); },
   customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
   }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },

@@ -4,7 +4,9 @@ import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCo
 import { DEF_SETTINGS } from './billset.js';
 import { loadBillSettings, addInsurer } from './billsetui.js';
 import { prepare } from './ai.js';
-import { billFromAi, policyFiles } from './billai.js';
+import { billFromAi } from './billai.js';
+import { pickGroups, rowFor, suggestPicks, readPlan, folderTitle } from './billpick.js';
+import { FOLDERS, CSLOTS } from './config.js';
 import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
 import { isoToday } from './dates.js';
@@ -58,7 +60,7 @@ export async function openBill(c, vid = '') {
   if (x.store() !== store || my !== opening) return;   // signed out, or another bill was opened meanwhile
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
   stopEditor(); startEditor(lays, null, () => preview());
-  const s = set(), vs = x.vehicles(c.id), v = vs.find(i => i.id === vid) || vs[0], issue = isoToday();
+  const s = set(), vs = x.vehicles(c.id), v = vs.find(i => i.id === vid) || (vid && x.allVehicles?.(c.id).find(i => i.id === vid)) || vs[0], issue = isoToday();   // v5.7: an older month's card opens ITS vehicle
   const ins = insurerOf(v?.insurer, s.insurers);
   B = { tab: 'edit', view: 'main', err: '', id: '', no: '', reqId: newReq(), ex: { open: false, done: [] }, paid: {}, d: {
     customerId: c.id, company: isCompanyName(c.name), issue, due: dueDefault(issue, s.creditDays), dueTyped: false, vatRate: s.vatRate,
@@ -146,24 +148,114 @@ function rowCard(r, i, c) {
 function aiRowHtml(i) {
   const t = x.t, busy = B.aiBusy === i, marked = [...(B.ai || [])].some(p => p.startsWith(`rows.${i}.`));
   if (!x.canEdit?.() || !x.store()?.billAiRead) return '';
-  const files = policyFiles(x.files?.() || [], B.d.customerId, B.d.rows[i].vehicleId);
-  const selected = B.policy?.[i] || files[0]?.id;
   return `<div class="bl-airead">${marked ? `<p class="note">${x.icon('sparkle', 15)}<span>${t('bill.aiCheck')}</span></p>` : ''}
-    ${files.length ? `<label class="fld"><span class="fl">${t('bill.savedPolicy')}</span><select data-bl-policy="${i}" ${B.aiBusy != null ? 'disabled' : ''}>${files.map(f => `<option value="${x.esc(f.id)}" ${f.id === selected ? 'selected' : ''}>${x.esc(f.vslot + ' · ' + f.name)}</option>`).join('')}</select></label><button type="button" class="btn ghost sm" data-act="bl-ai-drive" data-i="${i}" ${B.aiBusy != null ? 'disabled' : ''}>${t('bill.readSaved')}</button>` : ''}
-    <label class="btn ghost sm bl-aibtn${busy ? ' busy' : ''}"${B.aiBusy != null ? ' aria-disabled="true"' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('sparkle', 15)}<span>${t(busy ? 'bill.aiBusy' : 'bill.aiRead')}</span>
+    <label class="btn ghost sm bl-aibtn${busy ? ' busy' : ''}"${B.aiBusy != null ? ' aria-disabled="true"' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('upload', 15)}<span>${t(busy ? 'bill.aiBusy' : 'bill.aiUpload')}</span>
       <input type="file" accept="application/pdf,image/*" multiple data-bl-ai="${i}" class="sr-only" ${B.aiBusy != null ? 'disabled' : ''}></label></div>`;
 }
-async function aiRead(i, files, savedId = '') {
-  if (!B || B.aiBusy != null || (!files.length && !savedId) || !B.d.rows[i]) return;
+
+/* ---------- v5.7 choose the policy from the customer's saved files (grouped by vehicle and folder, preview) ---------- */
+const MAX_PER_ROW = 8;   // billAiRead reads at most 8 files per request
+function pickVehicles() { return x.allVehicles?.(B.d.customerId) || []; }
+function pickRow(id) {
+  const P = B.pick, f = (x.files?.() || []).find(z => z.id === id);
+  if (Object.prototype.hasOwnProperty.call(P.rowOf, id)) return P.rowOf[id];
+  return f ? rowFor(f, B.d.rows, pickVehicles()) : -1;
+}
+function pickOpen() {
+  if (!B.pick) {
+    const sug = suggestPicks(x.files?.() || [], B.d.rows, pickVehicles(), B.d.customerId);
+    B.pick = { open: true, ids: new Set(Object.keys(sug)), rowOf: {}, thumbs: {} };
+  } else B.pick.open = true;
+  paintPick();
+}
+function pickTile(f, rows) {
+  const t = x.t, P = B.pick, on = P.ids.has(f.id), r = on ? pickRow(f.id) : -1, url = P.thumbs[f.id];
+  const img = f.mime && /^image\//.test(f.mime) || /\.(jpe?g|png|webp)$/i.test(f.name || '');
+  const thumb = url ? `<img src="${x.esc(url)}" alt="" loading="lazy">` : x.icon(img ? 'image' : 'file', 22);
+  const when = (f.createdAt || f.at || '').slice(0, 10);
+  return `<div class="bl-tile${on ? ' on' : ''}${on && r < 0 ? ' need' : ''}" data-id="${x.esc(f.id)}">
+    <label class="bl-tile-main"><input type="checkbox" data-bl-pick="${x.esc(f.id)}" ${on ? 'checked' : ''} ${B.aiBusy != null ? 'disabled' : ''}>
+      <span class="bl-thumb">${thumb}</span>
+      <span class="bl-tt"><span class="bl-tname" dir="auto">${x.esc(f.name)}</span>${when ? `<small>${x.esc(x.fmtDay(when))}</small>` : ''}</span></label>
+    <button type="button" class="icon-btn sm bl-tview" data-act="bl-pick-view" data-id="${x.esc(f.id)}" title="${t('bill.pickView')}" aria-label="${t('bill.pickView')}">${x.icon('eye', 16)}</button>
+    ${on && rows.length > 1 ? `<label class="fld bl-trow"><span class="fl">${t('bill.pickFor')}</span><select data-bl-pick-row="${x.esc(f.id)}" ${B.aiBusy != null ? 'disabled' : ''}>
+      <option value="-1" ${r < 0 ? 'selected' : ''}>${t('bill.pickChoose')}</option>${rows.map((row, k) => `<option value="${k}" ${k === r ? 'selected' : ''}>${x.esc(row.plate || t('bill.row') + ' ' + (k + 1))}</option>`).join('')}</select></label>` : ''}
+  </div>`;
+}
+function pickHtml() {
+  const t = x.t;
+  if (!x.canEdit?.() || !x.store()?.billAiRead) return '';
+  const P = B.pick, rows = B.d.rows;
+  if (!P?.open) {
+    const n = (x.files?.() || []).filter(f => f.customerId === B.d.customerId).length;
+    return `<div class="bl-pick" id="blPick"><div class="bl-pick-h">${x.icon('sparkle', 18)}<div><b>${t('bill.pickTitle')}</b><small>${t('bill.pickSub')}</small></div>
+      <button type="button" class="btn primary sm" data-act="bl-pick-open" ${B.aiBusy != null || !n ? 'disabled' : ''}>${x.icon('folder', 15)}<span>${t('bill.pickOpen')}</span></button></div>
+      ${n ? '' : `<p class="muted">${t('bill.pickNone')}</p>`}</div>`;
+  }
+  const groups = pickGroups(x.files?.() || [], pickVehicles(), B.d.customerId), lists = { folders: FOLDERS, cslots: CSLOTS };
+  const gTitle = g => g.kind === 'vehicle' ? `<bdi dir="ltr">${x.esc(g.vehicle.plate || '—')}</bdi> · ${x.esc(x.ymText(g.vehicle.ym))}${rows.some(r => r.vehicleId === g.vehicle.id) ? ` <em class="bl-inbill">${t('bill.pickInBill')}</em>` : ''}`
+    : t('bill.pickG.' + g.kind);
+  const plan = readPlan(Object.fromEntries([...P.ids].map(id => [id, pickRow(id)])), rows.length);
+  const n = P.ids.size, busy = B.aiBusy != null;
+  return `<div class="bl-pick open" id="blPick"><div class="bl-pick-h">${x.icon('sparkle', 18)}<div><b>${t('bill.pickTitle')}</b><small>${t('bill.pickTip')}</small></div>
+      <button type="button" class="icon-btn sm" data-act="bl-pick-close" aria-label="${t('btn.close')}">${x.icon('x', 16)}</button></div>
+    <div class="bl-pick-list">${groups.length ? groups.map(g => `<section class="bl-pg"><h4>${g.kind === 'vehicle' ? x.icon('car', 15) : x.icon('folder', 15)}<span>${gTitle(g)}</span></h4>
+      ${g.folders.map(fd => `<div class="bl-pf"><p class="bl-pf-h">${x.esc(folderTitle(g.kind, fd.slot, lists) || t('bill.pickG.other'))}</p>
+        <div class="bl-tiles">${fd.files.map(f => pickTile(f, rows)).join('')}</div></div>`).join('')}</section>`).join('') : `<p class="muted">${t('bill.pickNone')}</p>`}</div>
+    <div class="bl-pick-f"><span class="muted">${n ? t('bill.pickCount', { n, m: plan.plan.length }) : t('bill.pickZero')}</span><span class="sp"></span>
+      <button type="button" class="btn primary" data-act="bl-pick-read" ${!n || busy ? 'disabled' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('sparkle', 16)}<span>${t(busy ? 'bill.aiBusy' : 'bill.pickRead')}</span></button></div>
+  </div>`;
+}
+function paintPick() {
+  const el = $('#blPick'); if (!el || !B) return;
+  el.outerHTML = pickHtml();
+  pickThumbs();
+}
+/** Thumbnails of the shown tiles (cloud only; this device shows an icon). Memory only, like the app's tiles. */
+async function pickThumbs() {
+  const me = B; if (!me?.pick?.open || !x.thumbs) return;
+  const ids = [...document.querySelectorAll('#blPick .bl-tile[data-id]')].map(e => e.dataset.id).filter(id => !(id in me.pick.thumbs));
+  if (!ids.length) return;
+  ids.forEach(id => { me.pick.thumbs[id] = ''; });
+  try {
+    const got = await x.thumbs(ids.slice(0, 40)) || {};
+    if (B !== me) return;
+    let any = false;
+    for (const [id, url] of Object.entries(got)) if (url) { me.pick.thumbs[id] = url; any = true; }
+    if (any) for (const [id, url] of Object.entries(got)) {
+      const box = document.querySelector(`#blPick .bl-tile[data-id="${CSS.escape(id)}"] .bl-thumb`);
+      if (box && url) box.innerHTML = `<img src="${x.esc(url)}" alt="" class="fadein">`;
+    }
+    if (ids.length > 40) { ids.slice(40).forEach(id => { delete me.pick.thumbs[id]; }); pickThumbs(); }
+  } catch (e) { /* thumbnails are optional */ }
+}
+async function pickRead() {
+  const me = B, P = me?.pick; if (!P || me.aiBusy != null || !P.ids.size) return;
+  const { plan, missing } = readPlan(Object.fromEntries([...P.ids].map(id => [id, pickRow(id)])), me.d.rows.length);
+  if (missing.length) { paintPick(); return x.toast(x.t('bill.pickNeedRow'), 'err'); }
+  if (plan.some(p => p.ids.length > MAX_PER_ROW)) return x.toast(x.t('bill.pickMax', { n: MAX_PER_ROW }), 'err');
+  for (const p of plan) {
+    if (B !== me) return;
+    await aiRead(p.row, [], p.ids);
+  }
+  if (B === me) { me.pick.open = false; redraw(); }
+}
+async function aiRead(i, files, savedIds = []) {
+  if (!B || B.aiBusy != null || (!files.length && !savedIds.length) || !B.d.rows[i]) return;
   const me = B, store = x.store(), s = set();
   me.aiBusy = i; redraw();
   try {
-    if (savedId) {
-      const f = policyFiles(x.files?.() || [], me.d.customerId, me.d.rows[i].vehicleId).find(f => f.id === savedId);
-      if (!f) return;
-      const blob = await store.getBlob(f.id);
-      if (B !== me || x.store() !== store) return;
-      files = [new File([blob], f.name, { type: blob.type || f.mime })];
+    if (savedIds.length) {   // v5.7: files picked from this customer's saved files (downloaded to memory only)
+      files = [];
+      for (const id of savedIds) {
+        const f = (x.files?.() || []).find(z => z.id === id && z.customerId === me.d.customerId);
+        if (!f) continue;
+        const blob = await store.getBlob(f.id);
+        if (B !== me || x.store() !== store) return;
+        const type = /^(application\/pdf|image\/)/.test(f.mime || '') ? f.mime : blob.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : 'image/jpeg');
+        files.push(new File([blob], f.name, { type }));
+      }
+      if (!files.length) return;
     }
     const res = await store.billAiRead(await prepare(files));
     if (B !== me || x.store() !== store) return;
@@ -231,7 +323,7 @@ function draw() {
       <fieldset class="fgroup"><legend>${t('bill.doc')}</legend><div class="fgrid">${fld(t('inv.issue'), 'issue', d.issue, 'type="date"')}${fld(t('inv.due'), 'due', d.due, 'type="date"')}</div></fieldset>
       <fieldset class="fgroup"><legend>${t('cf.insurer')}</legend>${fld(t('cf.name'), 'insurer.name', d.insurer.name, 'list="blIns"')}<datalist id="blIns">${s.insurers.map(i => `<option value="${x.esc(i.name)}">`).join('')}</datalist>
         <label class="fld${aiCls('insurer.address')}"><span class="fl">${t('cf.address')}</span><textarea data-bl="insurer.address" rows="2">${x.esc(d.insurer.address)}</textarea></label>${fld(t('bill.taxId'), 'insurer.taxId', d.insurer.taxId, 'dir="ltr" inputmode="numeric"')}${newInsHtml()}</fieldset>
-      <fieldset class="fgroup"><legend>${t('bill.rows')} (${d.rows.length})</legend>${d.rows.map((r, i) => rowCard(r, i, c)).join('')}
+      <fieldset class="fgroup"><legend>${t('bill.rows')} (${d.rows.length})</legend>${pickHtml()}${d.rows.map((r, i) => rowCard(r, i, c)).join('')}
         ${free.length ? `<label class="fld"><span class="fl">${t('bill.addVehicle')}</span><select data-bl-add><option value="">—</option>${free.map(v => `<option value="${x.esc(v.id)}">${x.esc(x.vehLabel(v))}</option>`).join('')}</select></label>` : ''}
         <button type="button" class="btn ghost block" data-act="bl-row-add">${x.icon('plus', 17)}<span>${t('bill.addRow')}</span></button></fieldset>
       <fieldset class="fgroup"><legend>${t('bill.inst')}</legend>${seg('bl-n', d.n, Array.from({ length: s.maxInst }, (_, i) => [i + 1, i ? i + 1 : t('bill.once')]))}${instForm(c)}</fieldset>
@@ -341,7 +433,8 @@ function onInput(el) {
 }
 async function onChange(el) {
   if (!B) return;
-  if (el.matches?.('[data-bl-policy]')) { (B.policy ||= {})[+el.dataset.blPolicy] = el.value; return; }
+  if (el.matches?.('input[data-bl-pick]')) { const P = B.pick; if (!P) return; const id = el.dataset.blPick; if (el.checked) P.ids.add(id); else { P.ids.delete(id); delete P.rowOf[id]; } paintPick(); return; }
+  if (el.matches?.('select[data-bl-pick-row]')) { if (B.pick) { B.pick.rowOf[el.dataset.blPickRow] = +el.value; paintPick(); } return; }
   if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; aiRead(+el.dataset.blAi, files); return; }
   if (el.matches?.('[data-bl-add]')) {
     const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
@@ -443,9 +536,13 @@ function exportReady() {
   } catch (e) { x.toast(x.t(e.key || 'bill.badAmount'), 'err'); return false; }
 }
 const ACTS = {
-  'bl-ai-drive'(el) {
-    const i = +el.dataset.i, files = policyFiles(x.files?.() || [], B.d.customerId, B.d.rows[i]?.vehicleId);
-    return aiRead(i, [], B.policy?.[i] || files[0]?.id || '');
+  'bl-pick-open'() { if (B && B.aiBusy == null) pickOpen(); },
+  'bl-pick-close'() { if (B?.pick) { B.pick.open = false; paintPick(); } },
+  'bl-pick-read'() { return pickRead(); },
+  'bl-pick-view'(el) {   // preview in the full-screen viewer (memory only); the picked files of this customer, in list order
+    const list = [...document.querySelectorAll('#blPick .bl-tile[data-id]')].map(e => (x.files?.() || []).find(f => f.id === e.dataset.id)).filter(Boolean);
+    const i = list.findIndex(f => f.id === el.dataset.id);
+    if (i >= 0) x.preview?.(list, i);
   },
   'bl-ex'() { if (B && exportReady()) { B.ex.open = true; paintFoot(); } },
   'bl-ex-go'(el) { return doExport(el.dataset.f); },
@@ -457,7 +554,7 @@ const ACTS = {
   'bl-row-del'(el) {
     if (B.d.rows.length < 2 || B.aiBusy != null) return;
     B.d.rows.splice(+el.dataset.i, 1);
-    B.policy = {}; // indices changed; preselect each vehicle's newest file again
+    if (B.pick) B.pick.rowOf = {};   // row numbers changed: picked files are matched to the rows again
     for (const p of [...(B.ai || [])]) if (p.startsWith('rows.')) { B.ai.delete(p); B.aiLow?.delete(p); }   // row numbers moved
     redraw();
   },

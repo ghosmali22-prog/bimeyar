@@ -2,11 +2,11 @@
 // Customer data never goes into this cache: API calls go to script.google.com (another origin) and are
 // never touched here, and only the files listed below are ever stored.
 // v5.2: pdf.js comes from cdnjs (another origin): never cached here; customer files are never cached either.
-const CACHE = 'bimeyar-v5.6.2';
+const CACHE = 'bimeyar-v5.7.0';
 // v5.5 bills: every file the bill screen and its exports load (JS, CSS, logo, fonts for preview + PDF/Word, the harfbuzz shaper),
 // so a phone never keeps an old copy from the browser cache. tests/sw-shell.test.mjs checks the list against the repo.
 const BILL = ['css/bill.css', 'assets/rich-mark-invoice.png', 'assets/vendor/harfbuzz/index.mjs', 'assets/vendor/harfbuzz/harfbuzz.js', 'assets/vendor/harfbuzz/harfbuzz.wasm',
-  ...['bill', 'billdocx', 'billedit', 'billexport', 'billglyph', 'billlayout', 'billpaper', 'billpdf', 'billset', 'billsetui', 'billui', 'billai', 'zip'].map(f => `js/${f}.js`),
+  ...['bill', 'billdocx', 'billedit', 'billexport', 'billglyph', 'billlayout', 'billpaper', 'billpdf', 'billpick', 'billset', 'billsetui', 'billui', 'billai', 'zip'].map(f => `js/${f}.js`),
   ...['cormorant-garamond-latin-500', 'cormorant-garamond-latin-600',
     ...[400, 500, 600, 700].flatMap(w => [`ibm-plex-sans-thai-latin-${w}`, `ibm-plex-sans-thai-thai-${w}`]),
     ...[400, 500].flatMap(w => [`noto-serif-thai-latin-${w}`, `noto-serif-thai-thai-${w}`])].flatMap(f => [`assets/fonts/${f}-normal.woff2`, `assets/fonts/${f}-normal.woff`])];
