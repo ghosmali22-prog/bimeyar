@@ -1651,3 +1651,49 @@ html[data-fs=s] #ask-root { zoom: .92; } html[data-fs=l] #ask-root { zoom: 1.1; 
 .cn-hint { margin: 10px 2px 0; min-height: 1.4em; font-size: 13.5px; line-height: 1.45; color: var(--ink-2); }
 .cn-hint.bad { color: var(--bad-ink); }
 .citem .cnum:empty { visibility: hidden; }
+
+/* v5.6 Trash & History (owner), duplicate vehicles, vehicle delete. Plain CSS surfaces (never data-glass inside a sheet). */
+.hs-search { display: flex; align-items: center; gap: 8px; padding: 0 14px; min-height: 44px; border-radius: var(--r-pill); background: var(--s1); border: 1px solid var(--line); margin-bottom: 12px; color: var(--ink-2); }
+.hs-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--ink); font: inherit; font-size: 16px; outline: none; padding: 0; min-height: 42px; }
+.hs-search:focus-within { border-color: rgba(var(--acc-rgb), .55); }
+.hs-list { display: grid; gap: 6px; }
+.hs-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 12px; border-radius: var(--r-md); background: var(--s1); border: 1px solid var(--line); }
+.hs-row.done { opacity: .62; }
+.hs-ic { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--s2); color: var(--ink-2); }
+.hs-ic.k-delete { background: var(--bad-soft); color: var(--bad-ink); }
+.hs-ic.k-restore { background: var(--ok-soft); color: var(--ok-ink); }
+.hs-ic.k-edit, .hs-ic.k-plate { background: rgba(var(--acc-rgb), .16); color: var(--acc-text); }
+.hs-txt { min-width: 0; }
+.hs-txt p { font-size: 14px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.hs-txt small { display: block; margin-top: 2px; font-size: 12px; color: var(--ink-2); }
+.hs-txt em { font-style: normal; color: var(--ok-ink); }
+.hs-more { display: flex; justify-content: center; padding: 8px 0 2px; }
+.hs-pick { display: grid; gap: 10px; }
+.hs-opt { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: var(--r-sm); background: var(--s1); border: 1px solid var(--line); cursor: pointer; min-height: 44px; }
+.hs-opt:has(input:checked) { border-color: rgba(var(--acc-rgb), .6); background: rgba(var(--acc-rgb), .1); }
+.hs-opt span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.hs-opt small { font-size: 12px; color: var(--ink-2); } .hs-opt b { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .hs-row { grid-template-columns: auto minmax(0, 1fr); }
+  .hs-row .btn { grid-column: 1 / -1; justify-self: stretch; }
+}
+.dp-group { padding: 12px; border-radius: var(--r-lg); background: var(--s1); border: 1px solid var(--line); margin-bottom: 12px; }
+.dp-group > header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.dp-group > header b { font-size: 16px; } .dp-group > header small { color: var(--ink-2); }
+.dp-group > header .ok { margin-inline-start: auto; font-style: normal; color: var(--ok-ink); display: inline-flex; align-items: center; gap: 4px; }
+.dp-group.done { opacity: .75; }
+.dp-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.dp-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--r-md); background: var(--s2); border: 1.5px solid transparent; cursor: pointer; }
+.dp-card.on { border-color: rgba(var(--acc-rgb), .7); background: rgba(var(--acc-rgb), .08); }
+.dp-top { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.dp-top input { width: 18px; height: 18px; accent-color: var(--acc); }
+.dp-top em { margin-inline-start: auto; font-style: normal; font-size: 12px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--s1); color: var(--ink-2); white-space: nowrap; }
+.dp-card dl { display: grid; gap: 4px; margin: 0; font-size: 13px; }
+.dp-card dl div { display: flex; justify-content: space-between; gap: 10px; }
+.dp-card dt { color: var(--ink-2); } .dp-card dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
+.dp-n { font-size: 12px; color: var(--ink-2); }
+.dp-act { display: flex; margin-top: 10px; }
+.dp-moves { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 4px; font-size: 13px; }
+.dp-moves li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--s1); border: 1px solid var(--line); }
+.dp-moves .nm { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.dp-moves .arr { color: var(--acc-text); } html[dir=rtl] .dp-moves .arr { transform: scaleX(-1); }

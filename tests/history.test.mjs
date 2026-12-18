@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { loadBackend, FOLDER } from './fake-drive.mjs';
+import { findDupes, legacyVehicle } from '../js/vehicles.js';
+import { historyPage } from '../js/history.js';
+
+const { B, Drive, props, root } = loadBackend('ACTIONS, assertVehicle, histFiles, histRead, histAppend, LockService');
+const user = { email: 'owner@example.com', name: 'TEST' };
+const run = (a, req = {}) => B.ACTIONS[a].run(req, user, 'admin');
+const history = () => run('histList').items;
+const latest = (type, kind) => history().filter(h => h.type === type && (!kind || h.kind === kind)).sort((a, b) => b.at.localeCompare(a.at)).find(h => !h.undone);
+const c = run('saveCustomer', { customer: { name: 'ทดสอบ TEST', plate: '99-9999', note: 'before', legacyHidden: 'forged' } });
+assert.equal(c.legacyHidden, '');
+Drive.files[c.id].description = JSON.stringify({ ...JSON.parse(Drive.files[c.id].description), unknown: 'keep', no: 12 });
+run('saveCustomer', { customer: { id: c.id, name: c.name, note: 'after', legacyHidden: 'forged' } });
+let h = history().find(h => h.type === 'customer');
+assert.deepEqual(h.changes, [{ k: 'note', old: 'before', new: 'after' }]);
+assert.equal(h.by, user.email); assert.equal(h.byName, user.name);
+let undo = run('histRestore', { id: h.id });
+assert.equal(JSON.parse(Drive.files[c.id].description).note, 'before');
+assert.equal(JSON.parse(Drive.files[c.id].description).unknown, 'keep');
+assert.equal(JSON.parse(Drive.files[c.id].description).no, 12);
+assert.equal(history().find(x => x.id === h.id).undone, undo.id);
+run('histRestore', { id: undo.id });
+assert.equal(JSON.parse(Drive.files[c.id].description).note, 'after', 'restore itself is reversible');
+run('saveCustomer', { customer: { id: c.id, name: c.name, note: 'one' } });
+h = history().find(h => h.changes.some(c => c.new === 'one'));
+run('saveCustomer', { customer: { id: c.id, name: c.name, note: 'two' } });
+const before = JSON.stringify(Drive.files);
+assert.deepEqual(run('histRestore', { id: h.id }).conflict, [{ k: 'note', old: 'after', new: 'one', current: 'two' }]);
+assert.equal(JSON.stringify(Drive.files), before, 'conflict changes nothing');
+run('histRestore', { id: h.id, pick: { note: 'old' } });
+assert.equal(JSON.parse(Drive.files[c.id].description).note, 'after');
+
+const v = run('saveVehicle', { fromLegacy: true, vehicle: { customerId: c.id, plate: '99-9999', policyStart: '2026-11-01' } });
+assert.equal(JSON.parse(Drive.files[c.id].description).legacyHidden, v.id);
+assert.equal(legacyVehicle({ ...c, legacyHidden: v.id }), null);
+const f = run('upload', { data: 'VEVTVA==', meta: { name: 'TEST.pdf', customerId: c.id, vehicleId: v.id, slot: '5.1', note: 'original' } });
+const snap = structuredClone(Drive.files);
+assert.throws(() => run('saveVehicle', { vehicle: { id: v.id, plate: '99-9998', policyStart: '2026-12-01' } }), e => e.code === 'plate_confirm' && e.extra.old === '99-9999' && e.extra.new === '99-9998');
+assert.deepEqual(Drive.files, snap);
+const edited = run('saveVehicle', { confirmPlate: true, vehicle: { id: v.id, plate: '99-9998', policyStart: '2026-12-01' } });
+assert.deepEqual(edited.monthMove, { from: '2026-11', to: '2026-12' });
+assert.equal(edited.id, v.id); assert.deepEqual(Drive.files[f.id], snap[f.id]);
+h = history().find(h => h.type === 'vehicle' && h.kind === 'edit');
+undo = run('histRestore', { id: h.id });
+assert.equal(Drive.files[v.id].name, '99-9999'); assert.equal(Drive.files[f.id].name, 'TEST.pdf');
+run('histRestore', { id: undo.id });
+const oldMonth = B.assertVehicle(v.id).month;
+run('vehicleMonthMove', { vehicleId: v.id, ym: '2026-12' });
+h = history().find(h => h.kind === 'month');
+run('histRestore', { id: h.id });
+assert.equal(B.assertVehicle(v.id).month, oldMonth);
+
+run('deleteFile', { id: f.id });
+const fileDelete = Drive.files[f.id].appProperties.delH;
+run('deleteVehicle', { id: v.id });
+assert.throws(() => run('histRestore', { id: fileDelete }), e => e.code === 'parent_deleted' && e.extra.parent.type === 'vehicle' && e.extra.parent.histId === Drive.files[v.id].appProperties.delH);
+run('histRestore', { id: Drive.files[v.id].appProperties.delH });
+run('histRestore', { id: fileDelete });
+assert.equal(Drive.files[f.id].appProperties.del, undefined);
+
+// File edits preserve description history while restoring only changed user fields.
+Drive.files[f.id].description = 'original\n\nOriginal file name: TEST-original.pdf';
+run('updateFile', { file: { id: f.id, name: 'TEST-renamed.pdf', note: 'updated', type: 'policy', expiry: '2027-12-01', ptype: 'nonmotor', nmtype: 'fire' } });
+const fileEdit = history().find(h => h.type === 'file' && h.kind === 'edit');
+assert.ok(fileEdit.changes.some(c => c.k === 'ptype' && c.new === 'nonmotor'));
+run('histRestore', { id: fileEdit.id });
+assert.equal(Drive.files[f.id].name, 'TEST.pdf');
+assert.equal(Drive.files[f.id].description, 'original\n\nOriginal file name: TEST-original.pdf');
+
+// Parent customer errors also report the history entry needed to restore it.
+run('deleteVehicle', { id: v.id });
+const deletedVehicle = Drive.files[v.id].appProperties.delH;
+run('deleteCustomer', { id: c.id });
+assert.throws(() => run('histRestore', { id: deletedVehicle }), e => e.code === 'parent_deleted' && e.extra.parent.type === 'customer' && e.extra.parent.id === c.id);
+run('histRestore', { id: Drive.files[c.id].appProperties.delH });
+run('histRestore', { id: deletedVehicle });
+
+const v2 = run('saveVehicle', { vehicle: { customerId: c.id, plate: '99-9999', ym: '2026-10' } });
+const fileBefore = structuredClone(Drive.files[f.id]);
+const merged = run('vehMerge', { fromId: v.id, toId: v2.id, fileIds: [f.id], deleteFrom: true });
+assert.equal(merged.deleted, true);
+assert.equal(Drive.files[f.id].parents[0], v2.folders['5.1']);
+assert.equal(Drive.files[f.id].name, fileBefore.name); assert.equal(Drive.files[f.id].description, fileBefore.description);
+undo = run('histRestore', { id: merged.id });
+assert.equal(Drive.files[f.id].parents[0], fileBefore.parents[0]);
+assert.equal(Drive.files[v.id].appProperties.del, undefined);
+run('histRestore', { id: undo.id });
+assert.equal(Drive.files[f.id].parents[0], v2.folders['5.1']);
+assert.equal(Drive.files[v.id].appProperties.del, '1');
+const changedMerge = run('histRestore', { id: history().find(h => h.undoOf === undo.id).id });
+assert.ok(changedMerge.id);
+const m2 = run('vehMerge', { fromId: v.id, toId: v2.id, fileIds: [f.id], deleteFrom: false });
+run('moveFile', { id: f.id, vehicleId: v2.id, slot: '2' });
+assert.ok(run('histRestore', { id: m2.id }).conflict.length);
+assert.ok(run('histRestore', { id: m2.id, pick: { parent: 'old' } }).conflict.length, 'a changed move cannot be forced');
+
+const legacy = run('saveCustomer', { customer: { name: 'บริษัท ทดสอบ จำกัด', plate: '99-9999' } });
+run('deleteVehicle', { id: 'L:' + legacy.id });
+h = history().find(h => h.target.id === 'L:' + legacy.id);
+run('histRestore', { id: h.id });
+assert.equal(JSON.parse(Drive.files[legacy.id].description).legacyHidden, '');
+Drive.files[legacy.id].description = 'unstructured TEST note';
+run('saveVehicle', { fromLegacy: true, vehicle: { customerId: legacy.id, plate: '99-9999', ym: '2026-12' } });
+assert.equal(Drive.files[legacy.id].description, 'unstructured TEST note');
+assert.equal(findDupes([{ id: 'c', plate: '99-9999', policyStart: '2026-12-01' }], [{ id: 'v1', customerId: 'c', plate: '99 9999', ym: '2026-11' }])[0].items.length, 2);
+assert.equal(findDupes([{ id: 'c', legacyHidden: 'v', plate: '99-9999' }], [{ id: 'v', customerId: 'c', plate: '99-9999', ym: '2026-12' }]).length, 0);
+assert.equal(findDupes([{ id: 'c' }, { id: 'd' }], [{ id: 'a', customerId: 'c', plate: '99-9999', ym: '2026-12' }, { id: 'b', customerId: 'd', plate: '99-9999', ym: '2026-12' }]).length, 0);
+
+const entries = Array.from({ length: 151 }, (_, i) => ({ id: String(i).padStart(3, '0'), at: '2026-12-01T00:00:00.000Z', target: { label: 'TEST' }, changes: [], by: 'owner@example.com' }));
+const page = historyPage(entries); assert.equal(page.items.length, 150); assert.equal(historyPage(entries, '', page.more).items.length, 1);
+assert.ok(history().length); assert.equal(B.histFiles().length, 1);
+assert.equal(run('histList', { q: 'TEST' }).items.every(h => JSON.stringify([h.target.label, h.by, h.byName, h.changes]).toLowerCase().includes('test')), true);
+assert.equal(Object.keys(props).some(k => /hist/i.test(k)), false, 'history never uses script properties');
+
+// A real month-file page is bounded, ordered, searchable and resumable, including timestamp ties.
+for (const e of entries) B.histAppend({ ...e, id: 'page-' + e.id, at: '2025-11-01T00:00:00.000Z', kind: 'edit', type: 'file', target: { id: 'test', cid: '', label: 'PAGINATION TEST' }, extra: {}, undoOf: '', undone: '' });
+const firstPage = run('histList', { q: 'PAGINATION TEST' });
+assert.equal(firstPage.items.length, 150);
+assert.equal(run('histList', { q: 'PAGINATION TEST', before: firstPage.more }).items.length, 1);
+assert.equal(B.histFiles().length, 2);
+const pr = Drive.Files.create({ name: 'TEST PRB', mimeType: FOLDER, parents: [root], appProperties: { bimeyar: 'prbroot' } });
+props.PRB_ROOT_ID = pr.id;
+const ins = Drive.Files.create({ name: 'ทดสอบ TEST', mimeType: FOLDER, parents: [pr.id], appProperties: { bimeyar: 'prbins' } });
+const row = Drive.Files.create({ name: 'TEST.pdf', mimeType: 'application/pdf', parents: [ins.id], description: '{"plate":"99-9999","unknown":"keep"}', appProperties: { bimeyar: 'prb', kind: 'prb' } });
+run('prbUpdate', { id: row.id, row: { plate: '99-9998' } });
+const prbEdit = history().find(h => h.type === 'prb' && h.kind === 'edit');
+run('histRestore', { id: prbEdit.id });
+assert.equal(JSON.parse(Drive.files[row.id].description).unknown, 'keep');
+assert.equal(Drive.files[row.id].appProperties.plate, '99-9999');
+const update = Drive.Files.update;
+Drive.Files.update = (res, id, ...args) => { if (Drive.files[id]?.appProperties.bimeyar === 'hist') throw Error('fake log failure'); return update(res, id, ...args); };
+assert.doesNotThrow(() => run('saveCustomer', { customer: { id: c.id, name: c.name, note: 'logging failure TEST' } }));
+Drive.Files.update = update;
+console.log('history: edits, conflicts, undo of undo, deletion, parents, legacy, plate, month and merge checks passed');

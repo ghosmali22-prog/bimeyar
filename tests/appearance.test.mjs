@@ -39,9 +39,9 @@ eq([Object.keys(got), got[c1.id].data.startsWith('data:image/jpeg;base64,')], [[
 /* 3. replace = old photo to the trash (never deleted); remove = trash */
 B.ACTIONS.avatarSet.run({ customerId: c1.id, data: png.toString('base64'), mime: 'image/jpeg' }, ed);   // the bytes decide the type
 const mine = filesOf(av.id).filter(f => f.appProperties.cid === c1.id);
-eq([mine.length, mine.filter(f => f.trashed).length, mine.find(f => !f.trashed).name], [2, 1, c1.id + '.png'], 'replace: old one trashed, new one kept');
+eq([mine.length, mine.filter(f => f.appProperties.del === '1').length, mine.find(f => !f.trashed && f.appProperties.del !== '1').name], [2, 1, c1.id + '.png'], 'replace: old one trashed, new one kept');
 B.ACTIONS.avatarRemove.run({ customerId: c1.id }, ed);
-eq([filesOf(av.id).filter(f => f.appProperties.cid === c1.id && !f.trashed).length, filesOf(av.id).length], [0, 2], 'remove: moved to the trash, nothing deleted');
+eq([filesOf(av.id).filter(f => f.appProperties.cid === c1.id && !f.trashed && f.appProperties.del !== '1').length, filesOf(av.id).length], [0, 2], 'remove: moved to the trash, nothing deleted');
 eq(B.ACTIONS.avatarList.run({}, vw), {}, 'removed photo no longer listed');
 
 /* 4. security */
@@ -58,23 +58,23 @@ eq(code(() => B.ACTIONS.deleteCustomer.run({ id: untagged }, ed)), 'not_found', 
 eq(code(() => B.ACTIONS.upload.run({ data: img, meta: { customerId: untagged, name: 'x.jpg', type: 'other' } }, ed)), 'not_found', 'upload refuses an untagged folder in the root');
 eq(code(() => B.ACTIONS.avatarSet.run({ customerId: c1.id, data: '' }, ed)), 'bad_request', 'empty photo refused');
 const photoId = filesOf(av.id)[0].id;
-eq(code(() => B.ACTIONS.getFile.run({ id: photoId }, vw)), 'not_found', 'customer file tools cannot open photo files');
+eq(code(() => B.ACTIONS.getFile.run({ id: photoId }, vw)), 'deleted', 'customer file tools cannot open deleted photo files');
 
 /* 4b. review fixes: photos of deleted customers, odd ids, one bad file, long email */
 const c3 = B.ACTIONS.saveCustomer.run({ customer: { name: 'ลูกค้า ทดสอบ สาม' } }, ed);
 B.ACTIONS.avatarSet.run({ customerId: c3.id, data: img }, { email: 'x'.repeat(150) + '@example.com' });
-const p3 = filesOf(av.id).find(f => f.appProperties.cid === c3.id && !f.trashed);
+const p3 = filesOf(av.id).find(f => f.appProperties.cid === c3.id && !f.trashed && f.appProperties.del !== '1');
 eq(p3.appProperties.by.length <= 100, true, 'a long email is shortened (Drive property limit)');
 eq(Object.keys(B.ACTIONS.avatarList.run({}, vw)), [c3.id], 'photo listed while the customer exists');
 B.ACTIONS.deleteCustomer.run({ id: c3.id }, ed);
-eq(Drive.files[p3.id].trashed, true, 'deleting a customer moves the photo to the trash too');
+eq([Drive.files[p3.id].trashed, Drive.files[p3.id].appProperties.del], [undefined, undefined], 'customer deletion leaves the photo intact');
 eq(B.ACTIONS.avatarList.run({}, vw), {}, 'no photo of a deleted customer is sent');
 const c4 = B.ACTIONS.saveCustomer.run({ customer: { name: 'ลูกค้า ทดสอบ สี่' } }, ed);
 B.ACTIONS.avatarSet.run({ customerId: c4.id, data: img }, ed);
 Drive.Files.update({ trashed: true }, c4.id);   // customer trashed outside the app
 eq(B.ACTIONS.avatarList.run({}, vw), {}, 'customer trashed elsewhere: photo hidden');
 eq(code(() => B.ACTIONS.avatarRemove.run({ customerId: c4.id }, ed)), 'ok', 'the photo of a trashed customer can still be removed');
-eq(filesOf(av.id).filter(f => f.appProperties.cid === c4.id && !f.trashed).length, 0, 'and it went to the trash');
+eq(filesOf(av.id).filter(f => f.appProperties.cid === c4.id && !f.trashed && f.appProperties.del !== '1').length, 0, 'and it went to the trash');
 eq(B.ACTIONS.avatarGet.run({ cids: ['constructor', '__proto__', 'toString', 'x'] }, vw), {}, 'prototype keys / odd ids give nothing (no crash)');
 eq(code(() => B.ACTIONS.avatarRemove.run({ customerId: '../x' }, ed)), 'bad_request', 'avatarRemove: invalid id refused');
 const c5 = B.ACTIONS.saveCustomer.run({ customer: { name: 'ลูกค้า ทดสอบ ห้า' } }, ed);

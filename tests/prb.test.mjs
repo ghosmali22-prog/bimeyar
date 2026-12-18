@@ -220,7 +220,7 @@ eq(run('prbImport', { items: [{ id: source.id, insured: { name: 'Synthetic' } }]
 delete files[month].trashed;
 rejects(() => run('prbImport', { items: Array(21).fill({}) }), 'bad_request');
 eq(run('prbDelete', { id: copy.id }), true, 'delete success');
-eq(files[copy.id].trashed, true, 'delete is trash only');
+eq(files[copy.id].appProperties.del, '1', 'delete is soft only');
 eq(run('prbImportPlan')[0].imported, '', 'trashed copies excluded');
 eq(run('prbImport', { items: [{ id: source.id, insured: { name: first.insured.name }, row: { barcode: '00456' } }] }).skipped[0].why.startsWith('duplicate:'), true, 'duplicate barcode on import');
 eq(files[source.id], sourceBefore, 'failed import also preserves source');
@@ -275,7 +275,7 @@ eq(files[docs.at(-1).id].trashed, true, 'temporary Doc trashed on conversion err
 
 // Route/ACL regression: deny before invoking any Drive operations.
 props.ACL = JSON.stringify({ 'viewer@example.invalid': 'viewer', 'editor@example.invalid': 'editor' });
-const needs = { prbList: 'viewer', prbGetFile: 'viewer', prbUpload: 'editor', prbUpdate: 'editor', prbShare: 'editor', prbUnshare: 'editor', prbDelete: 'editor', prbDeleteInsured: 'editor', prbInvoice: 'editor', prbSeqReset: 'admin', prbImport: 'admin', prbImportPlan: 'admin' };
+const needs = { prbList: 'viewer', prbGetFile: 'viewer', prbUpload: 'editor', prbUpdate: 'editor', prbShare: 'editor', prbUnshare: 'editor', prbDelete: 'admin', prbDeleteInsured: 'admin', prbInvoice: 'editor', prbSeqReset: 'admin', prbImport: 'admin', prbImportPlan: 'admin' };
 for (const [action, role] of Object.entries(needs)) {
   eq(B.ACTIONS[action].need, role, action + ' role');
   if (role === 'viewer') continue;
@@ -313,7 +313,7 @@ for (const [action, role] of Object.entries(needs)) {
   eq(JSON.parse(f.props.PRB_SEQ), { 2026: 1 }, 'PRB_SEQ kept while live invoice exists');
   // Trash the invoice, then prbSeqReset succeeds and the next invoice number skips the trashed one
   eq(f.run('prbDelete', { id: inv1.id }), true, 'trash prbinv');
-  eq(f.files[inv1.id].trashed, true, 'prbinv marked trashed');
+  eq(f.files[inv1.id].appProperties.del, '1', 'prbinv marked deleted');
   eq(f.run('prbSeqReset'), { ok: true }, 'prbSeqReset succeeds after trashing prbinv');
   eq(f.props.PRB_SEQ, undefined, 'PRB_SEQ property deleted');
   const inv2 = f.run('prbInvoice', { insuredId: insId, rowIds: [rowId], issue: '2026-11-22' });
@@ -323,7 +323,7 @@ for (const [action, role] of Object.entries(needs)) {
   f.run('prbDelete', { id: rowId });
   f.run('prbDelete', { id: inv2.id });
   eq(f.run('prbDeleteInsured', { id: insId }), true, 'prbDeleteInsured trashes empty insured');
-  eq(f.files[insId].trashed, true, 'insured folder marked trashed:true (not removed)');
+  eq(f.files[insId].appProperties.del, '1', 'insured folder soft deleted (not removed)');
   eq(f.run('prbList').insured, [], 'trashed insured excluded from prbList');
 }
 // Stale configured PRB root is never trusted or adopted outside the app.

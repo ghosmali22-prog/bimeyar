@@ -15,7 +15,7 @@ const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('W
 const img = jpeg.toString('base64');
 const all = () => Object.values(Drive.files);
 const mine = email => all().filter(f => f.appProperties.bimeyar === 'bg' && f.appProperties.uh === hash(email));
-const active = email => mine(email).filter(f => !f.trashed);
+const active = email => mine(email).filter(f => !f.trashed && f.appProperties.del !== '1');
 const set = (user = ed, data = img) => B.ACTIONS.bgSet.run({ data }, user);
 const get = (user = ed, req = {}) => B.ACTIONS.bgGet.run(req, user);
 const remove = (user = ed, req = {}) => B.ACTIONS.bgRemove.run(req, user);
@@ -57,11 +57,11 @@ eq(get().data, 'data:image/jpeg;base64,' + img, 'get MIME comes from bytes, not 
 const originalCreate = Drive.Files.create, originalUpdate = Drive.Files.update;
 const events = [];
 Drive.Files.create = (...args) => { const f = originalCreate(...args); events.push(['create', f.id]); return f; };
-Drive.Files.update = (res, id, ...args) => { if (res.trashed) events.push(['trash', id]); return originalUpdate(res, id, ...args); };
+Drive.Files.update = (res, id, ...args) => { if (res.appProperties?.del === '1') events.push(['trash', id]); return originalUpdate(res, id, ...args); };
 const r2 = B.ACTIONS.bgSet.run({ data: webp.toString('base64'), mime: 'image/jpeg' }, ed);
 const second = active(ed.email)[0];
-eq(events, [['create', second.id], ['trash', first.id]], 'new saved before old is trashed');
-eq([mine(ed.email).length, first.trashed, second.name.endsWith('.webp')], [2, true, true], 'replace retains old file in trash and uses bytes for extension');
+eq(events.filter(e => [first.id, second.id].includes(e[1])), [['create', second.id], ['trash', first.id]], 'new saved before old is soft deleted; history is separate');
+eq([mine(ed.email).length, first.appProperties.del === '1', second.name.endsWith('.webp')], [2, true, true], 'replace retains old file in trash and uses bytes for extension');
 eq(get(), { v: r2.v, data: 'data:image/webp;base64,' + webp.toString('base64') }, 'WebP round trip');
 Drive.Files.create = () => { throw new Error('upload failed'); };
 eq(code(() => set()), 'upload failed', 'failed upload propagates');
@@ -70,11 +70,11 @@ Drive.Files.create = originalCreate;
 Drive.Files.update = originalUpdate;
 
 /* Restored duplicate files: newest live one wins; remove trashes every owned file. */
-Drive.Files.update({ trashed: false }, first.id);
+Drive.Files.update({ appProperties: { del: null, delAt: null, delH: null } }, first.id);
 eq(get().v, r2.v, 'newest non-trashed file wins after an older file is restored');
 const totalBeforeRemove = all().length;
 eq(remove(ed, { email: other.email, uh: hash(other.email) }), {}, 'remove returns empty result');
-eq([mine(ed.email).every(f => f.trashed), all().length], [true, totalBeforeRemove], 'remove trashes all own files without deleting anything');
+eq([mine(ed.email).every(f => f.appProperties.del === '1'), all().length], [true, totalBeforeRemove], 'remove trashes all own files without deleting anything');
 eq(get(), {}, 'trashed backgrounds are not read');
 eq(get(other).v, rOther.v, 'remove cannot target another person');
 
@@ -84,7 +84,7 @@ set(viewer); // Uploaded while this person still had editor access.
 const viewerPhoto = active(viewer.email)[0];
 const othersBefore = JSON.stringify(all().filter(f => f.id !== viewerPhoto.id));
 eq(B.ACTIONS.bgRemove.run({ email: other.email, uh: hash(other.email), id: active(other.email)[0].id }, viewer, 'viewer'), {}, 'viewer removes own background despite another identity in request');
-eq(Drive.files[viewerPhoto.id].trashed, true, 'viewer own background moved to trash');
+eq(Drive.files[viewerPhoto.id].appProperties.del, '1', 'viewer own background moved to trash');
 eq(JSON.stringify(all().filter(f => f.id !== viewerPhoto.id)), othersBefore, 'viewer removal never touches another person file or creates folders');
 for (const folder of [app, dir]) {
   eq(code(() => B.ACTIONS.avatarSet.run({ customerId: folder.id, data: img }, ed)), 'not_found', folder.name + ' refused by avatarSet');
@@ -140,8 +140,8 @@ eq(code(() => set(spam)), 'ok', 'new hour allows another write');
 /* Revoking access also trashes backgrounds; cleanup failure must not block revocation. */
 props.ACL = JSON.stringify({ [other.email]: 'editor', [spam.email]: 'editor' });
 B.ACTIONS.aclRemove.run({ email: other.email.toUpperCase() }, { email: 'owner@example.com' });
-eq([mine(other.email).every(f => f.trashed), JSON.parse(props.ACL)[other.email]], [true, undefined], 'aclRemove trashes removed person background and removes access');
-Drive.Files.update = (res, ...args) => { if (res.trashed) throw new Error('Drive unavailable'); return originalUpdate(res, ...args); };
+eq([mine(other.email).every(f => f.appProperties.del === '1'), JSON.parse(props.ACL)[other.email]], [true, undefined], 'aclRemove trashes removed person background and removes access');
+Drive.Files.update = (res, ...args) => { if (res.appProperties?.del === '1') throw new Error('Drive unavailable'); return originalUpdate(res, ...args); };
 eq(code(() => B.ACTIONS.aclRemove.run({ email: spam.email }, { email: 'owner@example.com' })), 'ok', 'background cleanup failure never blocks aclRemove');
 eq(Object.hasOwn(JSON.parse(props.ACL), spam.email), false, 'access revoked despite cleanup failure');
 Drive.Files.update = originalUpdate;
@@ -177,7 +177,7 @@ for (const [bytes, mime] of [[png, 'image/png'], [webp, 'image/webp']]) {
 eq(await another.bgGet(), {}, 'demo background belongs only to this instance');
 eq(await local.bgRemove(), {}, 'demo removal returns empty result');
 eq(await local.bgGet(), {}, 'demo removal clears memory');
-eq(mem.size, 0, 'demo never writes background to localStorage');
+eq(JSON.parse(mem.get('by_appearance_deleted')).length, 2, 'demo retains replaced backgrounds as soft-deleted data');
 
 console.log(fail ? `\n${fail} FAILED, ${pass} passed` : `All ${pass} background tests passed.`);
 process.exit(fail ? 1 : 0);

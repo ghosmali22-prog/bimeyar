@@ -286,7 +286,7 @@ throws(() => B.assertFile(noTag.id), 'a file without the item tag is refused');
 const vt = A.saveVehicle.run({ vehicle: { customerId: c.id, plate: '55-5555', contractDate: '2026-07-01' } }, user);
 const ft = up({ vehicleId: vt.id, slot: '5.4', name: 'slip.jpg', type: 'payment' });
 A.deleteVehicle.run({ id: vt.id });
-eq(Drive.files[vt.id].trashed, true, 'remove vehicle = trash only');
+eq(Drive.files[vt.id].appProperties.del, '1', 'remove vehicle = soft delete only');
 eq(!!Drive.files[ft.id], true, 'its files still exist (in the trash with it)');
 throws(() => B.assertFile(ft.id), 'a file of a trashed vehicle is refused');
 throws(() => B.assertVehicle(vt.id), 'a trashed vehicle is refused');

@@ -61,7 +61,7 @@ eq(prbExpiring([], today).months.map(m => m.n), [0, 0, 0, 0, 0, 0], 'empty chart
 let localRecord = { ...v, unknownOld: 'keep' };
 const request = result => { const r = { result }; queueMicrotask(() => r.onsuccess()); return r; };
 const store = new LocalStore();
-store.s = () => ({ getAll: () => request([localRecord]), put: value => { localRecord = value; return request(value.id); } });
+store.s = name => ({ get: id => request(name === 'customers' ? { id, name: '????? TEST' } : localRecord), getAll: () => request([localRecord]), put: value => { localRecord = value; return request(value.id); } });
 await store.saveVehicle({ id: v.id, note: 'Test' });
 eq(['payDays', 'paid', 'paidDate'].some(k => k in localRecord), false, 'local no defaults written');
 await store.saveVehicle({ id: v.id, payDays: '45', paid: '1', paidDate: today });
