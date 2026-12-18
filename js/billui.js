@@ -4,7 +4,9 @@ import { toSatang, fmt, billTotals, instPlan, instBill, instNo, dueDefault, isCo
 import { DEF_SETTINGS } from './billset.js';
 import { loadBillSettings, addInsurer } from './billsetui.js';
 import { prepare } from './ai.js';
-import { billFromAi, policyFiles } from './billai.js';
+import { billFromAi } from './billai.js';
+import { pickGroups, rowFor, suggestPicks, readPlan, folderTitle, readable } from './billpick.js';
+import { FOLDERS, CSLOTS } from './config.js';
 import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
 import { isoToday } from './dates.js';
@@ -35,8 +37,10 @@ const rowOf = v => ({ vehicleId: v.id, plate: plateShort(v.plate, v.province), p
 const newReq = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
 /** A bill saved before: its own data, bank, wording and layout (an old bill keeps its look). */
+const paying = new Map();   // v5.7: bill id -> its running "paid" save (a reopened bill waits for it)
 export async function openSavedBill(id) {
   const store = x.store(), my = ++opening;
+  await paying.get(id)?.catch(() => { });
   const [rec, setOk, lays] = await Promise.all([store.billGet(id), loadBillSettings().then(s => { SET = s; return true; }, () => { SET = null; return false; }), loadLayouts()]);
   if (x.store() !== store || my !== opening) return;
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
@@ -58,7 +62,7 @@ export async function openBill(c, vid = '') {
   if (x.store() !== store || my !== opening) return;   // signed out, or another bill was opened meanwhile
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
   stopEditor(); startEditor(lays, null, () => preview());
-  const s = set(), vs = x.vehicles(c.id), v = vs.find(i => i.id === vid) || vs[0], issue = isoToday();
+  const s = set(), vs = x.vehicles(c.id), v = vs.find(i => i.id === vid) || (vid && x.allVehicles?.(c.id).find(i => i.id === vid)) || vs[0], issue = isoToday();   // v5.7: an older month's card opens ITS vehicle
   const ins = insurerOf(v?.insurer, s.insurers);
   B = { tab: 'edit', view: 'main', err: '', id: '', no: '', reqId: newReq(), ex: { open: false, done: [] }, paid: {}, d: {
     customerId: c.id, company: isCompanyName(c.name), issue, due: dueDefault(issue, s.creditDays), dueTyped: false, vatRate: s.vatRate,
@@ -101,27 +105,29 @@ function payHtml(c) {
     const on = p[key];
     return `<div class="bl-paid${on ? ' on' : ''}"><span class="bl-paid-l"><b>${label}</b><small>${[due ? `${t('inv.due')} <bdi>${x.fmtDay(due)}</bdi>` : '', on ? t('bill.paidOn', { d: `<bdi>${x.fmtDay(on)}</bdi>` }) : ''].filter(Boolean).join(' · ')}</small></span>
       ${amount != null ? `<span class="bl-paid-a">${fmt(amount)}</span>` : ''}
-      ${edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.unpaid')}</button>`
+      ${B.payBusy === key ? `<span class="bl-saving" role="status"><span class="spin sm"></span>${t('bill.paySaving')}</span>` : edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.undoPaid')}</button>`
         : `<button type="button" class="btn ghost sm bl-mark" data-act="bl-paid" data-k="${key}" data-v="1">${x.icon('check', 15)}<span>${t('inv.markPaid')}</span></button>`) : on ? x.icon('check', 17) : ''}</div>`;
   };
   const list = c.err ? [] : c.plan.list;
   const rows = d.n > 1 && !p.main ? list.map((l, i) => row(String(i + 1), `${t('bill.instK', { k: i + 1, n: d.n })}`, l.pay, l.due)).join('')
     : row('main', t('bill.whole'), c.err ? null : c.totals.payable, d.n > 1 ? '' : d.due);
-  const all = d.n > 1 && edit && !p.main && st !== 'paid' ? `<button type="button" class="btn ghost sm block" data-act="bl-paid" data-k="main" data-v="1">${t('bill.allPaid')}</button>` : '';
-  return `<fieldset class="fgroup bl-pay" id="blPayBox"><legend>${t('bill.payState')} <em class="pill st ${STATUS_CLS[st]}">${t('is.' + st)}</em></legend>${rows}${all}</fieldset>`;
+  const all = d.n > 1 && B.payBusy === 'main' && !p.main ? `<p class="bl-saving" role="status"><span class="spin sm"></span>${t('bill.paySaving')}</p>` : d.n > 1 && edit && !p.main && st !== 'paid' ? `<button type="button" class="btn ghost sm block" data-act="bl-paid" data-k="main" data-v="1">${t('bill.allPaid')}</button>` : '';
+  return `<fieldset class="fgroup bl-pay" id="blPayBox"><legend>${t('bill.payState')} <em class="pill st ${STATUS_CLS[st]}">${t('is.' + st)}</em>${B.payBusy ? ' <span class="spin sm" aria-hidden="true"></span>' : ''}</legend>${rows}${all}</fieldset>`;
 }
 async function setPaid(key, on) {
   if (!B?.id || B.payBusy || !x.canEdit?.()) return;
   const me = B, store = x.store(), date = on ? isoToday() : '';
   const send = { [key]: date };
   if (key === 'main' && !on) for (let k = 1; k <= me.d.n; k++) if (me.paid[k]) send[k] = '';   // "not paid" on the whole bill clears every part
-  me.payBusy = true; paintPay();
+  me.payBusy = key; paintPay();   // v5.7: the clicked row shows "Saving…" until Apps Script answers (a few seconds)
   try {
-    await store.billStatus(me.id, send);
-    if (B !== me) return;
+    const run = store.billStatus(me.id, send);
+    paying.set(me.id, run);
+    try { await run; } finally { if (paying.get(me.id) === run) paying.delete(me.id); }
     me.paid = { ...me.paid, ...send };
+    if (x.store() === store) x.changed?.();   // lists refresh even if the sheet was closed meanwhile
+    if (B !== me) return;
     x.toast(x.t(on ? 'bill.paidDone' : 'bill.unpaidDone'));
-    x.changed?.();
   } catch (er) { if (B === me) x.toast(x.t('bill.paidErr', { e: er.message || er.code || '' }), 'err'); }
   finally { if (B === me) { me.payBusy = false; paintPay(); } }
 }
@@ -146,27 +152,134 @@ function rowCard(r, i, c) {
 function aiRowHtml(i) {
   const t = x.t, busy = B.aiBusy === i, marked = [...(B.ai || [])].some(p => p.startsWith(`rows.${i}.`));
   if (!x.canEdit?.() || !x.store()?.billAiRead) return '';
-  const files = policyFiles(x.files?.() || [], B.d.customerId, B.d.rows[i].vehicleId);
-  const selected = B.policy?.[i] || files[0]?.id;
   return `<div class="bl-airead">${marked ? `<p class="note">${x.icon('sparkle', 15)}<span>${t('bill.aiCheck')}</span></p>` : ''}
-    ${files.length ? `<label class="fld"><span class="fl">${t('bill.savedPolicy')}</span><select data-bl-policy="${i}" ${B.aiBusy != null ? 'disabled' : ''}>${files.map(f => `<option value="${x.esc(f.id)}" ${f.id === selected ? 'selected' : ''}>${x.esc(f.vslot + ' · ' + f.name)}</option>`).join('')}</select></label><button type="button" class="btn ghost sm" data-act="bl-ai-drive" data-i="${i}" ${B.aiBusy != null ? 'disabled' : ''}>${t('bill.readSaved')}</button>` : ''}
-    <label class="btn ghost sm bl-aibtn${busy ? ' busy' : ''}"${B.aiBusy != null ? ' aria-disabled="true"' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('sparkle', 15)}<span>${t(busy ? 'bill.aiBusy' : 'bill.aiRead')}</span>
-      <input type="file" accept="application/pdf,image/*" multiple data-bl-ai="${i}" class="sr-only" ${B.aiBusy != null ? 'disabled' : ''}></label></div>`;
+    <label class="btn ghost sm bl-aibtn${busy ? ' busy' : ''}"${B.aiBusy != null ? ' aria-disabled="true"' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('upload', 15)}<span>${t(busy ? 'bill.aiBusy' : 'bill.aiUpload')}</span>
+      <input type="file" accept="application/pdf,image/*" multiple data-bl-ai="${i}" class="sr-only" ${B.aiBusy != null || B.pickBusy ? 'disabled' : ''}></label></div>`;
 }
-async function aiRead(i, files, savedId = '') {
-  if (!B || B.aiBusy != null || (!files.length && !savedId) || !B.d.rows[i]) return;
+
+/* ---------- v5.7 choose the policy from the customer's saved files (grouped by vehicle and folder, preview) ---------- */
+const MAX_PER_ROW = 8;   // billAiRead reads at most 8 files per request
+function pickVehicles() { return x.allVehicles?.(B.d.customerId) || []; }
+function pickRow(id) {
+  const P = B.pick, f = (x.files?.() || []).find(z => z.id === id);
+  if (Object.prototype.hasOwnProperty.call(P.rowOf, id)) return P.rowOf[id];
+  return f ? rowFor(f, B.d.rows, pickVehicles()) : -1;
+}
+function pickOpen() {
+  if (!B.pick) {
+    const sug = suggestPicks(x.files?.() || [], B.d.rows, pickVehicles(), B.d.customerId);
+    B.pick = { open: true, ids: new Set(Object.keys(sug)), rowOf: { ...sug }, thumbs: {} };   // a suggestion keeps the row it was made for
+  } else B.pick.open = true;
+  paintPick();
+}
+/** a row's name in the "For vehicle" list: plate + month (two records of one plate stay apart) */
+function rowName(row, k) {
+  const v = pickVehicles().find(i => i.id === row.vehicleId);
+  return [row.plate || x.t('bill.row') + ' ' + (k + 1), v?.ym ? x.ymText(v.ym) : ''].filter(Boolean).join(' · ');
+}
+function pickTile(f, rows) {
+  const t = x.t, P = B.pick, on = P.ids.has(f.id), r = on ? pickRow(f.id) : -1, url = P.thumbs[f.id] || f.thumb;
+  const img = f.mime && /^image\//.test(f.mime) || /\.(jpe?g|png|webp)$/i.test(f.name || '');
+  const thumb = url ? `<img src="${x.esc(url)}" alt="" loading="lazy">` : x.icon(img ? 'image' : 'file', 22);
+  const when = (f.createdAt || f.at || '').slice(0, 10);
+  return `<div class="bl-tile${on ? ' on' : ''}${on && r < 0 ? ' need' : ''}" data-id="${x.esc(f.id)}">
+    <label class="bl-tile-main"><input type="checkbox" data-bl-pick="${x.esc(f.id)}" ${on ? 'checked' : ''} ${B.aiBusy != null || B.pickBusy ? 'disabled' : ''}>
+      <span class="bl-thumb">${thumb}</span>
+      <span class="bl-tt"><span class="bl-tname" dir="auto">${x.esc(f.name)}</span>${when ? `<small>${x.esc(x.fmtDay(when))}</small>` : ''}</span></label>
+    <button type="button" class="icon-btn sm bl-tview" data-act="bl-pick-view" data-id="${x.esc(f.id)}" title="${t('bill.pickView')}" aria-label="${t('bill.pickView')}">${x.icon('eye', 16)}</button>
+    ${on && (rows.length > 1 || r < 0) ? `<label class="fld bl-trow"><span class="fl">${t('bill.pickFor')}</span><select data-bl-pick-row="${x.esc(f.id)}" ${B.aiBusy != null || B.pickBusy ? 'disabled' : ''}>
+      <option value="-1" ${r < 0 ? 'selected' : ''}>${t('bill.pickChoose')}</option>${rows.map((row, k) => `<option value="${k}" ${k === r ? 'selected' : ''}>${x.esc(rowName(row, k))}</option>`).join('')}</select></label>` : ''}
+  </div>`;
+}
+function pickHtml() {
+  const t = x.t;
+  if (!x.canEdit?.() || !x.store()?.billAiRead) return '';
+  const P = B.pick, rows = B.d.rows;
+  if (!P?.open) {
+    const n = (x.files?.() || []).filter(f => f.customerId === B.d.customerId).length;
+    return `<div class="bl-pick" id="blPick"><div class="bl-pick-h">${x.icon('sparkle', 18)}<div><b>${t('bill.pickTitle')}</b><small>${t('bill.pickSub')}</small></div>
+      <button type="button" class="btn primary sm" data-act="bl-pick-open" ${B.aiBusy != null || !n ? 'disabled' : ''}>${x.icon('folder', 15)}<span>${t('bill.pickOpen')}</span></button></div>
+      ${n ? '' : `<p class="muted">${t('bill.pickNone')}</p>`}</div>`;
+  }
+  const groups = pickGroups(x.files?.() || [], pickVehicles(), B.d.customerId), lists = { folders: FOLDERS, cslots: CSLOTS };
+  const gTitle = g => g.kind === 'vehicle' ? `<bdi dir="ltr">${x.esc(g.vehicle.plate || '—')}</bdi> · ${x.esc(x.ymText(g.vehicle.ym))}${rows.some(r => r.vehicleId === g.vehicle.id) ? ` <em class="bl-inbill">${t('bill.pickInBill')}</em>` : ''}`
+    : t('bill.pickG.' + g.kind);
+  const plan = readPlan(Object.fromEntries([...P.ids].map(id => [id, pickRow(id)])), rows.length);
+  const n = P.ids.size, busy = B.aiBusy != null || !!B.pickBusy;
+  return `<div class="bl-pick open" id="blPick"><div class="bl-pick-h">${x.icon('sparkle', 18)}<div><b>${t('bill.pickTitle')}</b><small>${t('bill.pickTip')}</small></div>
+      <button type="button" class="icon-btn sm" data-act="bl-pick-close" aria-label="${t('btn.close')}">${x.icon('x', 16)}</button></div>
+    <div class="bl-pick-list">${groups.length ? groups.map(g => `<section class="bl-pg"><h4>${g.kind === 'vehicle' ? x.icon('car', 15) : x.icon('folder', 15)}<span>${gTitle(g)}</span></h4>
+      ${g.folders.map(fd => `<div class="bl-pf"><p class="bl-pf-h">${x.esc(folderTitle(g.kind, fd.slot, lists) || t('bill.pickG.other'))}</p>
+        <div class="bl-tiles">${fd.files.map(f => pickTile(f, rows)).join('')}</div></div>`).join('')}</section>`).join('') : `<p class="muted">${t('bill.pickNone')}</p>`}</div>
+    <div class="bl-pick-f"><span class="muted">${n ? t('bill.pickCount', { n, m: plan.plan.length }) : t('bill.pickZero')}</span><span class="sp"></span>
+      <button type="button" class="btn primary" data-act="bl-pick-read" ${!n || busy ? 'disabled' : ''}>${busy ? '<span class="spin sm"></span>' : x.icon('sparkle', 16)}<span>${t(busy ? 'bill.aiBusy' : 'bill.pickRead')}</span></button></div>
+  </div>`;
+}
+function paintPick() {
+  const el = $('#blPick'); if (!el || !B) return;
+  const top = el.querySelector('.bl-pick-list')?.scrollTop || 0, a = document.activeElement, focus = el.contains(a) ? (a.dataset.blPick ? `[data-bl-pick="${CSS.escape(a.dataset.blPick)}"]` : a.dataset.blPickRow ? `[data-bl-pick-row="${CSS.escape(a.dataset.blPickRow)}"]` : '') : '';
+  el.outerHTML = pickHtml();
+  const list = $('#blPick .bl-pick-list'); if (list) list.scrollTop = top;   // ticking a file keeps the list where it was
+  if (focus) $('#blPick ' + focus)?.focus();
+  pickThumbs();
+}
+/** Thumbnails of the shown tiles (cloud only; this device shows an icon). Memory only, like the app's tiles. */
+const TH_BATCH = 24;   // the cloud store fetches at most 24 new thumbnails per call
+async function pickThumbs() {
+  const me = B; if (!me?.pick?.open || !x.thumbs) return;
+  const ids = [...document.querySelectorAll('#blPick .bl-tile[data-id]')].map(e => e.dataset.id).filter(id => !(id in me.pick.thumbs) && !(x.files?.() || []).find(f => f.id === id)?.thumb);
+  if (!ids.length) return;
+  ids.forEach(id => { me.pick.thumbs[id] = ''; });
+  try {
+    const got = await x.thumbs(ids.slice(0, TH_BATCH)) || {};
+    if (B !== me) return;
+    let any = false;
+    for (const [id, url] of Object.entries(got)) if (url) { me.pick.thumbs[id] = url; any = true; }
+    if (any) for (const [id, url] of Object.entries(got)) {
+      const box = document.querySelector(`#blPick .bl-tile[data-id="${CSS.escape(id)}"] .bl-thumb`);
+      if (box && url) box.innerHTML = `<img src="${x.esc(url)}" alt="" class="fadein">`;
+    }
+    if (ids.length > TH_BATCH) { ids.slice(TH_BATCH).forEach(id => { delete me.pick.thumbs[id]; }); pickThumbs(); }
+  } catch (e) { /* thumbnails are optional */ }
+}
+async function pickRead() {
+  const me = B, P = me?.pick; if (!P || me.aiBusy != null || !P.ids.size) return;
+  const { plan, missing } = readPlan(Object.fromEntries([...P.ids].map(id => [id, pickRow(id)])), me.d.rows.length);
+  if (missing.length) { paintPick(); return x.toast(x.t('bill.pickNeedRow'), 'err'); }
+  if (plan.some(p => p.ids.length > MAX_PER_ROW)) return x.toast(x.t('bill.pickMax', { n: MAX_PER_ROW }), 'err');
+  if (me.ex.busy) return;
+  me.pickBusy = true;   // v5.7: export waits until every row is read (no gap between rows)
+  try {
+    for (const p of plan) {
+      if (B !== me) return;
+      await aiRead(p.row, [], p.ids, true);
+    }
+  } finally { me.pickBusy = false; }
+  if (B === me) { me.pick.open = false; redraw(); }
+}
+async function aiRead(i, files, savedIds = [], fromPick = false) {
+  if (!B || B.aiBusy != null || B.ex.busy || (B.pickBusy && !fromPick) || (!files.length && !savedIds.length) || !B.d.rows[i]) return;
+  if (files.length > MAX_PER_ROW || savedIds.length > MAX_PER_ROW) return x.toast(x.t('bill.pickMax', { n: MAX_PER_ROW }), 'err');   // Apps Script reads at most 8
   const me = B, store = x.store(), s = set();
   me.aiBusy = i; redraw();
   try {
-    if (savedId) {
-      const f = policyFiles(x.files?.() || [], me.d.customerId, me.d.rows[i].vehicleId).find(f => f.id === savedId);
-      if (!f) return;
-      const blob = await store.getBlob(f.id);
-      if (B !== me || x.store() !== store) return;
-      files = [new File([blob], f.name, { type: blob.type || f.mime })];
+    if (savedIds.length) {   // v5.7: files picked from this customer's saved files (downloaded to memory only)
+      files = [];
+      for (const id of savedIds) {
+        const f = (x.files?.() || []).find(z => z.id === id && z.customerId === me.d.customerId && readable(z));   // only this customer's PDFs / photos
+        if (!f) continue;
+        const blob = await store.getBlob(f.id);
+        if (B !== me || x.store() !== store) return;
+        const good = t => /^(application\/pdf|image\/)/.test(t || '');
+        const type = good(f.mime) ? f.mime : good(blob.type) ? blob.type : /\.pdf$/i.test(f.name) ? 'application/pdf' : /\.png$/i.test(f.name) ? 'image/png' : /\.webp$/i.test(f.name) ? 'image/webp' : 'image/jpeg';
+        files.push(new File([blob], f.name, { type }));
+      }
+      if (!files.length) return;
     }
+    const target = me.d.rows[i];
     const res = await store.billAiRead(await prepare(files));
     if (B !== me || x.store() !== store) return;
+    if (me.d.rows[i] !== target) return x.toast(x.t('bill.aiNothing'), 'err');   // the row changed meanwhile: nothing is written
     const { row, insurer, cust, low } = billFromAi(res);
     const d = me.d, keys = Object.keys(row);
     if (!keys.length && !insurer.name) return x.toast(x.t('bill.aiNothing'), 'err');
@@ -231,7 +344,7 @@ function draw() {
       <fieldset class="fgroup"><legend>${t('bill.doc')}</legend><div class="fgrid">${fld(t('inv.issue'), 'issue', d.issue, 'type="date"')}${fld(t('inv.due'), 'due', d.due, 'type="date"')}</div></fieldset>
       <fieldset class="fgroup"><legend>${t('cf.insurer')}</legend>${fld(t('cf.name'), 'insurer.name', d.insurer.name, 'list="blIns"')}<datalist id="blIns">${s.insurers.map(i => `<option value="${x.esc(i.name)}">`).join('')}</datalist>
         <label class="fld${aiCls('insurer.address')}"><span class="fl">${t('cf.address')}</span><textarea data-bl="insurer.address" rows="2">${x.esc(d.insurer.address)}</textarea></label>${fld(t('bill.taxId'), 'insurer.taxId', d.insurer.taxId, 'dir="ltr" inputmode="numeric"')}${newInsHtml()}</fieldset>
-      <fieldset class="fgroup"><legend>${t('bill.rows')} (${d.rows.length})</legend>${d.rows.map((r, i) => rowCard(r, i, c)).join('')}
+      <fieldset class="fgroup"><legend>${t('bill.rows')} (${d.rows.length})</legend>${pickHtml()}${d.rows.map((r, i) => rowCard(r, i, c)).join('')}
         ${free.length ? `<label class="fld"><span class="fl">${t('bill.addVehicle')}</span><select data-bl-add><option value="">—</option>${free.map(v => `<option value="${x.esc(v.id)}">${x.esc(x.vehLabel(v))}</option>`).join('')}</select></label>` : ''}
         <button type="button" class="btn ghost block" data-act="bl-row-add">${x.icon('plus', 17)}<span>${t('bill.addRow')}</span></button></fieldset>
       <fieldset class="fgroup"><legend>${t('bill.inst')}</legend>${seg('bl-n', d.n, Array.from({ length: s.maxInst }, (_, i) => [i + 1, i ? i + 1 : t('bill.once')]))}${instForm(c)}</fieldset>
@@ -341,9 +454,11 @@ function onInput(el) {
 }
 async function onChange(el) {
   if (!B) return;
-  if (el.matches?.('[data-bl-policy]')) { (B.policy ||= {})[+el.dataset.blPolicy] = el.value; return; }
+  if (el.matches?.('input[data-bl-pick]')) { const P = B.pick; if (!P) return; const id = el.dataset.blPick; if (el.checked) P.ids.add(id); else { P.ids.delete(id); delete P.rowOf[id]; } paintPick(); return; }
+  if (el.matches?.('select[data-bl-pick-row]')) { if (B.pick) { B.pick.rowOf[el.dataset.blPickRow] = +el.value; paintPick(); } return; }
   if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; aiRead(+el.dataset.blAi, files); return; }
   if (el.matches?.('[data-bl-add]')) {
+    if (B.aiBusy != null || B.pickBusy) { el.value = ''; return x.toast(x.t('bill.aiBusy'), 'err'); }   // v5.7: a late AI answer must land on its own row
     const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
     const a = insurerKey(v.insurer, set().insurers), b = insurerKey(B.d.insurer.name, set().insurers);
     if (a && b && a !== b && !await confirmInsurer()) { el.value = ''; return; }
@@ -374,9 +489,16 @@ function footHtml() {
 }
 function paintFoot() { const f = $('.sheet.bill .sh-actions.foot'); if (f && B) f.innerHTML = footHtml(); }
 /** What is saved: the form as typed; the instalment due dates as shown (the reminders use them), amounts only when typed. */
+/** v5.7: an amount typed with Thai / Persian digits or 3 decimals is saved as the PDF shows it (latin, 2 decimals) */
+function money(v) {
+  try { const s = toSatang(v); return s == null ? '' : fmt(s).replace(/,/g, ''); } catch (e) { return v ?? ''; }
+}
+/** A deep copy: the PDF, both saves and the "saved" mark use the same snapshot, even if the form is edited meanwhile */
 function data() {
-  const c = calc(), inst = B.d.n > 1 ? Array.from({ length: B.d.n }, (_, i) => ({ due: B.d.inst[i]?.due || c.plan?.list[i]?.due || '', pay: B.d.inst[i]?.pay || '' })) : [];
-  return { ...B.d, inst, layouts: allLayouts(), prb: false };
+  const c = calc(), inst = B.d.n > 1 ? Array.from({ length: B.d.n }, (_, i) => ({ due: B.d.inst[i]?.due || c.plan?.list[i]?.due || '', pay: money(B.d.inst[i]?.pay || '') })) : [];
+  const d = JSON.parse(JSON.stringify({ ...B.d, inst, layouts: allLayouts(), prb: false }));
+  for (const r of d.rows || []) for (const k of MONEY) if (k in r) r[k] = money(r[k]);
+  return d;
 }
 const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
 /** The bill at scale 1, off screen (the exports measure it); the editor's marks are not on it. */
@@ -397,12 +519,13 @@ async function logoBytes() {
   const r = { logoPng: new Uint8Array(await blob.arrayBuffer()), logoW: bmp.width, logoH: bmp.height }; bmp.close?.(); return r;
 }
 function fileName(no) {
-  const d = B.d, r = d.rows.find(w => w.vehicleId) || d.rows[0] || {}, v = x.vehicles(d.customerId).find(i => i.id === r.vehicleId);
+  const d = B.d, r = d.rows.find(w => w.vehicleId) || d.rows[0] || {}, v = (x.allVehicles?.(d.customerId) || x.vehicles(d.customerId)).find(i => i.id === r.vehicleId);
   const month = +String(v?.ym || '').slice(5, 7) || +String(d.issue || '').slice(5, 7) || new Date().getMonth() + 1;
   return billName({ plate: r.plate || '', customer: x.customer(d.customerId) || d.cust.name, month, no });
 }
 async function doExport(f) {
   if (!B || B.ex.busy) return;
+  if (B.aiBusy != null || B.pickBusy) return x.toast(x.t('bill.aiBusy'), 'err');   // v5.7: never export while the AI is still filling the form
   if (!exportReady()) return;
   const c = calc(); if (c.err) return x.toast(x.t(c.err), 'err');
   const me = B, store = x.store();
@@ -412,14 +535,14 @@ async function doExport(f) {
     for (const r of me.d.rows) if (r.vehicleId) r.vehicleId = await x.realVid(r.vehicleId, me.d.customerId);   // the PDF goes into a real vehicle folder 4
     if (B !== me) return;
     if (!B.no) { const r = await store.billSave({ reqId: B.reqId, bill: data(), view: 'main', name: '', pdf: '' }); if (B !== me) return; B.id = r.id; B.no = r.no; }
-    const vm = viewModel(calc()), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);
+    const vm = viewModel(calc()), saved = data(), mark = sig(), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);   // PDF, record and "saved" mark: one snapshot
     off = await renderOff(vm);
     const ex = await import('./billexport.js');
-    const pdf = await ex.exportPdf(off.list, { title: vm.no }), saved = data();
+    const pdf = await ex.exportPdf(off.list, { title: vm.no });
     if (B !== me) return;   // closed or another bill opened meanwhile: nothing is saved from a stale screen
     try {
       await store.billSave({ id: me.id, reqId: me.reqId, bill: saved, view, name, pdf: await b64(pdf.blob) });
-      if (B === me) B.sig = sig();
+      if (B === me) B.sig = mark;   // edits made during the export stay marked as not saved
       x.toast(x.t(store.kind === 'local' ? 'bill.saved' : 'bill.savedPdf', { no: '⁦' + vm.no + '⁩' }));   // toast escapes; LTR isolate for the number
     } catch (er) { x.toast(x.t('bill.saveErr', { e: er.message || er.code || '' }), 'err'); }   // the download still works
     if (pdf.mode === 'image') x.toast(x.t('bill.pdfImage'));
@@ -443,11 +566,15 @@ function exportReady() {
   } catch (e) { x.toast(x.t(e.key || 'bill.badAmount'), 'err'); return false; }
 }
 const ACTS = {
-  'bl-ai-drive'(el) {
-    const i = +el.dataset.i, files = policyFiles(x.files?.() || [], B.d.customerId, B.d.rows[i]?.vehicleId);
-    return aiRead(i, [], B.policy?.[i] || files[0]?.id || '');
+  'bl-pick-open'() { if (B && B.aiBusy == null) pickOpen(); },
+  'bl-pick-close'() { if (B?.pick) { B.pick.open = false; paintPick(); } },
+  'bl-pick-read'() { return pickRead(); },
+  'bl-pick-view'(el) {   // preview in the full-screen viewer (memory only); the picked files of this customer, in list order
+    const list = [...document.querySelectorAll('#blPick .bl-tile[data-id]')].map(e => (x.files?.() || []).find(f => f.id === e.dataset.id)).filter(Boolean);
+    const i = list.findIndex(f => f.id === el.dataset.id);
+    if (i >= 0) x.preview?.(list, i);
   },
-  'bl-ex'() { if (B && exportReady()) { B.ex.open = true; paintFoot(); } },
+  'bl-ex'() { if (!B) return; if (B.aiBusy != null || B.pickBusy) return x.toast(x.t('bill.aiBusy'), 'err'); if (exportReady()) { B.ex.open = true; paintFoot(); } },
   'bl-ex-go'(el) { return doExport(el.dataset.f); },
   'bl-tab'(el) { B.tab = el.dataset.v; draw(); },
   'bl-co'(el) { B.d.company = el.dataset.v === '1'; redraw(); },
@@ -455,9 +582,18 @@ const ACTS = {
   'bl-view'(el) { B.view = el.dataset.v; redraw(); },
   'bl-row-add'() { B.d.rows.push(rowOf({ id: '', plate: '' })); redraw(); },
   'bl-row-del'(el) {
-    if (B.d.rows.length < 2 || B.aiBusy != null) return;
-    B.d.rows.splice(+el.dataset.i, 1);
-    B.policy = {}; // indices changed; preselect each vehicle's newest file again
+    if (B.d.rows.length < 2 || B.aiBusy != null || B.pickBusy) return;
+    const del = +el.dataset.i;
+    if (B.pick) {   // v5.7: files picked for the deleted row are unticked; the others stay on their (renumbered) rows
+      const rowOf = {};
+      for (const id of [...B.pick.ids]) {
+        const r = pickRow(id);
+        if (r === del) B.pick.ids.delete(id);
+        else rowOf[id] = r < 0 ? -1 : r > del ? r - 1 : r;   // "choose…" stays "choose…"
+      }
+      B.pick.rowOf = rowOf;
+    }
+    B.d.rows.splice(del, 1);
     for (const p of [...(B.ai || [])]) if (p.startsWith('rows.')) { B.ai.delete(p); B.aiLow?.delete(p); }   // row numbers moved
     redraw();
   },

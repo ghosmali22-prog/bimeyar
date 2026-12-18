@@ -195,3 +195,41 @@
   .bl-scroll { overflow: visible; padding: 0; scrollbar-gutter: auto; }
   .bl-cols[data-tab=edit] .bl-pv, .bl-cols[data-tab=pv] .bl-form { display: none; }
 }
+
+/* v5.7 policy from saved files (bill form). App tokens only; plain surfaces (never data-glass inside a sheet). */
+.bl-pick { border: 1px solid rgba(var(--acc-rgb), .35); background: rgba(var(--acc-rgb), .07); border-radius: var(--r-md); padding: 12px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; }
+.bl-pick-h { display: flex; align-items: center; gap: 10px; }
+.bl-pick-h > .ico { flex: none; color: var(--acc-text); }
+.bl-pick-h > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bl-pick-h b { color: var(--ink); } .bl-pick-h small { color: var(--ink-2); font-size: 12.5px; line-height: 1.4; }
+.bl-pick-list { display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 640px); overflow: auto; padding-inline-end: 2px; overscroll-behavior: contain; }
+.bl-pg h4 { display: flex; align-items: center; gap: 6px; font-size: 14px; margin: 0 0 6px; color: var(--ink); }
+.bl-pg h4 .ico { color: var(--ink-2); flex: none; }
+.bl-inbill { font-style: normal; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: var(--r-pill); background: rgba(var(--acc-rgb), .18); color: var(--acc-text); }
+.bl-pf + .bl-pf { margin-top: 8px; }
+.bl-pf-h { font-size: 12px; color: var(--ink-2); margin: 0 0 6px; }
+.bl-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px; }
+.bl-tile { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; padding: 8px 8px 8px 10px; border-radius: var(--r-sm); background: var(--s1); border: 1.5px solid var(--line); }
+.bl-tile.on { border-color: rgba(var(--acc-rgb), .75); background: rgba(var(--acc-rgb), .1); }
+.bl-tile.need { border-color: var(--warn-line); background: var(--warn-soft); }
+.form .bl-tile-main { display: flex; flex-direction: row; align-items: center; gap: 10px; min-width: 0; cursor: pointer; margin: 0; }
+.bl-tile-main input { flex: none; width: 20px; height: 20px; accent-color: var(--acc); margin: 0; }
+.bl-thumb { flex: none; width: 48px; height: 48px; border-radius: 10px; background: var(--s2); display: grid; place-items: center; overflow: hidden; color: var(--ink-2); }
+.bl-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.bl-tt { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bl-tname { font-size: 13px; line-height: 1.35; color: var(--ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bl-tt small { font-size: 11.5px; color: var(--ink-2); }
+.form .bl-trow { grid-column: 1 / -1; margin: 0; display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.bl-trow .fl { flex: none; margin: 0; } .bl-trow select { flex: 1; min-height: 36px; font-size: 14px; }
+.bl-pick-f { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 10px; }
+@media (max-width: 900px) {
+  .bl-tiles { grid-template-columns: minmax(0, 1fr); }
+  .bl-pick-list { max-height: none; }
+  .bl-tview { width: 44px; height: 44px; }
+  .bl-tile { min-height: 64px; }
+  .bl-trow select { min-height: 44px; font-size: 16px; }
+  .bl-pick-f .btn { flex: 1; min-height: 44px; }
+  .bl-pick-h .btn { min-height: 44px; }
+}
+
+.bl-saving { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--ink-2); }

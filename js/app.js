@@ -1109,7 +1109,11 @@ async function cnoErr(e) {
 
 function caseFile(c, mine) {
   const m = S.exp[c.id] || { st: 'none' };
-  const invs = S.invoices.filter(i => i.customerId === c.id);
+  // v5.7: the customer's v5.5 bills (BL-…) are listed too; they load once, then the panel draws again
+  if (!S.bills) loadBills();
+  const bills = custBillList(c.id).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)))
+    .map(b => ({ id: b.id, bill: true, no: b.no, issue: b.issue, status: b.status || 'unpaid', t: { total: (+b.payable || 0) / 100 } }));
+  const invs = bills.concat(S.invoices.filter(i => i.customerId === c.id));
   const custRows = infoRows(c, FIELD_GROUPS.customer.filter(k => k !== 'name'));
   const all = vehOf(c), months = [...byMonth(all).keys()];
   const oldFiles = mine.filter(f => !f.vslot && !f.cslot);
@@ -1166,7 +1170,7 @@ function caseFile(c, mine) {
         <section class="dsec">
           <header class="dsec-h"><span class="fico">${icon('invoice', 16)}</span><div><b>${t('inv.title')}</b></div><em class="cnt">${num(invs.length)}</em>
             ${!['nonmotor', 'prb'].includes(S.view) ? `<button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button>` : ''}</header>
-          <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="open-invoice" data-id="${esc(inv.id)}">
+          <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="${inv.bill ? 'open-bill' : 'open-invoice'}" data-id="${esc(inv.id)}">
             <span class="cmain"><b dir="ltr">${esc(inv.no)}</b><small>${fmtDay(inv.issue)}${inv.veh?.plate ? ` · <bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''}</small></span><b class="amt">${baht(inv.t?.total || 0)}</b>${invPillDark(inv.status)}</button>`).join('') : `<p class="none">${t('inv.noneHere')}</p>`}</div>
         </section>
       </div>`;
@@ -1454,12 +1458,31 @@ function drawInv() {
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
 }
 /** v5.5 bills (BL-…): summaries only; an older backend without billList simply shows none */
-let billsBusy = false;
-function loadBills() {
-  const store = S.store; if (billsBusy || !store?.billList) return;
-  billsBusy = true;
-  store.billList().then(r => { if (S.store === store) S.bills = r?.bills || []; }, () => { if (S.store === store) S.bills = []; })
-    .finally(() => { billsBusy = false; if (S.view === 'inv' && S.store === store) drawInv(); });
+/* v5.7: one request per store; a change (force) starts a new one and any older answer is ignored */
+let billsGen = 0, billsReq = null;
+function loadBills(force = false) {
+  const store = S.store; if (!store?.billList) return;
+  if (!force && billsReq && billsReq.store === store) return;   // a redraw while loading reuses the running request
+  const gen = ++billsGen; billsReq = { store, gen };
+  store.billList().then(r => r?.bills || [], () => []).then(list => {
+    if (gen !== billsGen || S.store !== store) return;
+    billsReq = null; S.bills = list; S.custBills = {};
+    if (S.view === 'inv') drawInv(); else if (hasPanel() && S.sel) drawPanel(false);
+  });
+}
+/** the customer panel's bills: the shared list, or (when it is cut at 500) this customer's own list */
+const BILLS_CAP = 500;
+function custBillList(cid) {
+  if (!S.bills) return [];
+  if (S.bills.length < BILLS_CAP) return S.bills.filter(b => b.cid === cid);
+  S.custBills ||= {};
+  const shared = S.bills.filter(b => b.cid === cid);
+  if (!S.custBills[cid] && S.store?.billList) {
+    const store = S.store, box = S.custBills; box[cid] = 'loading';
+    store.billList(cid).then(r => { if (S.store === store && S.custBills === box) { box[cid] = r?.bills || []; if (hasPanel() && S.sel === cid) drawPanel(false); } },
+      () => { if (S.custBills === box) delete box[cid]; });   // an error: the shared copy is shown, the next draw asks again
+  }
+  return Array.isArray(S.custBills[cid]) ? S.custBills[cid] : shared;
 }
 /** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
 function placeInvPill(bar) {
@@ -3854,9 +3877,18 @@ const ACT = {
 };
 // v5.5 bills (invoice v2): Motor creation is handled by js/billui.js.
 Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () => S.store, vehicles: cid => latestOf(vehOf(cust(cid))), onClose: f => { sheetClose = f; },
-  files: () => S.files, confirm: confirmBox,
-  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
-  realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
+  files: () => S.files, confirm: confirmBox, ymText,
+  // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
+  allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids).then(r => { for (const [id, url] of Object.entries(r || {})) { const f = url && S.files.find(z => z.id === id); if (f) f.thumb = url; } return r; }) : Promise.resolve({}),
+  preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id) }); },
+  customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
+  realVid: async (vid, cid) => {
+    if (!String(vid).startsWith('L:')) return vid;
+    const r = await realVehicle(vehById(vid), cid), c = cust(cid);
+    if (c && !c.legacyHidden) c.legacyHidden = r.id;   // v5.7: vehicle #1 is now this record (the backend set the same marker)
+    if (r?.id && !S.vehicles.some(v => v.id === r.id)) S.vehicles.push(r);
+    return r.id;
+  },
   }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
     owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
