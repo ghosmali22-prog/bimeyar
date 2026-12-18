@@ -1458,12 +1458,17 @@ function drawInv() {
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
 }
 /** v5.5 bills (BL-…): summaries only; an older backend without billList simply shows none */
-let billsBusy = false;
+let billsBusy = false, billsAgain = false;
 function loadBills() {
-  const store = S.store; if (billsBusy || !store?.billList) return;
-  billsBusy = true;
-  store.billList().then(r => { if (S.store === store) S.bills = r?.bills || []; }, () => { if (S.store === store) S.bills = []; })
-    .finally(() => { billsBusy = false; if (S.store !== store) return; if (S.view === 'inv') drawInv(); else if (hasPanel() && S.sel) drawPanel(false); });
+  const store = S.store; if (!store?.billList) return;
+  if (billsBusy) { billsAgain = true; return; }   // v5.7: a change during a load asks again (a stale answer is never kept)
+  billsBusy = true; billsAgain = false;
+  store.billList().then(r => { if (S.store === store && !billsAgain) S.bills = r?.bills || []; }, () => { if (S.store === store && !billsAgain) S.bills = []; })
+    .finally(() => {
+      billsBusy = false; if (S.store !== store) return;
+      if (billsAgain) return loadBills();
+      if (S.view === 'inv') drawInv(); else if (hasPanel() && S.sel) drawPanel(false);
+    });
 }
 /** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
 function placeInvPill(bar) {

@@ -175,13 +175,21 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.6.2 (PR fix/v5.6.2; backend Version 29 NOT deployed yet)**: second review of v5.6.x (Codex gpt-6.3-astra).
+- **v5.7.0 (PR #39; frontend only, backend stays Version 29)**: `APP_VERSION` 5.7.0, SW cache
+  `bimeyar-v5.7.0`, shell adds `js/billpick.js`. Bill "Policy from saved files": `js/billpick.js` (pure, tested:
+  `readable`, `pickGroups`, `rowFor`, `suggestPicks`, `readPlan`) + picker UI in `js/billui.js` (`pickHtml`, `pickRead`,
+  `aiRead(i, files, savedIds)` only for this customer's readable files). The browser downloads the picked files
+  (`getBlob`, memory only) and sends them to the existing `billAiRead` (max 8 files per vehicle). Context from app.js:
+  `allVehicles` (every month + vehicle #1), `thumbs`, `preview`. Customer panel Invoices box lists `S.bills` of the
+  customer (`loadBills` reloads when a bill changes, never keeps a stale answer). Real test passed on "ทดสอบ TEST"
+  (TEST-BL-2569-0002). **Rollback**: tag **`v5.6.2-stable`** (backend unchanged, Version 29).
+- **v5.6.2 (PR #38 merged 18 Dec 2026; backend Version 29 DEPLOYED 18 Dec 2026 17:34, Code.gs from d94787e)**: second review of v5.6.x (Codex gpt-6.3-astra).
   Frontend `APP_VERSION` 5.6.2, SW cache `bimeyar-v5.6.2`. Backend: `unshareUnder` reads every permission page;
   `histApply` calls `unshareUnder` when a restore sets `del='1'`; `shareFile` runs in `withLock`; `saveVehicle` with
   `fromLegacy` refuses (`deleted`) when the customer already has `legacyHidden`. Frontend: `confirmBox` never resumes
   after a lock / sign-out / store change; history paging keeps the `more` cursor string; PRB data reset after a PRB
   restore; merge checks `deleted`. Test `tests/v562.test.mjs`. **Rollback**: tag **`v5.6.1-stable`** + backend **Version 28**.
-- **v5.6.1 (PR fix/v5.6.1; backend Version 28 NOT deployed yet)**: review fixes of v5.6.0. Frontend `APP_VERSION`
+- **v5.6.1 (PR #36 merged 18 Dec 2026; backend Version 28 DEPLOYED 18 Dec 2026 13:19, Code.gs from 55155cb)**: review fixes of v5.6.0. Frontend `APP_VERSION`
   5.6.1, SW cache `bimeyar-v5.6.1`. Backend: the "hidden?" check of `listAll` (`liveWalk` → `liveParent`) loads the app
   folders once per request (`liveIndex`, one listing per tag in `LIVE_TAGS`) after 12 single lookups: the main `list`
   no longer makes one Drive call per folder (test `tests/v561.test.mjs` limits it to 20). New folder tags that can hold
@@ -241,8 +249,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 26** (v5.5.1 optional insurer aliases) live, same `/exec` URL;
-  Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0.
+- **Backend**: Apps Script deployment **Version 29** (v5.6.2) live, same `/exec` URL. Roll back: **Version 28** (v5.6.1),
+  Version 27 (v5.6.0), then Version 26 = v5.5.1 (optional insurer aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0.
   Roll back: Manage deployments → edit → choose **Version 25** (then Version 23 = v5.4.0,
   Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1).
   `backend/Code.gs` on `main` must stay identical to the deployed version (compare before the next backend deploy).
@@ -252,7 +260,9 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.5.1 after PR #34. Rollback: tag **`v5.5.0-stable`** (= v5.5.0) +
+- **Frontend**: `main` = v5.6.2 after PR #38. Rollback: tag **`v5.6.2-stable`** (= v5.6.2) + Version 29; tag
+  **`v5.6.1-stable`** (= v5.6.1) + backend **Version 28**; tag **`v5.6.0-stable`** (= v5.6.0) + Version 27;
+  tag **`v5.5.1-stable`** (= v5.5.1) + Version 26; tag **`v5.5.0-stable`** (= v5.5.0) +
   backend **Version 25**. Earlier: tag **`v5.4.0-stable`** (= v5.4.0) + Version 23; tag **`v5.3.0-stable`** (= v5.3.0) +
   backend **Version 22**; `v5.2.0-stable` + Version 21. v5.2.0 = PR #29 (shell adds `js/sections.js` and `js/viewer.js`);
   `v5.1.3-stable` (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.

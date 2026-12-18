@@ -231,3 +231,5 @@
   .bl-pick-f .btn { flex: 1; min-height: 44px; }
   .bl-pick-h .btn { min-height: 44px; }
 }
+
+.bl-saving { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--ink-2); }

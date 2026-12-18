@@ -103,21 +103,21 @@ function payHtml(c) {
     const on = p[key];
     return `<div class="bl-paid${on ? ' on' : ''}"><span class="bl-paid-l"><b>${label}</b><small>${[due ? `${t('inv.due')} <bdi>${x.fmtDay(due)}</bdi>` : '', on ? t('bill.paidOn', { d: `<bdi>${x.fmtDay(on)}</bdi>` }) : ''].filter(Boolean).join(' · ')}</small></span>
       ${amount != null ? `<span class="bl-paid-a">${fmt(amount)}</span>` : ''}
-      ${edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.undoPaid')}</button>`
+      ${B.payBusy === key ? `<span class="bl-saving" role="status"><span class="spin sm"></span>${t('bill.paySaving')}</span>` : edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.undoPaid')}</button>`
         : `<button type="button" class="btn ghost sm bl-mark" data-act="bl-paid" data-k="${key}" data-v="1">${x.icon('check', 15)}<span>${t('inv.markPaid')}</span></button>`) : on ? x.icon('check', 17) : ''}</div>`;
   };
   const list = c.err ? [] : c.plan.list;
   const rows = d.n > 1 && !p.main ? list.map((l, i) => row(String(i + 1), `${t('bill.instK', { k: i + 1, n: d.n })}`, l.pay, l.due)).join('')
     : row('main', t('bill.whole'), c.err ? null : c.totals.payable, d.n > 1 ? '' : d.due);
   const all = d.n > 1 && edit && !p.main && st !== 'paid' ? `<button type="button" class="btn ghost sm block" data-act="bl-paid" data-k="main" data-v="1">${t('bill.allPaid')}</button>` : '';
-  return `<fieldset class="fgroup bl-pay" id="blPayBox"><legend>${t('bill.payState')} <em class="pill st ${STATUS_CLS[st]}">${t('is.' + st)}</em></legend>${rows}${all}</fieldset>`;
+  return `<fieldset class="fgroup bl-pay" id="blPayBox"><legend>${t('bill.payState')} <em class="pill st ${STATUS_CLS[st]}">${t('is.' + st)}</em>${B.payBusy ? ' <span class="spin sm" aria-hidden="true"></span>' : ''}</legend>${rows}${all}</fieldset>`;
 }
 async function setPaid(key, on) {
   if (!B?.id || B.payBusy || !x.canEdit?.()) return;
   const me = B, store = x.store(), date = on ? isoToday() : '';
   const send = { [key]: date };
   if (key === 'main' && !on) for (let k = 1; k <= me.d.n; k++) if (me.paid[k]) send[k] = '';   // "not paid" on the whole bill clears every part
-  me.payBusy = true; paintPay();
+  me.payBusy = key; paintPay();   // v5.7: the clicked row shows "Saving…" until Apps Script answers (a few seconds)
   try {
     await store.billStatus(me.id, send);
     if (B !== me) return;

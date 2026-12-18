@@ -1,5 +1,19 @@
 # Changelog
 
+## v5.7.0 (2026-12-18) — bill reads the policy from the customer's saved files (no backend change)
+
+- **Why v5.5.1's "saved policy" was not visible**: it listed only files of the row's exact vehicle record in folders
+  1 / 5.2, so "vehicle #1" rows, earlier months, v3 folders and other folders showed nothing (only the upload button).
+  A bill opened from an older month's vehicle card also fell back to the newest vehicle.
+- **New in the bill form: "Policy from saved files"**: every PDF / photo of the customer, grouped by vehicle (every
+  month) and folder, then customer documents, old v3 folders and other files (bills never listed). The newest policy
+  of each bill vehicle is ticked; preview with the eye (full-screen viewer, memory only); "For vehicle" per file, so
+  several vehicles of one insurer each use their own policy. "Read with AI" = one read per vehicle, Claude first,
+  Gemini only after asking (as before); AI fields stay marked until checked. "Upload from computer" stays per row.
+- **Fixes from the real test**: after "Mark as paid" the undo button said "Unpaid" in Thai / Persian (same word as the
+  status) → now "Undo paid", and the row shows "Saving…" while Apps Script answers. The customer panel's Invoices
+  box now lists the customer's BL bills too (it showed only old RI invoices).
+- Frontend only (`js/billpick.js`, `js/billui.js`, `js/app.js`, `css/bill.css`, i18n). Live backend Version 29 unchanged.
 ## v5.6.2 (2026-12-18) — second review fixes, backend Version 29
 
 - **Lock screen**: if the app locked itself (15 min) while a confirm box was open (Restore, plate change…), the sheet
