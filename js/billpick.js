@@ -51,7 +51,10 @@ export function rowFor(f, rows, vehicles) {
   const byId = rows.findIndex(r => r.vehicleId && r.vehicleId === f.vehicleId);
   if (byId >= 0) return byId;
   const v = vehicles.find(x => x.id === f.vehicleId), pk = v ? plateKey(v.plate) : '';
-  if (pk) { const byPlate = rows.findIndex(r => plateKey(r.plate) === pk); if (byPlate >= 0) return byPlate; }
+  if (pk) {
+    const byPlate = rows.findIndex(r => plateKey(r.plate) === pk); if (byPlate >= 0) return byPlate;
+    return -1;   // v5.7: a policy of ANOTHER vehicle (other plate) is never put on a row by itself, even with one row
+  }
   return rows.length === 1 ? 0 : -1;
 }
 
@@ -60,15 +63,18 @@ export function rowFor(f, rows, vehicles) {
  * only when that record has none, of a same-plate record (renewal / "vehicle #1"). A 2025 bill never gets the 2026 policy.
  */
 export function suggestPicks(files, rows, vehicles, customerId) {
-  const out = {};
-  rows.forEach((r, i) => {
-    const pk = plateKey(r.plate), real = vehicles.filter(v => !v.legacy);
-    const own = new Set(real.filter(v => v.id === r.vehicleId).map(v => v.id));
-    const same = new Set(real.filter(v => v.id !== r.vehicleId && pk && plateKey(v.plate) === pk).map(v => v.id));
-    for (const ids of [own, same]) for (const slot of ['1', '5.2']) {
+  const out = {}, done = new Set(), real = vehicles.filter(v => !v.legacy), inBill = new Set(rows.map(r => r.vehicleId).filter(Boolean));
+  const pick = (i, ids) => {
+    for (const slot of ['1', '5.2']) {
       const f = files.filter(x => x.customerId === customerId && readable(x) && ids.has(x.vehicleId) && x.vslot === slot && !(x.id in out)).sort(newest)[0];
-      if (f) { out[f.id] = i; return; }
+      if (f) { out[f.id] = i; done.add(i); return; }
     }
+  };
+  // 1. every row's OWN record first; 2. then a same-plate record that has no row of its own in this bill
+  rows.forEach((r, i) => pick(i, new Set(real.filter(v => v.id === r.vehicleId).map(v => v.id))));
+  rows.forEach((r, i) => {
+    const pk = plateKey(r.plate);
+    if (!done.has(i) && pk) pick(i, new Set(real.filter(v => !inBill.has(v.id) && plateKey(v.plate) === pk).map(v => v.id)));
   });
   return out;
 }

@@ -54,6 +54,14 @@ eq(suggestPicks(files.filter(x => x.id !== 'p1' && x.id !== 'p1old'), [rows[0]],
 eq(suggestPicks(files, [{ vehicleId: 'v0', plate: '99-9999' }], vehicles, C), { prev: 0 }, 'own record first');
 eq(suggestPicks(files.filter(x => x.id !== 'prev'), [{ vehicleId: 'v0', plate: '99-9999' }], vehicles, C), { p1: 0 }, 'same plate only when the record has none');
 
+// final review: another vehicle's policy is never put on the only row by itself
+eq(rowFor(files.find(x => x.id === 'p2'), [{ vehicleId: 'v1', plate: '99-9999' }], vehicles), -1, 'other plate, one row: the user chooses');
+// final review: 2025 row without files + 2026 row of the same plate -> the 2026 row keeps its own policy, the 2025 row gets none from it
+{
+  const fs2 = [f('n1', { vehicleId: 'v1', vslot: '1', d: 3 }), f('n2', { vehicleId: 'v1', vslot: '1', d: 2 })];
+  eq(suggestPicks(fs2, [{ vehicleId: 'v0', plate: '99-9999' }, { vehicleId: 'v1', plate: '99-9999' }], vehicles, C), { n1: 1 }, 'a record with its own row is not borrowed by another row');
+}
+
 // plan: grouped per row, missing rows reported
 eq(readPlan({ p1: 0, p2: 1, v3pol: 0, nm: -1 }, 2), { plan: [{ row: 0, ids: ['p1', 'v3pol'] }, { row: 1, ids: ['p2'] }], missing: ['nm'] }, 'plan');
 eq(readPlan({ a: 5 }, 2).missing, ['a'], 'row out of range');

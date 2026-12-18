@@ -1476,11 +1476,13 @@ function custBillList(cid) {
   if (!S.bills) return [];
   if (S.bills.length < BILLS_CAP) return S.bills.filter(b => b.cid === cid);
   S.custBills ||= {};
+  const shared = S.bills.filter(b => b.cid === cid);
   if (!S.custBills[cid] && S.store?.billList) {
-    const store = S.store, box = S.custBills; box[cid] = [];
-    store.billList(cid).then(r => { if (S.store === store && S.custBills === box) { box[cid] = r?.bills || []; if (hasPanel() && S.sel === cid) drawPanel(false); } }, () => { });
+    const store = S.store, box = S.custBills; box[cid] = 'loading';
+    store.billList(cid).then(r => { if (S.store === store && S.custBills === box) { box[cid] = r?.bills || []; if (hasPanel() && S.sel === cid) drawPanel(false); } },
+      () => { if (S.custBills === box) delete box[cid]; });   // an error: the shared copy is shown, the next draw asks again
   }
-  return S.custBills[cid];
+  return Array.isArray(S.custBills[cid]) ? S.custBills[cid] : shared;
 }
 /** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
 function placeInvPill(bar) {
@@ -3877,10 +3879,16 @@ const ACT = {
 Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () => S.store, vehicles: cid => latestOf(vehOf(cust(cid))), onClose: f => { sheetClose = f; },
   files: () => S.files, confirm: confirmBox, ymText,
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
-  allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids) : Promise.resolve({}),
+  allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids).then(r => { for (const [id, url] of Object.entries(r || {})) { const f = url && S.files.find(z => z.id === id); if (f) f.thumb = url; } return r; }) : Promise.resolve({}),
   preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id) }); },
   customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
-  realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
+  realVid: async (vid, cid) => {
+    if (!String(vid).startsWith('L:')) return vid;
+    const r = await realVehicle(vehById(vid), cid), c = cust(cid);
+    if (c && !c.legacyHidden) c.legacyHidden = r.id;   // v5.7: vehicle #1 is now this record (the backend set the same marker)
+    if (r?.id && !S.vehicles.some(v => v.id === r.id)) S.vehicles.push(r);
+    return r.id;
+  },
   }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
     owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,

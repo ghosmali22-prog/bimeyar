@@ -37,8 +37,10 @@ const rowOf = v => ({ vehicleId: v.id, plate: plateShort(v.plate, v.province), p
 const newReq = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
 /** A bill saved before: its own data, bank, wording and layout (an old bill keeps its look). */
+const paying = new Map();   // v5.7: bill id -> its running "paid" save (a reopened bill waits for it)
 export async function openSavedBill(id) {
   const store = x.store(), my = ++opening;
+  await paying.get(id)?.catch(() => { });
   const [rec, setOk, lays] = await Promise.all([store.billGet(id), loadBillSettings().then(s => { SET = s; return true; }, () => { SET = null; return false; }), loadLayouts()]);
   if (x.store() !== store || my !== opening) return;
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
@@ -119,7 +121,9 @@ async function setPaid(key, on) {
   if (key === 'main' && !on) for (let k = 1; k <= me.d.n; k++) if (me.paid[k]) send[k] = '';   // "not paid" on the whole bill clears every part
   me.payBusy = key; paintPay();   // v5.7: the clicked row shows "Saving…" until Apps Script answers (a few seconds)
   try {
-    await store.billStatus(me.id, send);
+    const run = store.billStatus(me.id, send);
+    paying.set(me.id, run);
+    try { await run; } finally { if (paying.get(me.id) === run) paying.delete(me.id); }
     me.paid = { ...me.paid, ...send };
     if (x.store() === store) x.changed?.();   // lists refresh even if the sheet was closed meanwhile
     if (B !== me) return;
@@ -164,9 +168,14 @@ function pickRow(id) {
 function pickOpen() {
   if (!B.pick) {
     const sug = suggestPicks(x.files?.() || [], B.d.rows, pickVehicles(), B.d.customerId);
-    B.pick = { open: true, ids: new Set(Object.keys(sug)), rowOf: {}, thumbs: {} };
+    B.pick = { open: true, ids: new Set(Object.keys(sug)), rowOf: { ...sug }, thumbs: {} };   // a suggestion keeps the row it was made for
   } else B.pick.open = true;
   paintPick();
+}
+/** a row's name in the "For vehicle" list: plate + month (two records of one plate stay apart) */
+function rowName(row, k) {
+  const v = pickVehicles().find(i => i.id === row.vehicleId);
+  return [row.plate || x.t('bill.row') + ' ' + (k + 1), v?.ym ? x.ymText(v.ym) : ''].filter(Boolean).join(' · ');
 }
 function pickTile(f, rows) {
   const t = x.t, P = B.pick, on = P.ids.has(f.id), r = on ? pickRow(f.id) : -1, url = P.thumbs[f.id] || f.thumb;
@@ -178,8 +187,8 @@ function pickTile(f, rows) {
       <span class="bl-thumb">${thumb}</span>
       <span class="bl-tt"><span class="bl-tname" dir="auto">${x.esc(f.name)}</span>${when ? `<small>${x.esc(x.fmtDay(when))}</small>` : ''}</span></label>
     <button type="button" class="icon-btn sm bl-tview" data-act="bl-pick-view" data-id="${x.esc(f.id)}" title="${t('bill.pickView')}" aria-label="${t('bill.pickView')}">${x.icon('eye', 16)}</button>
-    ${on && rows.length > 1 ? `<label class="fld bl-trow"><span class="fl">${t('bill.pickFor')}</span><select data-bl-pick-row="${x.esc(f.id)}" ${B.aiBusy != null || B.pickBusy ? 'disabled' : ''}>
-      <option value="-1" ${r < 0 ? 'selected' : ''}>${t('bill.pickChoose')}</option>${rows.map((row, k) => `<option value="${k}" ${k === r ? 'selected' : ''}>${x.esc(row.plate || t('bill.row') + ' ' + (k + 1))}</option>`).join('')}</select></label>` : ''}
+    ${on && (rows.length > 1 || r < 0) ? `<label class="fld bl-trow"><span class="fl">${t('bill.pickFor')}</span><select data-bl-pick-row="${x.esc(f.id)}" ${B.aiBusy != null || B.pickBusy ? 'disabled' : ''}>
+      <option value="-1" ${r < 0 ? 'selected' : ''}>${t('bill.pickChoose')}</option>${rows.map((row, k) => `<option value="${k}" ${k === r ? 'selected' : ''}>${x.esc(rowName(row, k))}</option>`).join('')}</select></label>` : ''}
   </div>`;
 }
 function pickHtml() {
@@ -261,13 +270,16 @@ async function aiRead(i, files, savedIds = [], fromPick = false) {
         if (!f) continue;
         const blob = await store.getBlob(f.id);
         if (B !== me || x.store() !== store) return;
-        const type = /^(application\/pdf|image\/)/.test(f.mime || '') ? f.mime : blob.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : 'image/jpeg');
+        const good = t => /^(application\/pdf|image\/)/.test(t || '');
+        const type = good(f.mime) ? f.mime : good(blob.type) ? blob.type : /\.pdf$/i.test(f.name) ? 'application/pdf' : /\.png$/i.test(f.name) ? 'image/png' : /\.webp$/i.test(f.name) ? 'image/webp' : 'image/jpeg';
         files.push(new File([blob], f.name, { type }));
       }
       if (!files.length) return;
     }
+    const target = me.d.rows[i];
     const res = await store.billAiRead(await prepare(files));
     if (B !== me || x.store() !== store) return;
+    if (me.d.rows[i] !== target) return x.toast(x.t('bill.aiNothing'), 'err');   // the row changed meanwhile: nothing is written
     const { row, insurer, cust, low } = billFromAi(res);
     const d = me.d, keys = Object.keys(row);
     if (!keys.length && !insurer.name) return x.toast(x.t('bill.aiNothing'), 'err');
@@ -446,6 +458,7 @@ async function onChange(el) {
   if (el.matches?.('select[data-bl-pick-row]')) { if (B.pick) { B.pick.rowOf[el.dataset.blPickRow] = +el.value; paintPick(); } return; }
   if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; aiRead(+el.dataset.blAi, files); return; }
   if (el.matches?.('[data-bl-add]')) {
+    if (B.aiBusy != null || B.pickBusy) { el.value = ''; return x.toast(x.t('bill.aiBusy'), 'err'); }   // v5.7: a late AI answer must land on its own row
     const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
     const a = insurerKey(v.insurer, set().insurers), b = insurerKey(B.d.insurer.name, set().insurers);
     if (a && b && a !== b && !await confirmInsurer()) { el.value = ''; return; }
@@ -476,9 +489,16 @@ function footHtml() {
 }
 function paintFoot() { const f = $('.sheet.bill .sh-actions.foot'); if (f && B) f.innerHTML = footHtml(); }
 /** What is saved: the form as typed; the instalment due dates as shown (the reminders use them), amounts only when typed. */
+/** v5.7: an amount typed with Thai / Persian digits or 3 decimals is saved as the PDF shows it (latin, 2 decimals) */
+function money(v) {
+  try { const s = toSatang(v); return s == null ? '' : fmt(s).replace(/,/g, ''); } catch (e) { return v ?? ''; }
+}
+/** A deep copy: the PDF, both saves and the "saved" mark use the same snapshot, even if the form is edited meanwhile */
 function data() {
-  const c = calc(), inst = B.d.n > 1 ? Array.from({ length: B.d.n }, (_, i) => ({ due: B.d.inst[i]?.due || c.plan?.list[i]?.due || '', pay: B.d.inst[i]?.pay || '' })) : [];
-  return { ...B.d, inst, layouts: allLayouts(), prb: false };
+  const c = calc(), inst = B.d.n > 1 ? Array.from({ length: B.d.n }, (_, i) => ({ due: B.d.inst[i]?.due || c.plan?.list[i]?.due || '', pay: money(B.d.inst[i]?.pay || '') })) : [];
+  const d = JSON.parse(JSON.stringify({ ...B.d, inst, layouts: allLayouts(), prb: false }));
+  for (const r of d.rows || []) for (const k of MONEY) if (k in r) r[k] = money(r[k]);
+  return d;
 }
 const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
 /** The bill at scale 1, off screen (the exports measure it); the editor's marks are not on it. */
@@ -515,14 +535,14 @@ async function doExport(f) {
     for (const r of me.d.rows) if (r.vehicleId) r.vehicleId = await x.realVid(r.vehicleId, me.d.customerId);   // the PDF goes into a real vehicle folder 4
     if (B !== me) return;
     if (!B.no) { const r = await store.billSave({ reqId: B.reqId, bill: data(), view: 'main', name: '', pdf: '' }); if (B !== me) return; B.id = r.id; B.no = r.no; }
-    const vm = viewModel(calc()), saved = data(), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);   // PDF and record: one snapshot
+    const vm = viewModel(calc()), saved = data(), mark = sig(), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);   // PDF, record and "saved" mark: one snapshot
     off = await renderOff(vm);
     const ex = await import('./billexport.js');
     const pdf = await ex.exportPdf(off.list, { title: vm.no });
     if (B !== me) return;   // closed or another bill opened meanwhile: nothing is saved from a stale screen
     try {
       await store.billSave({ id: me.id, reqId: me.reqId, bill: saved, view, name, pdf: await b64(pdf.blob) });
-      if (B === me) B.sig = sig();
+      if (B === me) B.sig = mark;   // edits made during the export stay marked as not saved
       x.toast(x.t(store.kind === 'local' ? 'bill.saved' : 'bill.savedPdf', { no: '⁦' + vm.no + '⁩' }));   // toast escapes; LTR isolate for the number
     } catch (er) { x.toast(x.t('bill.saveErr', { e: er.message || er.code || '' }), 'err'); }   // the download still works
     if (pdf.mode === 'image') x.toast(x.t('bill.pdfImage'));
@@ -569,7 +589,7 @@ const ACTS = {
       for (const id of [...B.pick.ids]) {
         const r = pickRow(id);
         if (r === del) B.pick.ids.delete(id);
-        else if (r >= 0) rowOf[id] = r > del ? r - 1 : r;
+        else rowOf[id] = r < 0 ? -1 : r > del ? r - 1 : r;   // "choose…" stays "choose…"
       }
       B.pick.rowOf = rowOf;
     }

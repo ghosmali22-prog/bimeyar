@@ -52,7 +52,7 @@ function harness({ company = false, rows, confirm = true, store = {} } = {}) {
   const ui = new Function(...Object.keys(deps), uiSource + `
     redraw = () => { log.draws++; }; preview = () => {}; paintFoot = () => {};
     return { setup(ctx, state, settings, logger) { x = ctx; B = state; SET = settings; log = logger; },
-      onChange, aiRead, aiRowHtml, doExport, setPaid, pickRead, actions: ACTS, get: () => B };
+      onChange, aiRead, aiRowHtml, doExport, setPaid, pickRead, money, actions: ACTS, get: () => B };
     var log;
   `)(...Object.values(deps));
   const state = { d: { company, customerId: 'fake-c', insurer: { name: 'ทดสอบ' }, cust: {}, rows: rows || [{ vehicleId: 'fake-v', insurer: 'ทดสอบ', net: '', total: '100' }] }, ex: { done: [] } };
@@ -157,4 +157,28 @@ test('marking paid refreshes the lists even when the bill sheet was closed meanw
   h.ui.setup(h.ctx, { d: { rows: [] }, ex: {} }, { insurers }, h.log);   // another sheet is open now
   release({}); await p;
   assert.equal(changed, 1);
+});
+
+/* v5.7.0 final review (Codex gpt-6.3-astra) */
+test('saved amounts use latin digits and 2 decimals, like the PDF', () => {
+  const h = harness();
+  assert.equal(h.ui.money('۱۲۳'), '123.00', 'Persian digits');
+  assert.equal(h.ui.money('๑,๒๓๔.5'), '1234.50', 'Thai digits with a comma');
+  assert.equal(h.ui.money('123.456'), '123.46', 'rounded like the PDF');
+  assert.equal(h.ui.money(''), '');
+  const src = readFileSync(new URL('../js/billui.js', import.meta.url), 'utf8');
+  assert.match(src, /JSON\.parse\(JSON\.stringify\(\{ \.\.\.B\.d/, 'the record is a deep copy of the form');
+  assert.match(src, /B\.sig = mark/, 'the saved mark is the snapshot');
+});
+
+test('a late AI answer is not written when its row was replaced meanwhile; adding a vehicle waits for the AI', async () => {
+  let release;
+  const store = { billAiRead: () => new Promise(r => { release = r; }) };
+  const h = harness({ store, rows: [{ vehicleId: '', plate: '', net: '' }] });
+  const p = h.ui.aiRead(0, [new File(['synthetic'], 'T.pdf')]);
+  await new Promise(r => setTimeout(r, 0));
+  await h.ui.onChange(add()); assert.equal(h.state.d.rows[0].vehicleId, '', 'no row replacement while reading');
+  h.state.d.rows[0] = { vehicleId: 'other', net: '' };   // replaced anyway (e.g. an old screen)
+  release({ fields: { net: { value: '100', confidence: 1 } } }); await p;
+  assert.equal(h.state.d.rows[0].net, '', 'nothing written on the new row');
 });
