@@ -1109,7 +1109,11 @@ async function cnoErr(e) {
 
 function caseFile(c, mine) {
   const m = S.exp[c.id] || { st: 'none' };
-  const invs = S.invoices.filter(i => i.customerId === c.id);
+  // v5.7: the customer's v5.5 bills (BL-…) are listed too; they load once, then the panel draws again
+  if (!S.bills) loadBills();
+  const bills = (S.bills || []).filter(b => b.cid === c.id).sort((a, b) => String(b.no).localeCompare(String(a.no)))
+    .map(b => ({ id: b.id, bill: true, no: b.no, issue: b.issue, status: b.status || 'unpaid', t: { total: (+b.payable || 0) / 100 } }));
+  const invs = bills.concat(S.invoices.filter(i => i.customerId === c.id));
   const custRows = infoRows(c, FIELD_GROUPS.customer.filter(k => k !== 'name'));
   const all = vehOf(c), months = [...byMonth(all).keys()];
   const oldFiles = mine.filter(f => !f.vslot && !f.cslot);
@@ -1166,7 +1170,7 @@ function caseFile(c, mine) {
         <section class="dsec">
           <header class="dsec-h"><span class="fico">${icon('invoice', 16)}</span><div><b>${t('inv.title')}</b></div><em class="cnt">${num(invs.length)}</em>
             ${!['nonmotor', 'prb'].includes(S.view) ? `<button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button>` : ''}</header>
-          <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="open-invoice" data-id="${esc(inv.id)}">
+          <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="${inv.bill ? 'open-bill' : 'open-invoice'}" data-id="${esc(inv.id)}">
             <span class="cmain"><b dir="ltr">${esc(inv.no)}</b><small>${fmtDay(inv.issue)}${inv.veh?.plate ? ` · <bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''}</small></span><b class="amt">${baht(inv.t?.total || 0)}</b>${invPillDark(inv.status)}</button>`).join('') : `<p class="none">${t('inv.noneHere')}</p>`}</div>
         </section>
       </div>`;
@@ -1459,7 +1463,7 @@ function loadBills() {
   const store = S.store; if (billsBusy || !store?.billList) return;
   billsBusy = true;
   store.billList().then(r => { if (S.store === store) S.bills = r?.bills || []; }, () => { if (S.store === store) S.bills = []; })
-    .finally(() => { billsBusy = false; if (S.view === 'inv' && S.store === store) drawInv(); });
+    .finally(() => { billsBusy = false; if (S.store !== store) return; if (S.view === 'inv') drawInv(); else if (hasPanel() && S.sel) drawPanel(false); });
 }
 /** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
 function placeInvPill(bar) {
@@ -3858,7 +3862,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
   allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids) : Promise.resolve({}),
   preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id) }); },
-  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
+  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); else loadBills(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
   }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
     owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,

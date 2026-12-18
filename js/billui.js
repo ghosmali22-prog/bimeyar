@@ -103,7 +103,7 @@ function payHtml(c) {
     const on = p[key];
     return `<div class="bl-paid${on ? ' on' : ''}"><span class="bl-paid-l"><b>${label}</b><small>${[due ? `${t('inv.due')} <bdi>${x.fmtDay(due)}</bdi>` : '', on ? t('bill.paidOn', { d: `<bdi>${x.fmtDay(on)}</bdi>` }) : ''].filter(Boolean).join(' · ')}</small></span>
       ${amount != null ? `<span class="bl-paid-a">${fmt(amount)}</span>` : ''}
-      ${edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.unpaid')}</button>`
+      ${edit ? (on ? `<button type="button" class="btn ghost sm" data-act="bl-paid" data-k="${key}" data-v="">${t('bill.undoPaid')}</button>`
         : `<button type="button" class="btn ghost sm bl-mark" data-act="bl-paid" data-k="${key}" data-v="1">${x.icon('check', 15)}<span>${t('inv.markPaid')}</span></button>`) : on ? x.icon('check', 17) : ''}</div>`;
   };
   const list = c.err ? [] : c.plan.list;
