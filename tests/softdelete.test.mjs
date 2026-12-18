@@ -67,3 +67,18 @@ const trash = source.split('\n').filter(l => /trashed\s*:\s*true/.test(l));
 assert.equal(trash.length, 2, 'only the two temporary Google Docs may go to trash');
 assert.ok(trash.every(l => /try \{ Drive.Files.update\(\{ trashed: true \}, (id|docId)\); \} catch/.test(l)));
 console.log('softdelete: permissions, lists, assertions, numbering, PRB and no-trash checks passed');
+
+/* v5.6 review fix: a deleted customer's shared files stop being public (anyone-with-the-link removed) */
+{
+  const c2 = run('saveCustomer', { customer: { name: 'ทดสอบ SHARE' } });
+  const v2 = run('saveVehicle', { vehicle: { customerId: c2.id, plate: '99-9997', policyStart: '2026-12-01' } });
+  const f2 = run('upload', { data: 'VEVTVA==', meta: { name: 'SHARE.pdf', customerId: c2.id, vehicleId: v2.id, slot: '1' } });
+  run('shareFile', { id: f2.id });
+  assert.equal(Drive.files[f2.id].appProperties.link, '1', 'shared');
+  assert.ok(Drive.Permissions.list(f2.id).permissions.some(p => p.type === 'anyone'), 'public before the delete');
+  run('deleteCustomer', { id: c2.id });
+  assert.ok(!Drive.files[f2.id].appProperties.link, 'link tag removed');
+  assert.equal(Drive.Permissions.list(f2.id).permissions.filter(p => p.type === 'anyone').length, 0, 'anyone permission removed');
+  assert.equal(Drive.files[f2.id].trashed, undefined, 'never trashed');
+  console.log('unshare on customer delete: ok');
+}

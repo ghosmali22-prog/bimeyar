@@ -9,9 +9,9 @@ export function restoreChanges(changes, state, pick = {}, prefix = '') {
   for (const c of changes) {
     const k = prefix + c.k, current = valueOf(state, c.k), choice = Object.hasOwn(pick, k) ? pick[k] : '';
     if (choice && choice !== 'old' && choice !== 'current') throw Object.assign(new Error('Invalid restore choice'), { code: 'bad_request' });
-    if (choice === 'current') continue;
+    if (choice === 'current' || current === c.old) continue;   // already the old value: nothing to restore, no conflict
     if (current !== c.new && (!choice || c.k === 'parent')) { conflict.push({ k, old: c.old, new: c.new, current }); continue; }
-    if (current !== c.old) apply.push({ k: c.k, old: current, new: c.old });
+    apply.push({ k: c.k, old: current, new: c.old });
   }
   return { conflict, apply };
 }

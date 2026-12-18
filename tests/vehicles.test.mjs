@@ -176,8 +176,14 @@ const LockService = { getScriptLock: () => ({ waitLock() { }, releaseLock() { } 
 const Utilities = { base64Decode: s => [...Buffer.from(s, 'base64')], newBlob: (b, mime, name) => ({ b, mime, name }), formatDate: (d, tz, f) => f === 'yyyy-MM' ? '2026-11' : '2026-11-21' };
 const Session = { getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) };
 const Drive = fakeDrive();
+// v5.6 history files (JSON) are written with a media blob and read back through DriveApp
+const histText = {};
+{ const oc = Drive.Files.create, ou = Drive.Files.update;
+  Drive.Files.create = (r, blob, o) => { const f = oc(r, blob, o); if (blob && typeof blob.b === 'string') histText[f.id] = blob.b; return f; };
+  Drive.Files.update = (r, id, blob, o) => { if (blob && typeof blob.b === 'string') histText[id] = blob.b; return ou(r, id, blob, o); }; }
+const DriveApp = { getFileById: id => ({ getBlob: () => ({ getDataAsString: () => histText[id] ?? '[]', getBytes: () => [1, 2, 3], getContentType: () => 'application/pdf' }) }) };
 const gs = readFileSync(new URL('../backend/Code.gs', import.meta.url), 'utf8');
-const B = new Function('Drive', 'PropertiesService', 'LockService', 'Utilities', 'Session', `${gs}\nreturn { ACTIONS, assertFile, ownerOf, assertVehicle, VSLOTS };`)(Drive, PropertiesService, LockService, Utilities, Session);
+const B = new Function('Drive', 'PropertiesService', 'LockService', 'Utilities', 'Session', 'DriveApp', `${gs}\nreturn { ACTIONS, assertFile, ownerOf, assertVehicle, VSLOTS };`)(Drive, PropertiesService, LockService, Utilities, Session, DriveApp);
 eq(B.VSLOTS.map(s => s.slot + ' ' + s.name), VSLOTS.map(s => s.id + ' ' + s.th), 'backend VSLOTS = js/vehicles.js VSLOTS');
 
 const root = Drive.Files.create({ name: 'RICH INSURANSE', mimeType: FOLDER, appProperties: { bimeyar: 'root' } }).id;

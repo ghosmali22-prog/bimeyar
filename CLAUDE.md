@@ -133,8 +133,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Hard rules
 
-1. **Never delete or rewrite customer data in a migration.** Never permanently delete anything. Deletes must
-   only move items to the Drive trash (`trashed: true`), so they can be restored for 30 days.
+1. **Never delete or rewrite customer data in a migration.** Never permanently delete anything. Since v5.6 deletes
+   never use the Drive trash either: admin-only soft delete (tag `del`), restorable by the owner in Trash & History.
 2. **Keep the data format backwards compatible.** Do not rename or remove `appProperties` keys, folder-description
    fields, file types (`policy, car, id, claim, payment, other`) or action names. Only add new optional fields,
    and make the code work when they are missing on old items.
@@ -175,6 +175,19 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v5.6.0 (PR feature/v5.6.0; backend Version 27 NOT deployed yet)**: frontend **v5.6.0** (`APP_VERSION` 5.6.0, SW
+  cache `bimeyar-v5.6.0`, shell adds `js/trash.js` + `js/history.js`). **Soft delete only (owner's rule)**: deletes are
+  admin-only and set `appProperties.del='1'` (+ `delAt`, `delH`); `isDel` / `listAll(q, includeDeleted)` hide them in
+  every path; NEVER add `trashed: true` (tests check it; only the two temp Google Docs of the old invoice PDF builder).
+  Customer marker `legacyHidden` (outside CFIELDS, set only by the backend: `saveVehicle` with `fromLegacy`, legacy
+  delete, restore) hides "vehicle #1". **History**: root/_app/history (`bimeyar='history'`) → `history-YYYY-MM.json`
+  (`bimeyar='hist'`, `ym`), entries `{id, at, by, byName, kind, type, target, changes[{k,old,new}], extra.ops, undoOf,
+  undone}`; every edit/delete/move/merge writes one (`histRecord`, failures only logged). `histList` / `histRestore`
+  need `'owner'` (= `ownerEmail()`, the script owner; admin is not enough); conflicts return `{conflict}` and the app
+  lets the owner pick per field. `saveVehicle`: plate change → `plate_confirm` unless `confirmPlate`; month mismatch
+  → `monthMove` hint (nothing moves). `vehMerge` (admin) moves files into the same slot of the kept vehicle (names never
+  change) and soft-deletes the empty one. UI: `js/trash.js`. Tests: `softdelete`, `history`, `history-local`.
+  **Rollback**: tag **`v5.5.1-stable`** + backend **Version 26** (items hidden by v5.6 then show again; nothing lost).
 - **v5.5.1 (PR #34; backend Version 26 DEPLOYED)**: frontend **v5.5.1** (`APP_VERSION` 5.5.1,
   SW cache `bimeyar-v5.5.1`): insurer normalization and aliases, saved vehicle policy AI reading, and company
   withholding-tax export safety. Owner confirmed Version 26 was deployed on **3 Dec 2026 at 15:20**,

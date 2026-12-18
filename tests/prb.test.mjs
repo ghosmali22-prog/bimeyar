@@ -79,7 +79,12 @@ function fixture() {
     computeDigest: (_, s) => [...createHash('sha256').update(s, 'utf8').digest()].map(b => b > 127 ? b - 256 : b),
     base64Decode: s => [...Buffer.from(s, 'base64')], base64Encode: b => Buffer.from(b).toString('base64'),
     newBlob: blob, formatDate: () => '2026-11-22' };
-  const DriveApp = { getFileById: id => ({ getBlob() { reads.push('bytes:' + id); return blob([1, 2, 3]); },
+  const histText = {};
+  { const oc = Drive.Files.create, ou = Drive.Files.update;
+    const text = b => b && b.getContentType && b.getContentType() === 'application/json' && typeof b.getBytes() === 'string' ? b.getBytes() : undefined;
+    Drive.Files.create = (r, b, o) => { const f = oc(r, b, o); if (text(b) !== undefined) histText[f.id] = text(b); return f; };
+    Drive.Files.update = (r, id, b, o) => { if (text(b) !== undefined) histText[id] = text(b); return ou(r, id, b, o); }; }
+  const DriveApp = { getFileById: id => ({ getBlob() { if (histText[id] !== undefined) return { getDataAsString: () => histText[id] }; reads.push('bytes:' + id); return blob([1, 2, 3]); },
     getAs() { if (failPdf) throw Error('PDF conversion failed'); return blob([37, 80, 68, 70]); } }) };
   const paragraph = (text, record) => ({
     setAttributes(a) { record.styles.push(a); return this; }, setAlignment() { return this; }, asParagraph() { return this; },

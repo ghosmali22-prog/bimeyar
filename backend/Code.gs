@@ -173,6 +173,7 @@ function doPost(e) {
   try { req = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
   catch (err) { return fail('bad_request', 'Invalid JSON'); }
 
+  liveReset(); LIVE_ROOT = null;
   let user;
   try { user = req.dev ? sessionAuth(req.dev) : verify(req.token); }
   catch (err) { return fail(err.code || (req.dev ? 'server' : 'auth'), String(err.message || err), err.extra); }   // e.g. a lock timeout is not a sign-out
@@ -431,7 +432,10 @@ const ACTIONS = {
         Drive.Files.update({ description: JSON.stringify(d) }, hit.id);
         histEdit('vehicle', hit.id, v.customerId, d.plate, parseObj(cur.description), d, Object.keys(VFIELDS), user);
       }
-      if (req.fromLegacy === true && legacyMark(v.customerId, hit.id, true)) {
+      // fromLegacy counts only when the customer really has a visible "vehicle #1" (data in the customer JSON)
+      const cj = req.fromLegacy === true ? parseObj(assertCustomer(v.customerId).description) : {};
+      const legacyOk = !cj.legacyHidden && ['plate', 'policyNo', 'insurer', 'policyStart', 'policyExpiry', 'car', 'brand', 'model'].some(k => cj[k]);
+      if (legacyOk && legacyMark(v.customerId, hit.id, true)) {
         // v5.6: editing "vehicle #1" (customer details) made this record. One history line; its Restore hides the NEW
         // record again (only when it was created here) and shows the old vehicle #1 (the customer JSON was never changed).
         const ops = [{ type: 'legacy', id: 'L:' + v.customerId, cid: v.customerId, changes: [{ k: 'legacyHidden', old: '', new: hit.id }] }];
@@ -637,7 +641,7 @@ const ACTIONS = {
       const batch = PropertiesService.getScriptProperties().getProperty('RENAME_LAST') || '';
       const out = { done: 0, skipped: 0, more: false };
       if (!/^[\w-]{6,40}$/.test(batch)) return out;
-      const list = listAll("appProperties has { key='rnb' and value='" + batch + "' } and trashed=false").slice(0, 200);
+      const list = listAll("appProperties has { key='rnb' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       const t0 = Date.now();
       for (const x of list) {
         if (Date.now() - t0 > 240000) { out.more = true; break; }
@@ -697,7 +701,7 @@ const ACTIONS = {
       const batch = PropertiesService.getScriptProperties().getProperty('MOVE_LAST') || '';
       const out = { done: 0, skipped: 0, more: false };
       if (!/^[\w-]{6,40}$/.test(batch)) return out;
-      const list = listAll("appProperties has { key='mvb' and value='" + batch + "' } and trashed=false").slice(0, 200);
+      const list = listAll("appProperties has { key='mvb' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       const t0 = Date.now();
       for (const x of list) {
         if (Date.now() - t0 > 200000) { out.more = true; break; }
@@ -748,7 +752,7 @@ const ACTIONS = {
       if (!/^ai[\w-]{6,38}$/.test(batch) || !aiLogGet().some(x => x.b === batch)) throw err('bad_request', 'Only the last 5 AI edits can be undone');
       const out = { done: 0, skipped: 0, more: false };
       const t0 = Date.now();
-      const one = req.id ? [{ id: String(req.id) }] : listAll("appProperties has { key='aib' and value='" + batch + "' } and trashed=false").slice(0, 200);
+      const one = req.id ? [{ id: String(req.id) }] : listAll("appProperties has { key='aib' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       for (const x of one) {
         if (Date.now() - t0 > 200000) { out.more = true; break; }
         try {
@@ -822,7 +826,7 @@ const ACTIONS = {
       const batch = PropertiesService.getScriptProperties().getProperty('RESTORE_LAST') || '';
       const out = { done: 0, skipped: 0, more: false };
       if (!/^[\w-]{6,40}$/.test(batch)) return out;
-      const list = listAll("appProperties has { key='rsb' and value='" + batch + "' } and trashed=false").slice(0, 200);
+      const list = listAll("appProperties has { key='rsb' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       const t0 = Date.now();
       for (const x of list) {
         if (Date.now() - t0 > 200000) { out.more = true; break; }
@@ -850,7 +854,7 @@ const ACTIONS = {
         let page;
         do {
           const r = Drive.Files.list({ q, fields: 'nextPageToken,files(id,parents,appProperties)', pageSize: 1000, pageToken: page, spaces: 'drive' });
-          (r.files || []).filter(f => !isDel(f)).forEach(f => (f.parents || []).forEach(p => { used[p] = (used[p] || 0) + 1; }));
+          (r.files || []).forEach(f => (f.parents || []).forEach(p => { used[p] = (used[p] || 0) + 1; }));   // v5.6: hidden (del) files count too: such a folder is NOT empty
           page = r.nextPageToken;
         } while (page);
       }
@@ -1396,8 +1400,9 @@ function softTag(id, histId) {
     h = histEntry('delete', 'file', { id, cid: tagOf(f, 'cid'), label: f.name }, [{ k: 'del', old: '', new: '1' }], { internal: true }, historyUser);
     histId = h.id;
   }
-  Drive.Files.update({ appProperties: { del: '1', delAt: new Date().toISOString(), delH: histId || '' } }, id);
   if (h) histAppend(h);
+  Drive.Files.update({ appProperties: { del: '1', delAt: new Date().toISOString(), delH: histId || '' } }, id);
+  liveReset();
 }
 function legacyMark(cid, value, onlyEmpty) {
   const f = assertCustomer(cid), raw = f.description || '';
@@ -1420,9 +1425,34 @@ function softDelete(id, type, user) {
   const f = meta(id);
   const cid = type === 'customer' ? id : type === 'vehicle' ? assertVehicle(id).customer : type === 'file' ? ownerOf(f).customer : '';
   const h = histEntry('delete', type, { id, cid, label: f.name }, [{ k: 'del', old: '', new: '1' }], {}, user);
+  histAppend(h, true);   // v5.6: the history line is written FIRST; if it cannot be written nothing is hidden
   softTag(id, h.id);
-  histAppend(h);
+  unshareUnder(id, type);   // a hidden item must not stay public: links are switched off (share again after a restore)
   return true;
+}
+
+/** Removes "anyone with the link" from a deleted file, or from every shared file inside a deleted folder. Never throws. */
+function unshareUnder(id, type) {
+  const off = fid => {
+    try {
+      const r = Drive.Permissions.list(fid, { fields: 'permissions(id,type)', pageSize: 100 }) || {};
+      (r.permissions || []).filter(p => p.type === 'anyone').forEach(p => Drive.Permissions.remove(fid, p.id));
+      Drive.Files.update({ appProperties: { link: null } }, fid);
+    } catch (e) { console.error('unshare failed', fid); }
+  };
+  try {
+    if (type === 'file' || type === 'prb') return off(id);
+    if (LIVE_ROOT === null) LIVE_ROOT = PropertiesService.getScriptProperties().getProperty('ROOT_ID') || '';
+    const up = {}, shared = listAll("appProperties has { key='link' and value='1' } and trashed=false", true);   // incl. the ones just hidden
+    shared.forEach(f => {
+      let pid = (f.parents || [])[0];
+      for (let i = 0; pid && i < 8 && pid !== LIVE_ROOT; i++) {
+        if (pid === id) return off(f.id);
+        if (!up[pid]) { try { up[pid] = (Drive.Files.get(pid, { fields: 'parents' }).parents || [])[0] || ''; } catch (e) { return; } }
+        pid = up[pid];
+      }
+    });
+  } catch (e) { console.error('unshare scan failed', e && e.message); }
 }
 
 /* History is private Drive data. Read paths never create folders or month files. */
@@ -1452,7 +1482,7 @@ function histEntry(kind, type, target, changes, extra, user) {
     target: { id: target.id, cid: target.cid || '', label: String(target.label || '').slice(0, 200) },
     changes, extra: extra || {}, undoOf: '', undone: '' };
 }
-function histAppend(entry) {
+function histAppend(entry, strict) {
   try {
     withLock(() => {
       const dir = histDir(true), ym = entry.at.slice(0, 7);
@@ -1464,8 +1494,16 @@ function histAppend(entry) {
           Utilities.newBlob(JSON.stringify([entry]), 'application/json', name), { fields: 'id' });
       }
     });
-  } catch (e) { console.error('history append failed', e && e.message); }
+  } catch (e) { console.error('history append failed', e && e.message); if (strict) throw err('server', 'History could not be written: nothing was changed'); }
   return entry;
+}
+/** Month files that can be read; a damaged file is skipped (logged), never blocks the others */
+function histEach(fn) {
+  for (const f of histFiles()) {
+    let a;
+    try { a = histRead(f); } catch (e) { console.error('history file unreadable', f.id); continue; }
+    if (fn(f, a) === true) return;
+  }
 }
 function histRecord(kind, type, target, changes, extra, user) { return histAppend(histEntry(kind, type, target, changes, extra, user)); }
 function histDiff(old, next, keys) {
@@ -1483,18 +1521,18 @@ function histList(req) {
   // Accept an entry id as well as the timestamp|id cursor returned in `more`.
   if (/^\d{4}-\d{2}-[^T]+$/.test(before)) {
     for (const f of histFiles().filter(f => tagOf(f, 'ym') === before.slice(0, 7))) {
-      const h = histRead(f).find(h => h.id === before); if (h) cursor = h.at + '|' + h.id;
+      try { const h = histRead(f).find(h => h.id === before); if (h) { cursor = h.at + '|' + h.id; break; } } catch (e) { console.error('history file unreadable', f.id); }
     }
   }
-  for (const f of histFiles()) {
-    const a = histRead(f).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  histEach((f, a) => {
+    a.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
     for (const h of a) {
       if (cursor && (h.at + '|' + h.id) >= cursor) continue;
       if (q && !JSON.stringify([h.target.label, h.by, h.byName, h.changes]).toLowerCase().includes(q)) continue;
       items.push(h);
     }
-    if (items.length > 150) break;
-  }
+    return items.length > 150;
+  });
   items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
   const more = items.length > 150;
   return { items: items.slice(0, 150), more: more ? items[149].at + '|' + items[149].id : false };
@@ -1524,7 +1562,7 @@ function histParent(f, allowed) {
 function histState(type, f) {
   const d = parseObj(f.description);
   let out = Object.assign({}, d);
-  if (type === 'file') out = { name: f.name, type: tagOf(f, 'type'), expiry: tagOf(f, 'expiry'), note: descSplit(f.description).note, ptype: tagOf(f, 'ptype'), nmtype: tagOf(f, 'nmtype') };
+  if (type === 'file') out = { name: f.name, type: tagOf(f, 'type') || 'other', expiry: tagOf(f, 'expiry'), note: descSplit(f.description).note, ptype: tagOf(f, 'ptype'), nmtype: tagOf(f, 'nmtype') };
   if (type === 'customer') out.name = f.name;
   out.del = tagOf(f, 'del'); out.parent = (f.parents || [])[0] || '';
   return out;
@@ -1563,7 +1601,7 @@ function histApply(op, changes, histId) {
 function histRestore(req, user) {
   return withLock(() => {
     let entry;
-    for (const f of histFiles()) { entry = histRead(f).find(h => h.id === req.id); if (entry) break; }
+    histEach((f, a) => { entry = a.find(h => h.id === req.id); return !!entry; });
     if (!entry) throw err('not_found', 'History entry not found');
     if (entry.undone) throw err('undo_unavailable', 'Entry already restored');
     const ops = entry.extra.ops || [{ type: entry.type, id: entry.target.id, cid: entry.target.cid, changes: entry.changes }];
@@ -1574,8 +1612,8 @@ function histRestore(req, user) {
         const current = state[c.k] == null ? '' : state[c.k], k = ops.length === 1 ? c.k : op.id + ':' + c.k;
         const choice = req.pick && Object.prototype.hasOwnProperty.call(req.pick, k) ? req.pick[k] : '';
         if (choice && choice !== 'old' && choice !== 'current') throw err('bad_request', 'Invalid restore choice');
+        if (current === c.old || choice === 'current') continue;   // already the old value: nothing to restore, no conflict
         if (current !== c.new && !choice) conflict.push({ k, old: c.old, new: c.new, current });
-        if (choice === 'current' || current === c.old) continue;
         // Moves can only be undone from the recorded destination, even with an explicit field choice.
         if (c.k === 'parent' && current !== c.new) {
           if (choice === 'old') conflict.push({ k, old: c.old, new: c.new, current });
@@ -1615,13 +1653,11 @@ function histRestore(req, user) {
     restored.undoOf = entry.id;
     // Undelete parents first, then move children; preflight above made no writes.
     changed.sort((a, b) => Number(undeleting.has(b.op.id)) - Number(undeleting.has(a.op.id)));
+    histAppend(restored, true);   // written before anything changes: a failure changes nothing
     changed.forEach(p => histApply(p.op, p.changes, restored.id));
-    histAppend(restored);
+    liveReset();
     try {
-      for (const f of histFiles()) {
-        const a = histRead(f), h = a.find(h => h.id === entry.id);
-        if (h) { h.undone = restored.id; histWrite(f, a); break; }
-      }
+      histEach((f, a) => { const h = a.find(h => h.id === entry.id); if (h) { h.undone = restored.id; histWrite(f, a); return true; } });
     } catch (e) { console.error('history mark failed', e && e.message); }
     return { id: restored.id, entry: restored };
   });
@@ -1636,6 +1672,10 @@ function vehMerge(req, user) {
     const ids = [...new Set(req.fileIds)];
     if (legacy && ids.length) throw err('bad_request', 'Legacy vehicles have no record files');
     if (legacy && parseObj(assertCustomer(from.customer).description).legacyHidden) throw err('deleted', 'Legacy vehicle is hidden');
+    if (legacy) {   // preflight: legacyMark below must not fail after the history line is written
+      let cj; try { cj = JSON.parse(assertCustomer(from.customer).description || '{}'); } catch (e) { cj = null; }
+      if (!cj || typeof cj !== 'object' || Array.isArray(cj)) throw err('bad_data', 'Customer data is not readable');
+    }
     const files = ids.map(id => {
       const f = assertFile(id), own = ownerOf(f);
       if (own.vehicle !== from.id) throw err('bad_request', 'File belongs to another vehicle');
@@ -1646,21 +1686,23 @@ function vehMerge(req, user) {
     // never detach a file: every move needs a real source and a real target folder (preflight, nothing moved yet)
     moves.forEach(x => { if (!x.fromFolder || !x.toFolder || x.fromFolder === x.toFolder) throw err('bad_request', 'No target folder for a file'); });
     const ops = moves.map(x => ({ type: 'file', id: x.id, cid: from.customer, changes: [{ k: 'parent', old: x.fromFolder, new: x.toFolder }] }));
-    moves.forEach(x => Drive.Files.update({ appProperties: { vmb: batch } }, x.id, null, { addParents: x.toFolder, removeParents: x.fromFolder }));
     let deleted = false;
     if (req.deleteFrom === true) {
-      const live = legacy ? [] : vehicleLiveFiles(from.id);
+      const moved = new Set(moves.map(x => x.id));
+      const live = legacy ? [] : vehicleLiveFiles(from.id).filter(f => !moved.has(f.id));
       if (!live.length) {
         if (legacy) {
-          if (!legacyMark(from.customer, '1', true)) throw err('bad_data', 'Customer data is not readable');
           ops.push({ type: 'legacy', id: from.id, cid: from.customer, changes: [{ k: 'legacyHidden', old: '', new: '1' }] });
         } else ops.push({ type: 'vehicle', id: from.id, cid: from.customer, changes: [{ k: 'del', old: '', new: '1' }] });
         deleted = true;
       }
     }
     const h = histEntry('merge', legacy ? 'legacy' : 'vehicle', { id: from.id, cid: from.customer, label: legacy ? parseObj(assertCustomer(from.customer).description).plate : histRaw(from.id).name }, [], { files: moves, deleted, ops, toId: to.id, batch }, user);
+    histAppend(h, true);   // the history line first: if it cannot be written nothing moves
+    moves.forEach(x => Drive.Files.update({ appProperties: { vmb: batch } }, x.id, null, { addParents: x.toFolder, removeParents: x.fromFolder }));
+    if (deleted && legacy && !legacyMark(from.customer, '1', true)) throw err('bad_data', 'Customer data is not readable');
     if (deleted && !legacy) softTag(from.id, h.id);
-    histAppend(h);
+    liveReset();
     return { id: h.id, files: moves, deleted };
   });
 }
@@ -1669,21 +1711,27 @@ function vehicleLiveFiles(id) {
   return folders.reduce((out, p) => out.concat(listAll("'" + p + "' in parents and trashed=false").filter(f => f.mimeType !== FOLDER)), []);
 }
 
+/* v5.6: "live" = not soft-deleted and no soft-deleted folder above it. Cache per request (reset by doPost and after
+   every soft delete / restore); the walk stops at the root folder; a Drive error never hides an item. */
+let LIVE = {}, LIVE_ROOT = null;
+function liveReset() { LIVE = {}; }
+function liveOf(f) { return liveWalk(f) !== false; }   // unknown (Drive error) = shown
+/** true / false, or null when a Drive error made it unknown (null is never cached, so siblings check again) */
+function liveWalk(f) {
+  if (isDel(f)) return false;   // the item's own tag is always read fresh (from the listing); only parent folders are cached
+  if (LIVE_ROOT === null) LIVE_ROOT = PropertiesService.getScriptProperties().getProperty('ROOT_ID') || '';
+  const pid = (f.parents || [])[0];
+  if (!pid || f.id === LIVE_ROOT || pid === LIVE_ROOT) return true;
+  if (Object.prototype.hasOwnProperty.call(LIVE, pid)) return LIVE[pid];
+  let parent;
+  try { parent = Drive.Files.get(pid, { fields: 'id,parents,appProperties,trashed' }); } catch (e) { return null; }
+  const r = parent.trashed ? false : liveWalk(parent);
+  if (r !== null) LIVE[pid] = r;
+  return r;
+}
 function listAll(q, includeDeleted) {
-  const out = [], seen = {};
-  const live = f => {
-    if (Object.prototype.hasOwnProperty.call(seen, f.id)) return seen[f.id];
-    seen[f.id] = false;
-    if (isDel(f)) return false;
-    const pid = (f.parents || [])[0];
-    if (pid) {
-      let parent;
-      if (Object.prototype.hasOwnProperty.call(seen, pid)) return seen[f.id] = seen[pid];
-      try { parent = Drive.Files.get(pid, { fields: 'id,parents,appProperties,trashed' }); } catch (e) { return false; }
-      if (parent.trashed || !live(parent)) return false;
-    }
-    return seen[f.id] = true;
-  };
+  const out = [];
+  const live = liveOf;
   let page;
   do {
     const r = Drive.Files.list({ q, fields: 'nextPageToken,files(' + FIELDS + ',trashed)', pageSize: 1000, pageToken: page, spaces: 'drive' });
