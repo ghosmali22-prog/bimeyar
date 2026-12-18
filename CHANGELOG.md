@@ -1,5 +1,20 @@
 # Changelog
 
+## v5.6.2 (2026-12-18) — second review fixes, backend Version 29
+
+- **Lock screen**: if the app locked itself (15 min) while a confirm box was open (Restore, plate change…), the sheet
+  behind it was drawn again over the lock screen. Now nothing continues after a lock / sign-out.
+- **Public links**: a file hidden again by a Restore (restore of a restore) kept its "anyone with the link" access, and
+  a delete looked only at the first page of permissions. Now every hide removes it, on every page.
+- **Share vs delete**: "Share" now runs under the same lock as delete, so a file deleted at that moment is never made public.
+- **Vehicle #1**: a form still open on "vehicle #1" after it was deleted (or saved in another window) no longer creates
+  a vehicle; it asks to reload.
+- **Trash & History**: "Show older" works (it repeated the first page after 150 lines).
+- **พ.ร.บ.**: after a Restore of a พ.ร.บ. row / insured, the section shows the fresh list.
+- **Duplicates / delete vehicle**: if the vehicle got a new file meanwhile, the app says the files moved but the vehicle
+  stayed (it no longer says "hidden").
+- **Deploy Apps Script Version 29 on the existing deployment (New version, same /exec URL).** No new scopes.
+
 ## v5.6.1 (2026-12-18) — review fixes, backend Version 28
 
 - **Speed**: since v5.6.0 the check "is this item hidden?" made one Drive call per folder when the app loaded the list
