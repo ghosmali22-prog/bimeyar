@@ -175,7 +175,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.6.0 (PR feature/v5.6.0; backend Version 27 NOT deployed yet)**: frontend **v5.6.0** (`APP_VERSION` 5.6.0, SW
+- **v5.6.0 (PR #35 merged 18 Dec 2026; backend Version 27 DEPLOYED 18 Dec 2026 12:44, Code.gs from b33fc12)**: frontend **v5.6.0** (`APP_VERSION` 5.6.0, SW
   cache `bimeyar-v5.6.0`, shell adds `js/trash.js` + `js/history.js`). **Soft delete only (owner's rule)**: deletes are
   admin-only and set `appProperties.del='1'` (+ `delAt`, `delH`); `isDel` / `listAll(q, includeDeleted)` hide them in
   every path; NEVER add `trashed: true` (tests check it; only the two temp Google Docs of the old invoice PDF builder).
