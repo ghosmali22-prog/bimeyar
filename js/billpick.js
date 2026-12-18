@@ -55,15 +55,19 @@ export function rowFor(f, rows, vehicles) {
   return rows.length === 1 ? 0 : -1;
 }
 
-/** Suggested ticks: for each row, the newest file in folder 1 (else 5.2) of its vehicle or of a same-plate vehicle. */
+/**
+ * Suggested ticks: for each row, the newest file in folder 1 (else 5.2) of ITS OWN vehicle record first;
+ * only when that record has none, of a same-plate record (renewal / "vehicle #1"). A 2025 bill never gets the 2026 policy.
+ */
 export function suggestPicks(files, rows, vehicles, customerId) {
   const out = {};
   rows.forEach((r, i) => {
-    const pk = plateKey(r.plate);
-    const ids = new Set(vehicles.filter(v => !v.legacy && (v.id === r.vehicleId || (pk && plateKey(v.plate) === pk))).map(v => v.id));
-    for (const slot of ['1', '5.2']) {
-      const f = files.filter(x => x.customerId === customerId && readable(x) && ids.has(x.vehicleId) && x.vslot === slot).sort(newest)[0];
-      if (f && !(f.id in out)) { out[f.id] = i; return; }
+    const pk = plateKey(r.plate), real = vehicles.filter(v => !v.legacy);
+    const own = new Set(real.filter(v => v.id === r.vehicleId).map(v => v.id));
+    const same = new Set(real.filter(v => v.id !== r.vehicleId && pk && plateKey(v.plate) === pk).map(v => v.id));
+    for (const ids of [own, same]) for (const slot of ['1', '5.2']) {
+      const f = files.filter(x => x.customerId === customerId && readable(x) && ids.has(x.vehicleId) && x.vslot === slot && !(x.id in out)).sort(newest)[0];
+      if (f) { out[f.id] = i; return; }
     }
   });
   return out;

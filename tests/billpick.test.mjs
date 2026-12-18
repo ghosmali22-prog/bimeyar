@@ -50,6 +50,10 @@ eq(rowFor(files.find(x => x.id === 'v3pol'), [rows[0]], vehicles), 0, 'one row: 
 eq(suggestPicks(files, rows, vehicles, C), { p1: 0, p2: 1 }, 'suggested picks');
 eq(suggestPicks(files.filter(x => x.id !== 'p1' && x.id !== 'p1old'), [rows[0]], vehicles, C), { prev: 0 }, 'falls back to 5.2');
 
+// v5.7 review: a bill for the 2025 record suggests the 2025 policy, not the newer 2026 one of the same plate
+eq(suggestPicks(files, [{ vehicleId: 'v0', plate: '99-9999' }], vehicles, C), { prev: 0 }, 'own record first');
+eq(suggestPicks(files.filter(x => x.id !== 'prev'), [{ vehicleId: 'v0', plate: '99-9999' }], vehicles, C), { p1: 0 }, 'same plate only when the record has none');
+
 // plan: grouped per row, missing rows reported
 eq(readPlan({ p1: 0, p2: 1, v3pol: 0, nm: -1 }, 2), { plan: [{ row: 0, ids: ['p1', 'v3pol'] }, { row: 1, ids: ['p2'] }], missing: ['nm'] }, 'plan');
 eq(readPlan({ a: 5 }, 2).missing, ['a'], 'row out of range');

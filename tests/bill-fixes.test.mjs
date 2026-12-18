@@ -46,13 +46,13 @@ const uiSource = readFileSync(new URL('../js/billui.js', import.meta.url), 'utf8
   .replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*;\r?\n/gm, '').replace(/\bexport /g, '');
 function harness({ company = false, rows, confirm = true, store = {} } = {}) {
   const log = { asks: [], toasts: [], prepared: [], reads: [], draws: 0 };
-  const deps = { ...bill, billFromAi, policyFiles, DEF_SETTINGS, ...billpick, FOLDERS: [], CSLOTS: [],
+  const deps = { ...bill, billFromAi, policyFiles, DEF_SETTINGS, ...billpick, FOLDERS: [], CSLOTS: [], isoToday: () => '2026-01-01',
     localStorage: { getItem: () => null }, document: { querySelector: () => null },
     prepare: async f => { log.prepared.push(f); return [{ mime: 'application/pdf', data: 'SYNTHETIC' }]; } };
   const ui = new Function(...Object.keys(deps), uiSource + `
     redraw = () => { log.draws++; }; preview = () => {}; paintFoot = () => {};
     return { setup(ctx, state, settings, logger) { x = ctx; B = state; SET = settings; log = logger; },
-      onChange, aiRead, aiRowHtml, doExport, actions: ACTS, get: () => B };
+      onChange, aiRead, aiRowHtml, doExport, setPaid, pickRead, actions: ACTS, get: () => B };
     var log;
   `)(...Object.values(deps));
   const state = { d: { company, customerId: 'fake-c', insurer: { name: 'ทดสอบ' }, cust: {}, rows: rows || [{ vehicleId: 'fake-v', insurer: 'ทดสอบ', net: '', total: '100' }] }, ex: { done: [] } };
@@ -122,4 +122,39 @@ test('company export guards every format and opening export, including saved bil
   assert.equal(bill.missingWhtNet([{ net: '0', total: '10' }, {}], true), false);
   const h = harness(); h.ui.actions['bl-ex'](); assert.equal(h.state.ex.open, true);
   assert.ok(bill.rowCalc({ total: '100' }).warn.some(w => w.f === 'net'));
+});
+
+/* v5.7.0 review fixes (Codex gpt-6.3-astra findings) */
+test('deleting a bill row unticks the files picked for it and keeps the others on their renumbered row', () => {
+  const h = harness({ rows: [{ vehicleId: 'fake-v', plate: '99-0001' }, { vehicleId: 'other', plate: '99-0002' }] });
+  h.ctx.allVehicles = () => [{ id: 'fake-v', plate: '99-0001' }, { id: 'other', plate: '99-0002' }];
+  h.state.pick = { open: false, ids: new Set(['old', 'wrong-v']), rowOf: {}, thumbs: {} };
+  h.ui.actions['bl-row-del']({ dataset: { i: '0' } });
+  assert.deepEqual([...h.state.pick.ids], ['wrong-v'], 'the deleted row policy is no longer picked');
+  assert.deepEqual(h.state.pick.rowOf, { 'wrong-v': 0 });
+  assert.equal(h.state.d.rows.length, 1);
+});
+
+test('export waits while the AI fills the form; uploads above 8 files are refused before reading', async () => {
+  const h = harness(); h.state.aiBusy = 0;
+  h.ui.actions['bl-ex'](); assert.equal(h.state.ex.open, undefined);
+  await h.ui.doExport('pdf'); assert.equal(h.state.ex.busy, undefined);
+  assert.ok(h.log.toasts.every(t => t[0] === 'bill.aiBusy') && h.log.toasts.length === 2);
+  const h2 = harness({ store: { billAiRead: async () => { throw new Error('must not be called'); } } });
+  await h2.ui.aiRead(0, Array.from({ length: 9 }, (_, i) => new File(['synthetic'], `T${i}.pdf`)));
+  assert.equal(h2.log.prepared.length, 0); assert.equal(h2.log.toasts[0][0], 'bill.pickMax');
+  const h3 = harness(); h3.state.pickBusy = true;
+  await h3.ui.aiRead(0, [new File(['synthetic'], 'T.pdf')]); assert.equal(h3.log.prepared.length, 0, 'no single-row read during a picker read');
+});
+
+test('marking paid refreshes the lists even when the bill sheet was closed meanwhile', async () => {
+  let release, changed = 0;
+  const store = { billStatus: () => new Promise(r => { release = r; }) };
+  const h = harness({ store }); h.ctx.changed = () => changed++;
+  h.state.id = 'synthetic-bill'; h.state.paid = {}; h.state.d.n = 1;
+  const p = h.ui.setPaid('main', true);
+  assert.equal(h.state.payBusy, 'main');
+  h.ui.setup(h.ctx, { d: { rows: [] }, ex: {} }, { insurers }, h.log);   // another sheet is open now
+  release({}); await p;
+  assert.equal(changed, 1);
 });

@@ -1111,7 +1111,7 @@ function caseFile(c, mine) {
   const m = S.exp[c.id] || { st: 'none' };
   // v5.7: the customer's v5.5 bills (BL-…) are listed too; they load once, then the panel draws again
   if (!S.bills) loadBills();
-  const bills = (S.bills || []).filter(b => b.cid === c.id).sort((a, b) => String(b.no).localeCompare(String(a.no)))
+  const bills = custBillList(c.id).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)))
     .map(b => ({ id: b.id, bill: true, no: b.no, issue: b.issue, status: b.status || 'unpaid', t: { total: (+b.payable || 0) / 100 } }));
   const invs = bills.concat(S.invoices.filter(i => i.customerId === c.id));
   const custRows = infoRows(c, FIELD_GROUPS.customer.filter(k => k !== 'name'));
@@ -1458,17 +1458,29 @@ function drawInv() {
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
 }
 /** v5.5 bills (BL-…): summaries only; an older backend without billList simply shows none */
-let billsBusy = false, billsAgain = false;
-function loadBills() {
+/* v5.7: one request per store; a change (force) starts a new one and any older answer is ignored */
+let billsGen = 0, billsReq = null;
+function loadBills(force = false) {
   const store = S.store; if (!store?.billList) return;
-  if (billsBusy) { billsAgain = true; return; }   // v5.7: a change during a load asks again (a stale answer is never kept)
-  billsBusy = true; billsAgain = false;
-  store.billList().then(r => { if (S.store === store && !billsAgain) S.bills = r?.bills || []; }, () => { if (S.store === store && !billsAgain) S.bills = []; })
-    .finally(() => {
-      billsBusy = false; if (S.store !== store) return;
-      if (billsAgain) return loadBills();
-      if (S.view === 'inv') drawInv(); else if (hasPanel() && S.sel) drawPanel(false);
-    });
+  if (!force && billsReq && billsReq.store === store) return;   // a redraw while loading reuses the running request
+  const gen = ++billsGen; billsReq = { store, gen };
+  store.billList().then(r => r?.bills || [], () => []).then(list => {
+    if (gen !== billsGen || S.store !== store) return;
+    billsReq = null; S.bills = list; S.custBills = {};
+    if (S.view === 'inv') drawInv(); else if (hasPanel() && S.sel) drawPanel(false);
+  });
+}
+/** the customer panel's bills: the shared list, or (when it is cut at 500) this customer's own list */
+const BILLS_CAP = 500;
+function custBillList(cid) {
+  if (!S.bills) return [];
+  if (S.bills.length < BILLS_CAP) return S.bills.filter(b => b.cid === cid);
+  S.custBills ||= {};
+  if (!S.custBills[cid] && S.store?.billList) {
+    const store = S.store, box = S.custBills; box[cid] = [];
+    store.billList(cid).then(r => { if (S.store === store && S.custBills === box) { box[cid] = r?.bills || []; if (hasPanel() && S.sel === cid) drawPanel(false); } }, () => { });
+  }
+  return S.custBills[cid];
 }
 /** The tab pill slides to the chosen tab (one element; its position and width follow the button) */
 function placeInvPill(bar) {
@@ -3867,7 +3879,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
   allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids) : Promise.resolve({}),
   preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id) }); },
-  customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); else loadBills(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
+  customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
   }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
     owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
