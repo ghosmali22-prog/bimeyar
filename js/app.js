@@ -20,7 +20,9 @@ import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
 import { PTYPES, aiTypeOf, NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
-import { openViewer, closeViewer, viewerOpen, viewerDocked } from './viewer.js';
+import { openViewer, closeViewer, viewerOpen, viewerDocked, pdfjs } from './viewer.js';
+import { openConvert } from './convertui.js';
+import { canConvert } from './convert.js';
 import { setAiAsk } from './aiconsent.js';
 import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
@@ -842,12 +844,14 @@ const folderName = f => f.cslot && CSLOT_LABEL[f.cslot] ? iso(CSLOT_LABEL[f.cslo
 function fileTile(f, i, light = false) {
   const ty = TYPES[f.type] || TYPES.other, c = light ? cust(f.customerId) : null;
   const left = f.expiry && !f.invoice ? daysLeft(f.expiry) : null;
-  return `<button class="tile" data-act="open-file" data-id="${esc(f.id)}" style="--i:${Math.min(i, 14)}">
+  // v5.8: the "Download as…" button is a sibling of the tile's <button> (never nested), in the thumbnail's free corner
+  const cv = convOk(f) ? `<button type="button" class="tile-cv" data-act="conv-file" data-id="${esc(f.id)}" title="${esc(t('cv.title'))}" aria-label="${esc(t('cv.title') + ': ' + f.name)}">${icon('download', 16)}</button>` : '';
+  return `<div class="tile-w"><button class="tile" data-act="open-file" data-id="${esc(f.id)}" style="--i:${Math.min(i, 14)}">
     <span class="thumb">${f.thumb ? thumbImg(f.thumb, ty.icon) : ftBadge(f)}
       ${left !== null && left <= 30 ? `<em class="flag ${left < 0 ? 'bad' : 'warn'}">${left < 0 ? t('flag.expired') : t('flag.days', { n: left })}</em>` : ''}${f.invoice ? `<em class="inv-flag">${t('q.invoice')}</em>` : ''}${f.shared ? linkFlag() : ''}</span>
     <b>${esc(f.name)}</b>
     <small>${c ? esc(c.name) + ' · ' : ''}${light ? folderName(f) : typeLabel(f.type)} · ${fmtDay(f.createdAt)}</small>
-  </button>`;
+  </button>${cv}</div>`;
 }
 
 // Thumbnails come from the backend (files are private), a batch at a time for what's on screen
@@ -1316,6 +1320,19 @@ function secFile(x) {
     <button class="btn ${on ? 'primary' : 'ghost'} sm pc-view" data-act="sec-view" data-id="${esc(x.id)}" aria-label="${esc(t('sec.view') + ': ' + x.name)}">${icon('eye', 16)}<span>${t('sec.view')}</span></button></div>`;
 }
 const fileItem = f => ({ id: f.id, name: f.name, mime: f.mime, pdf: isPdf(f) && !isImage(f), image: isImage(f), src: 'item', f });
+/* v5.8 "Download as…": converts a COPY for download only (js/convert.js + js/convertui.js); the file in Drive never
+   changes. Word -> PDF and PDF -> editable Word need backend Version 30 (me.conv) and a cloud store. */
+const convDrive = () => S.mode === 'cloud' && !!S.me?.conv && S.store?.kind === 'cloud';
+const convFile = it => ({ id: it.id, name: it.name || '', mime: it.mime || '' });
+function convOk(it) { return !!it && canConvert(convFile(it), { drive: convDrive() }); }
+function downloadAs(it, blob = null) {
+  const store = S.store; if (!store || !convOk(it)) return;
+  const prb = it.src === 'prb';
+  openConvert({ file: convFile(it), drive: convDrive(), pdfjs,
+    load: () => blob ? Promise.resolve(blob) : prb ? store.prbGetBlob(it.id) : store.getBlob(it.id),
+    driveConvert: to => store.convertFile(it.id, to, prb ? 'prb' : ''),
+    fail: handleError, done: name => toast(t('cv.done', { x: name })) });
+}
 function pcard({ ic, head, pill = '', meta = [], items = [], i = 0, note = '', vc = '' }) {
   const files = items.map(secFile).join('');
   const on = items.some(x => x.id === S.viewing);
@@ -1397,6 +1414,7 @@ function secView(id) {
     share: cloudEdit() ? it => { if (!host && it.src === 'prb') closeViewer(); run(() => it.src === 'prb' ? ACT['prb-share']({ dataset: { id: it.id } }) : shareLink(S.files.find(f => f.id === it.id))); } : null,
     canShare: it => it.src === 'prb' ? !!P.data?.rows.some(r => r.id === it.id) : !!S.files.find(f => f.id === it.id),
     details: it => { if (!host) closeViewer(); run(() => it.src === 'prb' ? prbOpen(it.id) : openFile(it.id)); },
+    convert: it => downloadAs(it), canConvert: convOk,
     onShow: it => { markViewing(it.id); glass.invalidate(300); },
     onClose: () => { markViewing(''); if ($('#secView')) drawSection(false); glass.invalidate(300); } });
 }
@@ -2206,6 +2224,7 @@ async function openFile(id) {
     </form>`}`,
     foot: `${isAdmin() ? `<button type="button" class="icon-btn danger" data-act="del-file" data-id="${esc(f.id)}" title="${t('btn.delete')}">${icon('trash', 17)}</button>` : ''}
       <button type="button" class="icon-btn" data-act="dl-file" title="${t('fl.download')}">${icon('download', 17)}</button>
+      ${convOk(f) ? `<button type="button" class="btn ghost sm" data-act="conv-file" data-id="${esc(f.id)}">${icon('download', 16)}<span>${t('cv.title')}</span></button>` : ''}
       ${canEdit() && !inv && aeReadable(f) ? `<button type="button" class="btn ghost sm" data-act="ae-file" data-id="${esc(f.id)}" title="${t('ae.file')}">${icon('wand', 16)}<span>${t('ae.file')}</span></button>` : ''}
       ${canEdit() && f.aib ? `<button type="button" class="btn danger-ghost sm" data-act="ae-undo" data-b="${esc(f.aib)}" data-id="${esc(f.id)}">${icon('history', 16)}<span>${t('ae.undo')}</span></button>` : ''}
       ${S.store.kind === 'cloud' && canEdit() ? `<button type="button" class="btn ghost sm sh-btn" data-act="share-link" title="${t('sh.copy')}" aria-label="${t('sh.copy')}">${icon('link', 16)}<span>${t('sh.copy')}</span></button>
@@ -3475,7 +3494,7 @@ function prbPreviewHtml(blob, el) {
 async function prbOpen(id) {
   const row = P.data.rows.find(r => r.id === id); if (!row) return;
   const ins = P.data.insured.find(i => i.id === row.insuredId);
-  sheet({ title: esc(row.name), sub: esc(ins?.name || ''), cls: 'xwide', body: `${prbTable([row])}<dl class="prb-facts">${PRB_FIELDS.filter(k => row[k]).map(k => `<div><dt>${t('prb.' + k)}</dt><dd>${esc(PRB_DATES.has(k) ? fmtDay(row[k]) : row[k])}</dd></div>`).join('')}</dl><div id="prbFilePreview"><span class="spin sm"></span></div>`, foot: `${prbButton('prb-download', 'fl.download', id)}${prbButton('prb-send', 'fl.share', id)}${canEdit() ? `${prbButton('prb-edit', 'prb.edit', id)}${S.mode === 'cloud' ? prbButton(row.shared ? 'prb-unshare' : 'prb-share', row.shared ? 'prb.unshare' : 'prb.share', id) : ''}${isAdmin() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` : ''}` });
+  sheet({ title: esc(row.name), sub: esc(ins?.name || ''), cls: 'xwide', body: `${prbTable([row])}<dl class="prb-facts">${PRB_FIELDS.filter(k => row[k]).map(k => `<div><dt>${t('prb.' + k)}</dt><dd>${esc(PRB_DATES.has(k) ? fmtDay(row[k]) : row[k])}</dd></div>`).join('')}</dl><div id="prbFilePreview"><span class="spin sm"></span></div>`, foot: `${prbButton('prb-download', 'fl.download', id)}${convOk({ id, name: row.fileName || row.name, mime: row.mime }) ? prbButton('prb-conv', 'cv.title', id) : ''}${prbButton('prb-send', 'fl.share', id)}${canEdit() ? `${prbButton('prb-edit', 'prb.edit', id)}${S.mode === 'cloud' ? prbButton(row.shared ? 'prb-unshare' : 'prb-share', row.shared ? 'prb.unshare' : 'prb.share', id) : ''}${isAdmin() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` : ''}` });
   const target = $('#prbFilePreview'), store = S.store;
   const blob = await store.prbGetBlob(id);
   if (target.isConnected && store === S.store) prbPreviewHtml(blob, target);
@@ -3687,7 +3706,7 @@ const ACT = {
   'file-view'() {
     const f = cur?.f, blob = cur?.blob; if (!f || !blob) return;
     const store = S.store;
-    openViewer({ items: [fileItem(f)], index: 0, load: () => Promise.resolve(blob),
+    openViewer({ items: [fileItem(f)], index: 0, load: () => Promise.resolve(blob), convert: it => downloadAs(it, blob), canConvert: convOk,
       share: store.kind === 'cloud' && canEdit() ? it => run(() => shareLink(S.files.find(x => x.id === it.id) || f)) : null });
   },
   'invlist-tab'(el) { S.invTab = INV_TABS.includes(el.dataset.v) ? el.dataset.v : 'motor'; drawInv(); },
@@ -3794,6 +3813,14 @@ const ACT = {
   'ai-new'(el) { return ACT.smart(el); },   // v3 "Add customer with AI" is now Smart upload
   'up-ai-retry'(el) { const it = U?.items[+el.closest('.up-row').dataset.i]; if (!it) return; it.ai = 'wait'; it.err = ''; drawUpload(); aiQueue(); },
   'dl-file'() { if (cur?.blob) download(cur.blob, cur.f.name); },
+  'conv-file'(el) {
+    const f = S.files.find(x => x.id === el.dataset.id) || (cur?.f.id === el.dataset.id ? cur.f : null); if (!f) return;
+    downloadAs(fileItem(f), cur?.f.id === f.id ? cur.blob : null);
+  },
+  'prb-conv'(el) {
+    const row = P.data?.rows.find(r => r.id === el.dataset.id); if (!row) return;
+    downloadAs({ id: row.id, name: row.fileName || row.name, mime: row.mime, src: 'prb' });
+  },
   'share-file'() { if (cur?.blob) return shareBlob(cur.blob, cur.f.name); },
   async 'del-file'(el) {
     if (!isAdmin()) return toast(t('err.role'), 'err');
@@ -3880,7 +3907,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   files: () => S.files, confirm: confirmBox, ymText,
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
   allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids).then(r => { for (const [id, url] of Object.entries(r || {})) { const f = url && S.files.find(z => z.id === id); if (f) f.thumb = url; } return r; }) : Promise.resolve({}),
-  preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id) }); },
+  preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id), convert: it => downloadAs(it), canConvert: convOk }); },
   customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => {
     if (!String(vid).startsWith('L:')) return vid;

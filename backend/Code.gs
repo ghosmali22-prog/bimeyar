@@ -241,7 +241,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -875,6 +875,10 @@ const ACTIONS = {
     },
   },
 
+  // v5.8 "Download as…": Word -> PDF and PDF -> editable Word (Thai OCR) through a TEMPORARY copy in root/_app/tmp.
+  // The original file is never changed; the copy is moved to the Drive trash right after (convTrash, tag 'tmp' only).
+  convertFile: { need: 'viewer', run: (req, user) => convertFile(req, user) },
+
   // Small thumbnails as data: URLs, cached for 6 hours
   thumbs: {
     need: 'viewer',
@@ -1272,6 +1276,78 @@ function backgroundsDir(create, rootGiven) {
   const app = appChild(root, 'app', '_app', create);
   return app ? appChild(app, 'backgrounds', 'backgrounds', create) : '';
 }
+/* ============================ v5.8 file conversion (download only) ============================ */
+// "Download as…": most conversions run in the browser. Only Word -> PDF and PDF -> editable Word (Thai OCR) need
+// Google: a TEMPORARY Google Doc copy in root -> "_app" -> "tmp" (never inside a customer folder), exported, then moved
+// to the Drive trash at once (convTrash: only files tagged bimeyar='tmp' + conv='1' directly in that folder). The
+// original file is never changed (no name, description or tag write).
+const CONV_MAX = 20 * 1048576;       // owner's limit for Drive conversions (20 MB)
+const CONV_OUT_MAX = 30 * 1048576;
+const CONV_PER_HOUR = 30;
+const GDOC = 'application/vnd.google-apps.document';
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const CONV_WORD = { 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 1, 'application/msword': 1,
+  'application/vnd.oasis.opendocument.text': 1, 'application/rtf': 1, 'text/rtf': 1 };
+/** root -> "_app" -> "tmp" (bimeyar='tmp'); made by the first conversion only. */
+function convDir(create, rootGiven) {
+  const root = rootGiven || prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'tmp', 'tmp', create) : '';
+}
+/** Moves ONE temporary copy to the Drive trash, only if it is tagged tmp/conv and sits directly in the tmp folder. */
+function convTrash(id, dir) {
+  let f;
+  try { f = Drive.Files.get(id, { fields: 'id,mimeType,parents,appProperties' }); } catch (e) { return false; }
+  if (!dir || tagOf(f, 'bimeyar') !== 'tmp' || tagOf(f, 'conv') !== '1' || f.mimeType === FOLDER ||
+      (f.parents || []).length !== 1 || f.parents[0] !== dir) return false;
+  try { Drive.Files.update({ trashed: true }, id); } catch (e) { return false; }
+  return true;
+}
+/** Leftover copies (a conversion that timed out) older than 1 hour; at most 20 per call. */
+function convSweep(dir) {
+  const old = new Date(Date.now() - 3600000).toISOString();
+  listAll("'" + dir + "' in parents and " + tagQuery('tmp'), true)
+    .filter(f => f.mimeType !== FOLDER && String(f.createdTime || '') < old).slice(0, 20).forEach(f => convTrash(f.id, dir));
+}
+function convExport(id, mime) {
+  const r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '/export?mimeType=' + encodeURIComponent(mime),
+    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw err('convert_failed', 'Drive could not convert this file');
+  return r.getBlob().getBytes();
+}
+function convertFile(req, user) {
+  const to = req.to;
+  if (to !== 'pdf' && to !== 'docx') throw err('bad_request', 'Unknown format');
+  const f = req.src === 'prb' ? prbAssertFile(req.id) : assertFile(req.id);
+  const mime = String(f.mimeType || '');
+  if (to === 'pdf' ? !CONV_WORD[mime] : mime !== 'application/pdf') throw err('bad_request', 'This file cannot be converted to this format');
+  if (+f.size > CONV_MAX) throw err('too_big', 'File too big to convert');
+  const cache = CacheService.getScriptCache(), ck = 'cv_' + bgHash(user.email), n = +(cache.get(ck) || 0);
+  if (n >= CONV_PER_HOUR) throw err('busy', 'Too many conversions, try again later');
+  cache.put(ck, String(n + 1), 3600);
+  const root = rootId();
+  const dir = withLock(() => convDir(true, root));
+  try { convSweep(dir); } catch (e) { }
+  let id = '';
+  try {
+    const opt = { fields: 'id' };
+    if (to === 'docx') opt.ocrLanguage = 'th';
+    id = Drive.Files.copy({ name: 'tmp-convert-' + Date.now(), mimeType: GDOC, parents: [dir], appProperties: { bimeyar: 'tmp', conv: '1' } }, f.id, opt).id;
+    const outMime = to === 'pdf' ? 'application/pdf' : DOCX;
+    const bytes = convExport(id, outMime);
+    if (!bytes.length) throw err('convert_failed', 'Drive could not convert this file');
+    if (bytes.length > CONV_OUT_MAX) throw err('too_big', 'Converted file too big');
+    console.log('convert ' + JSON.stringify({ to: to, size: +f.size || 0 }));   // no names, no customer data
+    return { mime: outMime, data: Utilities.base64Encode(bytes) };
+  } catch (e) {
+    if (e.code) throw e;
+    throw err('convert_failed', 'Drive could not convert this file');
+  } finally {
+    if (id) convTrash(id, dir);
+  }
+}
+
 function bgHash(email) { return dsHash('bg:' + String(email || '').toLowerCase()).slice(0, 32); }
 function bgFiles(dir, uh) { return listAll("'" + dir + "' in parents and " + tagQuery('bg')).filter(f => f.mimeType !== FOLDER && tagOf(f, 'uh') === uh); }
 function bgTrash(email) {

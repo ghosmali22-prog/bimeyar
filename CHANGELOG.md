@@ -1,5 +1,33 @@
 # Changelog
 
+## v5.8.0 (2026-12-18) — "Download as…" on every file, backend Version 30
+
+- **New: "Download as…"** in the full-screen / docked viewer toolbar, the file window (next to Download), the พ.ร.บ.
+  file window and as a small button on every convertible file tile (bottom corner of the thumbnail; on hover on
+  desktop, always on phones). Only the formats that make sense for that file are offered, each with one honest line:
+  - PDF → **JPG** / **PNG** (every page; one page = one picture, several pages = one ZIP `name - p01.jpg`…),
+    quality Normal (200 DPI) or High (300 DPI). Exact look. Max 100 pages.
+  - PDF → **Word: exact look** (each page is a picture in the .docx, page size = the PDF page). Not editable.
+  - PDF → **Word: editable text** (needs Version 30): Google copies the PDF with Thai OCR and exports .docx.
+    **Layout may break**: columns, tables, logos and stamps move or disappear; OCR may misread Thai.
+  - Picture → **PDF** (A4, fitted, phone rotation applied), JPG ↔ **PNG** (see-through parts turn white in JPG;
+    photo info such as GPS / date is removed). HEIC opens only where the browser can read it (Safari).
+  - Word (.docx/.doc/.odt/.rtf) → **PDF** (needs Version 30): converted by Google; fonts / spacing may change a little.
+- Browser conversions run on the device (pdf.js 4.10.38 already pinned with SRI, canvas, the app's own ZIP writer and
+  a small JPEG-only PDF writer): nothing is uploaded and nothing is saved on the device. Progress with Cancel. Phone:
+  "Save" opens the share sheet (it needs a fresh tap); desktop downloads at once.
+- **Backend Version 30 (add-only)**: `convertFile` (viewer; customer files via `assertFile`, พ.ร.บ. files via
+  `prbAssertFile`; deleted files refused; max 20 MB; 30 per hour per person). It copies the file as a temporary Google
+  Doc into root → `_app` → `tmp` (`bimeyar='tmp'`, made by the first conversion), exports PDF / DOCX and moves the copy
+  to the Drive trash at once (`convTrash`: only files tagged `tmp` + `conv='1'` directly in that folder; leftovers older
+  than 1 hour are swept). The original file is never written. `me` returns `conv: 1`; without it (Version 29) the two
+  Google formats are simply not offered. No new OAuth scope (no `setup` run needed).
+- Tests: `tests/convert.test.mjs` (menus, names, caps, PDF xref offsets, .docx parts, wiring, every text has a note),
+  `tests/convert-backend.test.mjs` (fake Drive: tmp only, trashed at once, original unchanged, refusals, sweep, rate
+  limit); `softdelete` allows the one guarded `convTrash` line. Real headless-Chrome run: outputs checked with
+  pypdf / python-docx / Pillow (EN/TH/FA, 1440 px and 390 px).
+- CLAUDE.md "Current deployment" cleaned up (frontend line was still v5.6.2; backend rollback list).
+
 ## v5.7.0 (2026-12-18) — bill reads the policy from the customer's saved files (no backend change)
 
 - **Why v5.5.1's "saved policy" was not visible**: it listed only files of the row's exact vehicle record in folders

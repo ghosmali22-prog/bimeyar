@@ -1358,6 +1358,44 @@ const V53_TEXT = {
   'cn.taken': ['This number belongs to a customer in the Drive trash. Choose another number.', 'เลขนี้เป็นของลูกค้าที่อยู่ในถังขยะ Drive กรุณาเลือกเลขอื่น', 'این شماره مال مشتری‌ای در سطل زبالهٔ Drive است. شمارهٔ دیگری انتخاب کن.'],
   'cn.notReady': ['Customer numbers are being set up. Try again in a moment.', 'กำลังตั้งเลขที่ลูกค้า ลองอีกครั้งในอีกสักครู่', 'شماره‌گذاری مشتری‌ها در حال انجام است. کمی بعد دوباره امتحان کن.'],
 };
+/* v5.8 "Download as…" (js/convertui.js): one honest line under each format */
+const CV_TEXT = {
+  'cv.title': ['Download as…', 'ดาวน์โหลดเป็น…', 'دانلود به‌صورت…'],
+  'cv.jpg': ['JPG pictures', 'รูปภาพ JPG', 'عکس JPG'],
+  'cv.jpg.n': ['Exact look · one picture per page (many pages = one ZIP)', 'เหมือนต้นฉบับ · หนึ่งรูปต่อหนึ่งหน้า (หลายหน้า = ไฟล์ ZIP เดียว)', 'دقیقاً همان ظاهر · هر صفحه یک عکس (چند صفحه = یک فایل ZIP)'],
+  'cv.png': ['PNG pictures', 'รูปภาพ PNG', 'عکس PNG'],
+  'cv.png.n': ['Exact look · sharper text, bigger files', 'เหมือนต้นฉบับ · ตัวอักษรคมกว่า ไฟล์ใหญ่กว่า', 'دقیقاً همان ظاهر · متن تیزتر، فایل بزرگ‌تر'],
+  'cv.docxImg': ['Word: exact look', 'Word: หน้าตาเหมือนเดิม', 'Word: ظاهر دقیق'],
+  'cv.docxImg.n': ['Looks the same · text is NOT editable (each page is a picture)', 'หน้าตาเหมือนเดิม · แก้ไขข้อความไม่ได้ (แต่ละหน้าเป็นรูปภาพ)', 'ظاهرش همان است · متن قابل ویرایش نیست (هر صفحه یک عکس است)'],
+  'cv.docxOcr': ['Word: editable text', 'Word: แก้ไขข้อความได้', 'Word: متن قابل ویرایش'],
+  'cv.docxOcr.n': ['Text can be edited · layout may break (Thai text read by Google)', 'แก้ไขข้อความได้ · รูปแบบหน้าอาจเพี้ยน (Google อ่านข้อความภาษาไทย)', 'متن قابل ویرایش است · چیدمان ممکن است به‌هم بریزد (متن تایلندی را Google می‌خواند)'],
+  'cv.imgPdf': ['PDF', 'PDF', 'PDF'],
+  'cv.imgPdf.n': ['Same picture on an A4 page', 'รูปเดิมบนหน้า A4', 'همان عکس روی یک صفحهٔ A4'],
+  'cv.imgJpg': ['JPG', 'JPG', 'JPG'],
+  'cv.imgJpg.n': ['Same picture · see-through parts turn white · photo info (GPS, date) removed', 'รูปเดิม · ส่วนโปร่งใสเป็นสีขาว · ลบข้อมูลรูป (GPS, วันที่)', 'همان عکس · قسمت‌های شفاف سفید می‌شوند · اطلاعات عکس (GPS، تاریخ) حذف می‌شود'],
+  'cv.imgPng': ['PNG', 'PNG', 'PNG'],
+  'cv.imgPng.n': ['Same picture · photo info (GPS, date) removed', 'รูปเดิม · ลบข้อมูลรูป (GPS, วันที่)', 'همان عکس · اطلاعات عکس (GPS، تاریخ) حذف می‌شود'],
+  'cv.wordPdf': ['PDF', 'PDF', 'PDF'],
+  'cv.wordPdf.n': ['Converted by Google · fonts and spacing may change a little', 'Google แปลงให้ · ฟอนต์และระยะห่างอาจเปลี่ยนเล็กน้อย', 'تبدیل توسط Google · فونت و فاصله‌ها ممکن است کمی تغییر کنند'],
+  'cv.quality': ['Picture quality', 'คุณภาพรูป', 'کیفیت عکس'],
+  'cv.q.normal': ['Normal', 'ปกติ', 'معمولی'],
+  'cv.q.high': ['High', 'สูง', 'بالا'],
+  'cv.orig': ['The original file in Drive does not change.', 'ไฟล์ต้นฉบับใน Drive ไม่เปลี่ยนแปลง', 'فایل اصلی در Drive تغییر نمی‌کند.'],
+  'cv.working': ['Converting…', 'กำลังแปลง…', 'در حال تبدیل…'],
+  'cv.loading': ['Opening the file…', 'กำลังเปิดไฟล์…', 'در حال باز کردن فایل…'],
+  'cv.drive': ['Google is converting a temporary copy…', 'Google กำลังแปลงสำเนาชั่วคราว…', 'Google در حال تبدیل یک کپی موقت است…'],
+  'cv.page': ['Page {a} of {b}', 'หน้า {a} จาก {b}', 'صفحهٔ {a} از {b}'],
+  'cv.ready': ['Ready', 'พร้อมแล้ว', 'آماده است'],
+  'cv.save': ['Save', 'บันทึก', 'ذخیره'],
+  'cv.done': ['Downloaded: {x}', 'ดาวน์โหลดแล้ว: {x}', 'دانلود شد: {x}'],
+  'cv.tooMany': ['This PDF has {n} pages. The limit is 100 pages.', 'PDF นี้มี {n} หน้า จำกัดไม่เกิน 100 หน้า', 'این PDF {n} صفحه دارد. سقف ۱۰۰ صفحه است.'],
+  'cv.tooBig': ['The file is too big for this conversion (max 20 MB).', 'ไฟล์ใหญ่เกินไปสำหรับการแปลงนี้ (สูงสุด 20 MB)', 'فایل برای این تبدیل خیلی بزرگ است (حداکثر ۲۰ مگابایت).'],
+  'cv.decode': ['This browser cannot open this picture type (HEIC: use Safari on iPhone or Mac).', 'เบราว์เซอร์นี้เปิดรูปประเภทนี้ไม่ได้ (HEIC: ใช้ Safari บน iPhone หรือ Mac)', 'این مرورگر این نوع عکس را باز نمی‌کند (HEIC: از Safari روی iPhone یا Mac استفاده کن).'],
+  'cv.failed': ['Google could not convert this file. The original is unchanged.', 'Google แปลงไฟล์นี้ไม่ได้ ไฟล์ต้นฉบับไม่เปลี่ยนแปลง', 'Google نتوانست این فایل را تبدیل کند. فایل اصلی دست‌نخورده است.'],
+  'cv.busy': ['Too many conversions. Try again in an hour.', 'แปลงไฟล์บ่อยเกินไป ลองอีกครั้งในอีกหนึ่งชั่วโมง', 'تعداد تبدیل‌ها زیاد شد. یک ساعت دیگر دوباره امتحان کن.'],
+  'cv.gone': ['This file is no longer available.', 'ไฟล์นี้ไม่มีแล้ว', 'این فایل دیگر در دسترس نیست.'],
+};
+Object.assign(V5_TEXT, CV_TEXT);
 Object.assign(V5_TEXT, V53_TEXT);
 for (const [key, values] of Object.entries(V5_TEXT)) {
   for (const l of Object.keys(D)) {

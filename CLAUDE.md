@@ -135,6 +135,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 1. **Never delete or rewrite customer data in a migration.** Never permanently delete anything. Since v5.6 deletes
    never use the Drive trash either: admin-only soft delete (tag `del`), restorable by the owner in Trash & History.
+   Only exceptions (temporary copies made by the app, never customer data): the two temp Google Docs of the old invoice
+   builder and v5.8 `convTrash` (only files tagged `bimeyar='tmp'` + `conv='1'` directly in root/_app/tmp).
 2. **Keep the data format backwards compatible.** Do not rename or remove `appProperties` keys, folder-description
    fields, file types (`policy, car, id, claim, payment, other`) or action names. Only add new optional fields,
    and make the code work when they are missing on old items.
@@ -175,7 +177,18 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.7.0 (PR #39; frontend only, backend stays Version 29)**: `APP_VERSION` 5.7.0, SW cache
+- **v5.8.0 (PR on `feature/v5.8.0`; needs backend Version 30)**: `APP_VERSION` 5.8.0, SW cache `bimeyar-v5.8.0`, shell
+  adds `js/convert.js` + `js/convertui.js`. "Download as…" (viewer toolbar `.vw-conv`, file window, พ.ร.บ. window, tile
+  button `.tile-cv` = a sibling of the tile `<button>` inside `.tile-w`, never nested). Browser only: PDF → JPG/PNG
+  (ZIP for several pages, ≤ 100 pages, 200/300 DPI), PDF → picture Word, picture → PDF / JPG / PNG (pdf.js via the
+  exported `pdfjs()` of viewer.js, same SRI). Google (Version 30, `me.conv === 1`, cloud only): Word → PDF and PDF →
+  editable Word with Thai OCR through `convertFile` (viewer role; `assertFile` / `prbAssertFile`; ≤ 20 MB; 30/hour/person).
+  The temp Google Doc lives ONLY in root → `_app` → `tmp` (`bimeyar='tmp'`, created by the first conversion) and goes to
+  the Drive trash in `finally` (`convTrash` checks the tags and the parent; `convSweep` = leftovers > 1 h). The original
+  file is never written. Results are never cached. Tests: `convert`, `convert-backend`. Without Version 30 the app
+  just hides the two Google formats. **Rollback**: tag **`v5.7.0-stable`** + backend **Version 29** (only `convertFile`
+  and `me.conv` were added; `_app/tmp` may stay, empty).
+- **v5.7.0 (PR #39 merged 18 Dec 2026; frontend only, backend stays Version 29)**: `APP_VERSION` 5.7.0, SW cache
   `bimeyar-v5.7.0`, shell adds `js/billpick.js`. Bill "Policy from saved files": `js/billpick.js` (pure, tested:
   `readable`, `pickGroups`, `rowFor`, `suggestPicks`, `readPlan`) + picker UI in `js/billui.js` (`pickHtml`, `pickRead`,
   `aiRead(i, files, savedIds)` only for this customer's readable files). The browser downloads the picked files
@@ -249,10 +262,11 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 29** (v5.6.2) live, same `/exec` URL. Roll back: **Version 28** (v5.6.1),
-  Version 27 (v5.6.0), then Version 26 = v5.5.1 (optional insurer aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0.
-  Roll back: Manage deployments → edit → choose **Version 25** (then Version 23 = v5.4.0,
-  Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1).
+- **Backend**: Apps Script deployment **Version 29** (v5.6.2, deployed 18 Dec 2026 17:34) live, same `/exec` URL;
+  **Version 30** (v5.8.0 `convertFile`) is next. Roll back: Manage deployments → edit → choose the version:
+  Version 29 = v5.6.2 (also v5.7.0), Version 28 = v5.6.1, Version 27 = v5.6.0, Version 26 = v5.5.1 (optional insurer
+  aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0,
+  Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1.
   `backend/Code.gs` on `main` must stay identical to the deployed version (compare before the next backend deploy).
   Version 19 = v4.10.0 (appearance), Version 18 = v4.8.0 (sliding device sessions), Version 17 = v4.7.x.
   Version 15 = v4.5.3 (พ.ร.บ. section + accuracy fixes).
@@ -260,7 +274,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.6.2 after PR #38. Rollback: tag **`v5.6.2-stable`** (= v5.6.2) + Version 29; tag
+- **Frontend**: `main` = v5.7.0 after PR #39 (v5.8.0 after its PR). Rollback: tag **`v5.7.0-stable`** (= v5.7.0) +
+  Version 29; tag **`v5.6.2-stable`** (= v5.6.2) + Version 29; tag
   **`v5.6.1-stable`** (= v5.6.1) + backend **Version 28**; tag **`v5.6.0-stable`** (= v5.6.0) + Version 27;
   tag **`v5.5.1-stable`** (= v5.5.1) + Version 26; tag **`v5.5.0-stable`** (= v5.5.0) +
   backend **Version 25**. Earlier: tag **`v5.4.0-stable`** (= v5.4.0) + Version 23; tag **`v5.3.0-stable`** (= v5.3.0) +
@@ -282,6 +297,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
 - Tests (v5.5 bills): `node tests/bill.test.mjs` (satang maths, all spec cases), `billset`, `billlayout`, `billsave`
   (backend save / numbering / PDF per number on the fake Drive), `billexport`, `billai`, `gs-syntax` (no BigInt), `sw-shell`.
   Local testing: `python serve.py` (no-cache, port 8765).
+- Tests (v5.8): `node tests/convert.test.mjs` + `node tests/convert-backend.test.mjs` ("Download as…").
 - Tests: `node tests/custno.test.mjs` (v5.4 customer numbers: migration order, next number, swap, undo, no duplicates) + `node tests/custno-guard.test.mjs` (a customer whose description is not a JSON object is skipped, never overwritten), `node tests/sections.test.mjs` (v5.2 classification + backend tags), `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 

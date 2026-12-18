@@ -64,7 +64,9 @@ assert.ok(writes.length);
 assert.equal(Object.values(Drive.files).some(f => f.trashed), false);
 const source = readFileSync(new URL('../backend/Code.gs', import.meta.url), 'utf8');
 const trash = source.split('\n').filter(l => /trashed\s*:\s*true/.test(l));
-assert.equal(trash.length, 2, 'only the two temporary Google Docs may go to trash');
+// two temporary Google Docs of the old invoice builder + v5.8 convTrash (tmp copies only, see tests/convert-backend.test.mjs)
+assert.equal(trash.length, 3, 'only the temporary Google Docs may go to trash');
+assert.equal(trash.filter(l => /trashed: true \}, id\); \} catch \(e\) \{ return false; \}/.test(l)).length, 1, 'one guarded convTrash line');
 assert.ok(trash.every(l => /try \{ Drive.Files.update\(\{ trashed: true \}, (id|docId)\); \} catch/.test(l)));
 console.log('softdelete: permissions, lists, assertions, numbering, PRB and no-trash checks passed');
 
