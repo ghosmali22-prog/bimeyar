@@ -414,7 +414,9 @@ const ACTIONS = {
         if (want !== own.ym) out.monthMove = { from: own.ym, to: want };
         return out;
       }
-      assertCustomer(v.customerId);
+      const c0 = assertCustomer(v.customerId);
+      // v5.6.2: a form still open on "vehicle #1" after it was deleted / already converted elsewhere changes nothing
+      if (req.fromLegacy === true && parseObj(c0.description).legacyHidden) throw err('deleted', 'Vehicle #1 was deleted or already saved; reload');
       const first = vehicleMerge({}, fields, user, false);   // checks the plate and the dates
       const ym = ymOk(v.ym) || ymOf(first);
       const hit = withLock(() => {
@@ -584,7 +586,7 @@ const ACTIONS = {
    */
   shareFile: {
     need: 'editor',
-    run: req => {
+    run: req => withLock(() => {   // v5.6.2: same lock as delete, so a file deleted meanwhile is never made public
       const m = assertFile(req.id), own = ownerOf(m);
       const perms = Drive.Permissions.list(req.id, { fields: 'permissions(id,type,role)' }).permissions || [];
       const anyone = perms.filter(p => p.type === 'anyone');
@@ -592,7 +594,7 @@ const ACTIONS = {
       anyone.forEach(p => { if (p.role !== 'reader') Drive.Permissions.update({ role: 'reader' }, req.id, p.id); });   // viewer only
       const f = Drive.Files.update({ appProperties: { link: '1' } }, req.id, null, { fields: FIELDS + ',webViewLink' });
       return { file: toFileOf(f, own), link: f.webViewLink || ('https://drive.google.com/file/d/' + req.id + '/view?usp=sharing') };
-    },
+    }),
   },
   /** Makes the file private again: removes only the "anyone with the link" permission. */
   unshareFile: {
@@ -1437,8 +1439,14 @@ function softDelete(id, type, user) {
 function unshareUnder(id, type) {
   const off = fid => {
     try {
-      const r = Drive.Permissions.list(fid, { fields: 'permissions(id,type)', pageSize: 100 }) || {};
-      (r.permissions || []).filter(p => p.type === 'anyone').forEach(p => Drive.Permissions.remove(fid, p.id));
+      const anyone = [];   // v5.6.2: every page of permissions (an "anyone" grant may be on page 2)
+      let page;
+      do {
+        const r = Drive.Permissions.list(fid, { fields: 'nextPageToken,permissions(id,type)', pageSize: 100, pageToken: page }) || {};
+        (r.permissions || []).forEach(p => { if (p.type === 'anyone') anyone.push(p); });
+        page = r.nextPageToken;
+      } while (page);
+      anyone.forEach(p => Drive.Permissions.remove(fid, p.id));
       Drive.Files.update({ appProperties: { link: null } }, fid);
     } catch (e) { console.error('unshare failed', fid); }
   };
@@ -1600,6 +1608,7 @@ function histApply(op, changes, histId) {
   if (op.type === 'prb' && tagOf(f, 'kind') === 'prb' && jsonChanged) Object.assign(ap, prbRowProps(d));
   if (Object.keys(ap).length) res.appProperties = ap;
   Drive.Files.update(res, id, null, opt);
+  if (ap.del === '1' && op.type !== 'legacy') unshareUnder(id, op.type);   // v5.6.2: hidden again by a restore -> never public
 }
 function histRestore(req, user) {
   return withLock(() => {

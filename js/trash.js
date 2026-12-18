@@ -56,7 +56,7 @@ async function load(fresh) {
   try {
     const r = await x.store().histList(keep.q, before);
     if (H !== keep) return;
-    keep.items = fresh ? r.items : keep.items.concat(r.items); keep.more = !!r.more;
+    keep.items = fresh ? r.items : keep.items.concat(r.items); keep.more = r.more || false;   // v5.6.2: the cursor string, not true
   } catch (e) { x.handleError(e); }
   keep.loading = false; if (H === keep) drawHist();
 }
@@ -73,13 +73,17 @@ async function restore(id, pick) {
     H = keep;
     if (!ok) return drawHist();
   }
+  const store = x.store();
   try {
-    const r = await x.store().histRestore(id, pick);
+    const r = await store.histRestore(id, pick);
+    if (x.store() !== store) return;   // v5.6.2: locked / signed out meanwhile: nothing is drawn again
     if (r?.conflict?.length) return conflictSheet(e, r.conflict);
+    if (/^prb/.test(e.type) || (e.extra?.ops || []).some(o => /^prb/.test(o.type))) x.prbStale?.();   // the PRB section reloads its rows
     toast2(t('hs.done'));
     await x.reload();
     if (H === keep) load(true); else { H = keep; drawHist(); load(true); }
   } catch (err) {
+    if (x.store() !== store) return;
     H = keep; drawHist();
     if (err.code === 'parent_deleted') return x.toast(t('hs.parentDel', { x: err.extra?.parent?.label || '' }), 'err');
     if (err.code === 'conflict') return x.toast(t('hs.conflictMove'), 'err');
@@ -158,15 +162,16 @@ async function dupApply(i) {
   const keepD = D, drops = g.items.filter(v => v.id !== g.keep);
   keepD.busy = true;
   const btn = document.querySelector('[data-act=dp-apply]'); if (btn) btn.disabled = true;
-  const hist = [];
+  const hist = []; let kept = 0;
   try {
     for (const v of drops) {
       const fileIds = x.files().filter(f => f.vehicleId === v.id).map(f => f.id);
       const r = await x.store().vehMerge({ fromId: v.id, toId: g.keep, fileIds, deleteFrom: true });
       if (r?.id) hist.push(r.id);
+      if (r && r.deleted === false) kept++;
     }
-    g.done = true; g.hist = hist;
-    x.toast(x.t('dp.doneT'), 'ok');
+    g.done = !kept; g.hist = hist;
+    x.toast(x.t(kept ? 'dp.kept' : 'dp.doneT'), kept ? 'err' : 'ok');   // v5.6.2: a new file arrived meanwhile: that vehicle stays
   } catch (e) { x.handleError(e); }
   keepD.busy = false;
   await x.reload();
@@ -200,11 +205,13 @@ async function vdApply() {
   const keep = VD; keep.busy = true;
   const btn = document.querySelector('[data-act=vd-apply]'); if (btn) btn.disabled = true;
   try {
-    if (keep.to) await x.store().vehMerge({ fromId: keep.id, toId: keep.to, fileIds: keep.files.map(f => f.id), deleteFrom: true });
+    let r = null;
+    if (keep.to) r = await x.store().vehMerge({ fromId: keep.id, toId: keep.to, fileIds: keep.files.map(f => f.id), deleteFrom: true });
     else await x.store().deleteVehicle(keep.id);
     VD = null; x.onClose(null); x.close();
     await x.reload();
-    x.toast(x.t(x.owner() ? 'vd.doneOwner' : 'vd.done'), 'ok');
+    if (r && r.deleted === false) x.toast(x.t('dp.kept'), 'err');   // v5.6.2: files moved, the vehicle stays (it has a newer file)
+    else x.toast(x.t(x.owner() ? 'vd.doneOwner' : 'vd.done'), 'ok');
   } catch (e) { keep.busy = false; if (btn) btn.disabled = false; x.handleError(e); }
 }
 

@@ -175,6 +175,12 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v5.6.2 (PR fix/v5.6.2; backend Version 29 NOT deployed yet)**: second review of v5.6.x (Codex gpt-6.3-astra).
+  Frontend `APP_VERSION` 5.6.2, SW cache `bimeyar-v5.6.2`. Backend: `unshareUnder` reads every permission page;
+  `histApply` calls `unshareUnder` when a restore sets `del='1'`; `shareFile` runs in `withLock`; `saveVehicle` with
+  `fromLegacy` refuses (`deleted`) when the customer already has `legacyHidden`. Frontend: `confirmBox` never resumes
+  after a lock / sign-out / store change; history paging keeps the `more` cursor string; PRB data reset after a PRB
+  restore; merge checks `deleted`. Test `tests/v562.test.mjs`. **Rollback**: tag **`v5.6.1-stable`** + backend **Version 28**.
 - **v5.6.1 (PR fix/v5.6.1; backend Version 28 NOT deployed yet)**: review fixes of v5.6.0. Frontend `APP_VERSION`
   5.6.1, SW cache `bimeyar-v5.6.1`. Backend: the "hidden?" check of `listAll` (`liveWalk` → `liveParent`) loads the app
   folders once per request (`liveIndex`, one listing per tag in `LIVE_TAGS`) after 12 single lookups: the main `list`

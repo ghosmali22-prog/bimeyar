@@ -1521,11 +1521,12 @@ const objUrl = blob => { const u = URL.createObjectURL(blob); urls.push(u); retu
 
 /** `text` is HTML: escape any user-supplied parts before passing it in */
 function confirmBox(text, ok = t('btn.delete'), danger = true) {
+  const store = S.store;
   return new Promise(res => {
     sheet({ title: t('sure'), cls: 'small', body: `<p class="sh-text">${text}</p>`,
       foot: `<span class="sp"></span><button class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn ${danger ? 'danger' : 'primary'}" data-act="confirm-yes">${ok}</button>` });
     confirmRes = res;
-  });
+  }).then(yes => store && S.store !== store ? new Promise(() => { }) : yes);   // v5.6.2: locked / signed out while asking: the caller never goes on (no sheet over the lock screen)
 }
 
 let toastT;
@@ -1735,6 +1736,7 @@ async function saveVehicleForm(form) {
     opts.confirmPlate = true;
   }
   let x;
+  const st = S.store;
   try { x = await S.store.saveVehicle(payload, opts); }
   catch (e) {
     VF = keep;
@@ -1746,6 +1748,7 @@ async function saveVehicleForm(form) {
     if (!ok) return drawVehicleSheet();
     x = await S.store.saveVehicle(payload, { ...opts, confirmPlate: true });
   }
+  if (S.store !== st) return;   // v5.6.2: locked meanwhile
   sheetClose = null; VF = null; closeSheet();
   await reload();
   toast(t('vh.saved'));
@@ -3854,7 +3857,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   files: () => S.files, confirm: confirmBox,
   customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
-  }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store,
+  }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
     owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
     slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel: k => { const s = t('cf.' + k); return s === 'cf.' + k ? k : s; } }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
