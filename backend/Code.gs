@@ -1417,8 +1417,10 @@ function legacyMark(cid, value, onlyEmpty) {
 function legacyDelete(id, user) {
   const cid = id.slice(2), c = assertCustomer(cid), old = parseObj(c.description).legacyHidden || '';
   if (old) throw err('deleted', 'Legacy vehicle is hidden');
+  let cj; try { cj = JSON.parse(c.description || '{}'); } catch (e) { cj = null; }
+  if (!cj || typeof cj !== 'object' || Array.isArray(cj)) throw err('bad_data', 'Customer data is not readable');
+  histAppend(histEntry('delete', 'legacy', { id, cid, label: cj.plate || c.name }, [{ k: 'legacyHidden', old, new: '1' }], {}, user), true);   // history first
   if (!legacyMark(cid, '1', false)) throw err('bad_data', 'Customer data is not readable');
-  histRecord('delete', 'legacy', { id, cid, label: parseObj(c.description).plate || c.name }, [{ k: 'legacyHidden', old, new: '1' }], {}, user);
   return true;
 }
 function softDelete(id, type, user) {
@@ -1528,6 +1530,7 @@ function histList(req) {
     a.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
     for (const h of a) {
       if (cursor && (h.at + '|' + h.id) >= cursor) continue;
+      if (h.extra && h.extra.internal) continue;   // replaced photos / backgrounds / layouts: kept in the file, not shown
       if (q && !JSON.stringify([h.target.label, h.by, h.byName, h.changes]).toLowerCase().includes(q)) continue;
       items.push(h);
     }
@@ -1713,8 +1716,30 @@ function vehicleLiveFiles(id) {
 
 /* v5.6: "live" = not soft-deleted and no soft-deleted folder above it. Cache per request (reset by doPost and after
    every soft delete / restore); the walk stops at the root folder; a Drive error never hides an item. */
-let LIVE = {}, LIVE_ROOT = null;
-function liveReset() { LIVE = {}; }
+let LIVE = {}, LIVE_ROOT = null, LIVE_IDX = null, LIVE_GETS = 0;
+function liveReset() { LIVE = {}; LIVE_IDX = null; LIVE_GETS = 0; }
+/* v5.6.1 speed: after a few single lookups in one request, the app's folders are loaded ONCE (one listing per folder
+   tag, includes hidden ones) and the parent chain is read from that index: the main list no longer makes one Drive call
+   per folder. Folders outside the index (untagged) still use a single lookup. */
+const LIVE_TAGS = ['item', 'sub', 'month', 'vehicle', 'slot', 'cdocs', 'cslot', 'prbroot', 'prbins', 'app', 'avatars', 'backgrounds', 'history', 'bills'];
+function liveIndex() {
+  if (LIVE_IDX) return LIVE_IDX;
+  const idx = {};
+  LIVE_TAGS.forEach(t => {
+    let page;
+    do {
+      const r = Drive.Files.list({ q: "mimeType='" + FOLDER + "' and " + tagQuery(t), fields: 'nextPageToken,files(id,parents,appProperties)', pageSize: 1000, pageToken: page, spaces: 'drive' });
+      (r.files || []).forEach(f => { idx[f.id] = f; });
+      page = r.nextPageToken;
+    } while (page);
+  });
+  return LIVE_IDX = idx;
+}
+function liveParent(pid) {
+  if (LIVE_IDX || LIVE_GETS >= 12) { try { const hit = liveIndex()[pid]; if (hit) return hit; } catch (e) { LIVE_IDX = null; } }
+  LIVE_GETS++;
+  return Drive.Files.get(pid, { fields: 'id,parents,appProperties,trashed' });
+}
 function liveOf(f) { return liveWalk(f) !== false; }   // unknown (Drive error) = shown
 /** true / false, or null when a Drive error made it unknown (null is never cached, so siblings check again) */
 function liveWalk(f) {
@@ -1724,7 +1749,7 @@ function liveWalk(f) {
   if (!pid || f.id === LIVE_ROOT || pid === LIVE_ROOT) return true;
   if (Object.prototype.hasOwnProperty.call(LIVE, pid)) return LIVE[pid];
   let parent;
-  try { parent = Drive.Files.get(pid, { fields: 'id,parents,appProperties,trashed' }); } catch (e) { return null; }
+  try { parent = liveParent(pid); } catch (e) { return null; }
   const r = parent.trashed ? false : liveWalk(parent);
   if (r !== null) LIVE[pid] = r;
   return r;
@@ -4020,9 +4045,12 @@ function billSummary(rec) {
   return out;
 }
 function billRecords(dir) {
+  const ok = {};   // one check per customer, not per bill
   return dir ? listAll("'" + dir + "' in parents and " + tagQuery('bill')).filter(f => {
     if (f.mimeType !== 'application/json') return false;
-    try { assertCustomer(tagOf(f, 'cid')); return true; } catch (e) { return false; }
+    const cid = tagOf(f, 'cid');
+    if (!Object.prototype.hasOwnProperty.call(ok, cid)) { try { assertCustomer(cid); ok[cid] = true; } catch (e) { ok[cid] = false; } }
+    return ok[cid];
   }) : [];
 }
 function billRead(id) {

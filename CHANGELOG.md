@@ -1,5 +1,15 @@
 # Changelog
 
+## v5.6.1 (2026-12-18) — review fixes, backend Version 28
+
+- **Speed**: since v5.6.0 the check "is this item hidden?" made one Drive call per folder when the app loaded the list
+  (about 7 per customer; thousands for a big list, risk of the Apps Script time limit). Now the app's folders are read
+  once per request (one listing per folder type). Same result, far fewer calls.
+- **พ.ร.บ.**: the Delete buttons are admin-only (the backend already refused editors); texts no longer say "Drive trash".
+- **Trash & History**: replaced profile photos / backgrounds / layouts are no longer listed (kept in the history file).
+- Deleting "vehicle #1" writes its history line first (like every other delete), so it can always be restored.
+- **Deploy Apps Script Version 28 on the existing deployment (New version, same /exec URL).** No new scopes.
+
 ## v5.6.0 (2026-12-18) — vehicle edit fix, safe delete, Trash & History, backend Version 27
 
 - **Fix: Edit made a second vehicle.** Cause: editing "vehicle #1" (kept in the customer details) created a vehicle

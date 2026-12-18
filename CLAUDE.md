@@ -175,6 +175,13 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v5.6.1 (PR fix/v5.6.1; backend Version 28 NOT deployed yet)**: review fixes of v5.6.0. Frontend `APP_VERSION`
+  5.6.1, SW cache `bimeyar-v5.6.1`. Backend: the "hidden?" check of `listAll` (`liveWalk` → `liveParent`) loads the app
+  folders once per request (`liveIndex`, one listing per tag in `LIVE_TAGS`) after 12 single lookups: the main `list`
+  no longer makes one Drive call per folder (test `tests/v561.test.mjs` limits it to 20). New folder tags that can hold
+  customer data must be added to `LIVE_TAGS`. `histList` hides `extra.internal` lines (replaced photos / backgrounds /
+  layouts, still in the file). Legacy delete writes its history line first. PRB delete buttons admin-only.
+  **Rollback**: tag **`v5.6.0-stable`** + backend **Version 27**.
 - **v5.6.0 (PR #35 merged 18 Dec 2026; backend Version 27 DEPLOYED 18 Dec 2026 12:44, Code.gs from b33fc12)**: frontend **v5.6.0** (`APP_VERSION` 5.6.0, SW
   cache `bimeyar-v5.6.0`, shell adds `js/trash.js` + `js/history.js`). **Soft delete only (owner's rule)**: deletes are
   admin-only and set `appProperties.del='1'` (+ `delAt`, `delH`); `isDel` / `listAll(q, includeDeleted)` hide them in
