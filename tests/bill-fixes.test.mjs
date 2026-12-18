@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import * as bill from '../js/bill.js';
 import { billFromAi, policyFiles } from '../js/billai.js';
+import * as billpick from '../js/billpick.js';
 import { cleanSettings, DEF_SETTINGS } from '../js/billset.js';
 import { loadBackend } from './fake-drive.mjs';
 import { withConsent, setAiAsk } from '../js/aiconsent.js';
@@ -45,7 +46,7 @@ const uiSource = readFileSync(new URL('../js/billui.js', import.meta.url), 'utf8
   .replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*;\r?\n/gm, '').replace(/\bexport /g, '');
 function harness({ company = false, rows, confirm = true, store = {} } = {}) {
   const log = { asks: [], toasts: [], prepared: [], reads: [], draws: 0 };
-  const deps = { ...bill, billFromAi, policyFiles, DEF_SETTINGS,
+  const deps = { ...bill, billFromAi, policyFiles, DEF_SETTINGS, ...billpick, FOLDERS: [], CSLOTS: [],
     localStorage: { getItem: () => null }, document: { querySelector: () => null },
     prepare: async f => { log.prepared.push(f); return [{ mime: 'application/pdf', data: 'SYNTHETIC' }]; } };
   const ui = new Function(...Object.keys(deps), uiSource + `
@@ -82,17 +83,17 @@ test('saved-file and upload reads share preparation, Claude-first consent, and f
   setAiAsk(async () => 'gemini');
   try {
     const h = harness({ store });
-    assert.match(h.ui.aiRowHtml(0), /value="new" selected/);
+    // v5.7: saved files are chosen in the picker above the rows; each row keeps only the optional upload
+    assert.doesNotMatch(h.ui.aiRowHtml(0), /data-bl-policy/);
     assert.match(h.ui.aiRowHtml(0), /type="file"/);
-    await h.ui.actions['bl-ai-drive']({ dataset: { i: '0' } });
+    await h.ui.aiRead(0, [], ['new']);
     assert.deepEqual(fetched, ['new']); assert.equal(h.state.d.rows[0].net, '100.00');
-    await h.ui.onChange({ matches: s => s === '[data-bl-policy]', dataset: { blPolicy: '0' }, value: 'old' });
-    await h.ui.actions['bl-ai-drive']({ dataset: { i: '0' } });
-    assert.deepEqual(fetched, ['new', 'old']);
+    await h.ui.aiRead(0, [], ['old', 'wrong-v']);   // any vehicle of the SAME customer may be picked for a row
+    assert.deepEqual(fetched, ['new', 'old', 'wrong-v']);
     await h.ui.aiRead(0, [new File(['synthetic'], 'Upload.pdf', { type: 'application/pdf' })]);
     assert.equal(h.log.prepared.length, 3);
     assert.deepEqual(attempts, [{}, { allowGemini: true }, {}, { allowGemini: true }, {}, { allowGemini: true }]);
-    await h.ui.aiRead(0, [], 'wrong-v'); assert.equal(fetched.length, 2);
+    await h.ui.aiRead(0, [], ['wrong-c', 'text']); assert.equal(fetched.length, 3, 'never another customer, never a non-PDF/photo');
   } finally { setAiAsk(null); }
 });
 

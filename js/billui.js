@@ -5,7 +5,7 @@ import { DEF_SETTINGS } from './billset.js';
 import { loadBillSettings, addInsurer } from './billsetui.js';
 import { prepare } from './ai.js';
 import { billFromAi } from './billai.js';
-import { pickGroups, rowFor, suggestPicks, readPlan, folderTitle } from './billpick.js';
+import { pickGroups, rowFor, suggestPicks, readPlan, folderTitle, readable } from './billpick.js';
 import { FOLDERS, CSLOTS } from './config.js';
 import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
@@ -248,7 +248,7 @@ async function aiRead(i, files, savedIds = []) {
     if (savedIds.length) {   // v5.7: files picked from this customer's saved files (downloaded to memory only)
       files = [];
       for (const id of savedIds) {
-        const f = (x.files?.() || []).find(z => z.id === id && z.customerId === me.d.customerId);
+        const f = (x.files?.() || []).find(z => z.id === id && z.customerId === me.d.customerId && readable(z));   // only this customer's PDFs / photos
         if (!f) continue;
         const blob = await store.getBlob(f.id);
         if (B !== me || x.store() !== store) return;
