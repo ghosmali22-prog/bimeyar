@@ -175,7 +175,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.6.1 (PR fix/v5.6.1; backend Version 28 NOT deployed yet)**: review fixes of v5.6.0. Frontend `APP_VERSION`
+- **v5.6.1 (PR #36 merged 18 Dec 2026; backend Version 28 DEPLOYED 18 Dec 2026 13:19, Code.gs from 55155cb)**: review fixes of v5.6.0. Frontend `APP_VERSION`
   5.6.1, SW cache `bimeyar-v5.6.1`. Backend: the "hidden?" check of `listAll` (`liveWalk` → `liveParent`) loads the app
   folders once per request (`liveIndex`, one listing per tag in `LIVE_TAGS`) after 12 single lookups: the main `list`
   no longer makes one Drive call per folder (test `tests/v561.test.mjs` limits it to 20). New folder tags that can hold
@@ -235,8 +235,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 26** (v5.5.1 optional insurer aliases) live, same `/exec` URL;
-  Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0.
+- **Backend**: Apps Script deployment **Version 28** (v5.6.1) live, same `/exec` URL. Roll back: **Version 27** (v5.6.0),
+  then Version 26 = v5.5.1 (optional insurer aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0.
   Roll back: Manage deployments → edit → choose **Version 25** (then Version 23 = v5.4.0,
   Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1).
   `backend/Code.gs` on `main` must stay identical to the deployed version (compare before the next backend deploy).
@@ -246,7 +246,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.5.1 after PR #34. Rollback: tag **`v5.5.0-stable`** (= v5.5.0) +
+- **Frontend**: `main` = v5.6.1 after PR #36. Rollback: tag **`v5.6.0-stable`** (= v5.6.0) + backend **Version 27**;
+  tag **`v5.5.1-stable`** (= v5.5.1) + Version 26; tag **`v5.5.0-stable`** (= v5.5.0) +
   backend **Version 25**. Earlier: tag **`v5.4.0-stable`** (= v5.4.0) + Version 23; tag **`v5.3.0-stable`** (= v5.3.0) +
   backend **Version 22**; `v5.2.0-stable` + Version 21. v5.2.0 = PR #29 (shell adds `js/sections.js` and `js/viewer.js`);
   `v5.1.3-stable` (= v5.1.3, PR #28 = v5.1.2 + v5.1.3) + backend **Version 20**.
