@@ -3166,7 +3166,7 @@ function prbToolsHtml() {
   const d = P.data; if (!d) return '';
   const ins = d.insured.find(i => i.id === P.insured), rows = prbRows();
   const insRows = d.rows.filter(r => r.insuredId === P.insured), invoices = d.invoices.filter(i => i.insuredId === P.insured);
-  const trashIns = ins && canEdit() && !insRows.length && !invoices.length ? prbButton('prb-trash-insured', 'prb.trashInsured', ins.id, 'danger-ghost sm') : '';
+  const trashIns = ins && isAdmin() && !insRows.length && !invoices.length ? prbButton('prb-trash-insured', 'prb.trashInsured', ins.id, 'danger-ghost sm') : '';
   const rstSeq = isAdmin() && !d.invoices.length ? prbButton('prb-seq-reset', 'prb.seqReset') : '';
   return `<div class="prb-detail"><div class="prb-toolbar"><p class="muted">${esc([ins?.taxId, ins?.address].filter(Boolean).join(' · '))}</p><span class="sp"></span>${trashIns}${prbButton('prb-refresh', 'prb.refresh', '', 'ghost sm')}</div><div class="prb-toolbar"><label class="f grow"><span class="sr-only">${t('prb.search')}</span><input type="search" id="prbSearch" value="${esc(P.q)}" placeholder="${esc(t('prb.search'))}"></label><label class="f"><span class="sr-only">${t('prb.status')}</span><select id="prbStatus"><option value="">${t('f.allStatus')}</option>${['active', 'soon', 'expired', 'none'].map(st => `<option value="${st}" ${P.status === st ? 'selected' : ''}>${t('st.' + st)}</option>`).join('')}</select></label></div><div id="prbRows">${prbTable(rows)}</div>${!rows.length ? `<p class="set-card">${t(d.rows.length ? 'prb.noMatch' : 'prb.empty')}</p>` : ''}<h3>${t('nav.invoices')}</h3><div class="prb-invoices">${invoices.map(i => `<button class="btn ghost" data-act="prb-invoice-open" data-id="${esc(i.id)}">${esc(i.no)} · ${baht(i.t?.total || 0)}</button>`).join('') || `<p>${t('prb.noInvoices')}</p>`}${rstSeq}</div></div>`;
 }
@@ -3449,7 +3449,7 @@ function prbPreviewHtml(blob, el) {
 async function prbOpen(id) {
   const row = P.data.rows.find(r => r.id === id); if (!row) return;
   const ins = P.data.insured.find(i => i.id === row.insuredId);
-  sheet({ title: esc(row.name), sub: esc(ins?.name || ''), cls: 'xwide', body: `${prbTable([row])}<dl class="prb-facts">${PRB_FIELDS.filter(k => row[k]).map(k => `<div><dt>${t('prb.' + k)}</dt><dd>${esc(PRB_DATES.has(k) ? fmtDay(row[k]) : row[k])}</dd></div>`).join('')}</dl><div id="prbFilePreview"><span class="spin sm"></span></div>`, foot: `${prbButton('prb-download', 'fl.download', id)}${prbButton('prb-send', 'fl.share', id)}${canEdit() ? `${prbButton('prb-edit', 'prb.edit', id)}${S.mode === 'cloud' ? prbButton(row.shared ? 'prb-unshare' : 'prb-share', row.shared ? 'prb.unshare' : 'prb.share', id) : ''}${prbButton('prb-delete', 'btn.delete', id, 'danger')}` : ''}` });
+  sheet({ title: esc(row.name), sub: esc(ins?.name || ''), cls: 'xwide', body: `${prbTable([row])}<dl class="prb-facts">${PRB_FIELDS.filter(k => row[k]).map(k => `<div><dt>${t('prb.' + k)}</dt><dd>${esc(PRB_DATES.has(k) ? fmtDay(row[k]) : row[k])}</dd></div>`).join('')}</dl><div id="prbFilePreview"><span class="spin sm"></span></div>`, foot: `${prbButton('prb-download', 'fl.download', id)}${prbButton('prb-send', 'fl.share', id)}${canEdit() ? `${prbButton('prb-edit', 'prb.edit', id)}${S.mode === 'cloud' ? prbButton(row.shared ? 'prb-unshare' : 'prb-share', row.shared ? 'prb.unshare' : 'prb.share', id) : ''}${isAdmin() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` : ''}` });
   const target = $('#prbFilePreview'), store = S.store;
   const blob = await store.prbGetBlob(id);
   if (target.isConnected && store === S.store) prbPreviewHtml(blob, target);
@@ -3472,7 +3472,7 @@ function prbInvoiceOpen(id) {
   const inv = P.data.invoices.find(i => i.id === id); if (!inv) return;
   const body = `<div id="prbInvoicePrint"><h2>${esc(S.company?.name || 'RICH INSURANS')}</h2><h3>${esc(inv.no)}</h3><p>${esc(inv.cust.name)}<br>${esc(inv.cust.taxId || '')}<br>${esc(inv.cust.address || '')}</p><p>${t('prb.issueDate')}: ${esc(fmtDay(inv.issue))}${inv.due ? ' · ' + t('prb.due') + ': ' + esc(fmtDay(inv.due)) : ''}</p>${prbInvTable(inv)}<p>${esc(inv.notes || '')}</p></div>`;
   const act = S.mode === 'cloud' ? `${prbButton('prb-download', 'fl.download', id)}${prbButton('prb-send', 'fl.share', id)}` : prbButton('prb-print', 'prb.print');
-  sheet({ title: esc(inv.no), cls: 'xwide', body, foot: `${act}${canEdit() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` });
+  sheet({ title: esc(inv.no), cls: 'xwide', body, foot: `${act}${isAdmin() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` });
 }
 async function prbDownload(id, share = false) {
   const row = P.data.rows.find(r => r.id === id) || P.data.invoices.find(r => r.id === id); if (!row) return;
@@ -3528,21 +3528,21 @@ const ACT = {
     return prbStart([{ existing: row, row: { ...row }, insured: { ...P.data.insured.find(i => i.id === row.insuredId) } }]);
   },
   async 'prb-delete'(el) {
-    if (!canEdit()) return;
+    if (!isAdmin()) return toast(t('err.role'), 'err');
     const state = P, store = S.store, row = state.data.rows.find(r => r.id === el.dataset.id), inv = !row && state.data.invoices.find(i => i.id === el.dataset.id);
     const item = row || inv; if (!item) return;
     const q = row ? t('del.file', { x: row.name }) : t('prb.trashInvoiceQ', { x: inv.no || inv.fileName });
-    if (!await confirmBox(esc(q + t(S.mode === 'cloud' ? 'del.drive' : 'del.local')))) return;
-    if (store !== S.store || !canEdit()) return;
+    if (!await confirmBox(esc(q) + delTip())) return;
+    if (store !== S.store || !isAdmin()) return;
     await store.prbDelete(item.id); if (state !== P) return;
     await loadPrb();
   },
   async 'prb-trash-insured'(el) {
-    if (!canEdit()) return;
+    if (!isAdmin()) return toast(t('err.role'), 'err');
     const state = P, store = S.store, ins = state.data?.insured.find(i => i.id === (el.dataset.id || state.insured)); if (!ins) return;
     if (state.data.rows.some(r => r.insuredId === ins.id) || state.data.invoices.some(i => i.insuredId === ins.id)) return toast(t('prb.notEmpty'), 'err');
-    if (!await confirmBox(esc(t('prb.trashInsuredQ', { x: ins.name }) + t(S.mode === 'cloud' ? 'del.drive' : 'del.local')))) return;
-    if (store !== S.store || !canEdit()) return;
+    if (!await confirmBox(esc(t('prb.trashInsuredQ', { x: ins.name })) + delTip())) return;
+    if (store !== S.store || !isAdmin()) return;
     await store.prbDeleteInsured(ins.id); if (state !== P) return;
     state.insured = ''; await loadPrb();
   },
