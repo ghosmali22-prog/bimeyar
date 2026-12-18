@@ -7,7 +7,7 @@ import { VFIELDS } from './vehicles.js';
 import { withConsent } from './aiconsent.js';
 
 export class ApiError extends Error {
-  constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); if (code === 'auth') this.auth = true; }
+  constructor(code, message, extra = {}) { super(message); this.code = code; this.extra = extra; Object.assign(this, extra); if (code === 'auth') this.auth = true; }
 }
 
 function post(body, onProgress, timeout = 300000) {
@@ -21,7 +21,7 @@ function post(body, onProgress, timeout = 300000) {
     x.onload = () => {
       let j;
       try { j = JSON.parse(x.responseText); } catch { return rej(new ApiError('network', `HTTP ${x.status}`)); }
-      if (j.ok) { onProgress?.(1); res(j.data); } else rej(new ApiError(j.error, j.message, { email: j.email, left: j.left, session: j.session }));
+      if (j.ok) { onProgress?.(1); res(j.data); } else rej(new ApiError(j.error, j.message, { email: j.email, left: j.left, session: j.session, old: j.old, new: j.new, parent: j.parent, conflict: j.conflict }));
     };
     x.onerror = () => rej(new ApiError(navigator.onLine === false ? 'offline' : 'network', 'network'));
     x.ontimeout = () => rej(new ApiError('timeout', 'timeout'));
@@ -86,6 +86,9 @@ export class ApiStore {
   async loadAll() {
     const r = await call('list');
     this.quotaInfo = r.quota || null;
+    const liveIds = new Set(r.files.map(f => f.id));
+    for (const id of this.fileIds || []) if (!liveIds.has(id)) { this.blobCache.delete(id); this.thumbCache.delete(id); }
+    this.fileIds = liveIds;
     for (const f of r.files) f.thumb = this.thumbCache.get(f.id) || '';
     // v5.4: cno = { ready, last } (null with a backend before Version 23: no numbering then)
     return { customers: r.customers, files: r.files, invoices: r.invoices || [], vehicles: r.vehicles || [], cno: r.cno || null };
@@ -100,14 +103,17 @@ export class ApiStore {
     for (const k of ['id', ...CUSTOMER_KEYS]) if (c[k] !== undefined) out[k] = c[k];
     return call('saveCustomer', { customer: out });
   }
-  deleteCustomer(id) { return call('deleteCustomer', { id }); }
+  async deleteCustomer(id) { const r = await call('deleteCustomer', { id }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
   // Vehicles (v4): data in the plate folder's description, MERGED by the backend (only the keys sent change)
-  saveVehicle(v) {
+  saveVehicle(v, { confirmPlate = false, fromLegacy = false } = {}) {
     const out = {};
     for (const k of ['id', 'customerId', 'ym', ...VFIELDS]) if (v[k] !== undefined) out[k] = v[k];
-    return call('saveVehicle', { vehicle: out });
+    return call('saveVehicle', { vehicle: out, confirmPlate, fromLegacy });
   }
-  deleteVehicle(id) { return call('deleteVehicle', { id }); }
+  async deleteVehicle(id) { const r = await call('deleteVehicle', { id }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
+  histList(q = '', before = '') { return call('histList', { q, before }); }
+  async histRestore(id, pick) { const r = await call('histRestore', { id, pick }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
+  async vehMerge(o) { const r = await call('vehMerge', o); this.blobCache.clear(); this.thumbCache.clear(); return r; }
 
   async addFile(blob, meta, onProgress) {
     if (blob.size > MAX_UPLOAD_MB * 1048576) throw new ApiError('too_big', 'too_big');

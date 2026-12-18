@@ -26,6 +26,7 @@ import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill } from './billui.js';
 import { initBillSettings } from './billsetui.js';
+import { initTrash, deleteVehicleSheet } from './trash.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -68,6 +69,9 @@ function sortCustomers() { S.customers = sortByNo(S.customers, byName); S.cnos =
 const cnoText = id => S.cnos?.has(id) ? num(S.cnos.get(id)) : '';
 const canEdit = () => S.role === 'admin' || S.role === 'editor';
 const isAdmin = () => S.role === 'admin';
+/** v5.6: the script owner (cloud: `me.owner` from the backend; Code.gs enforces it). This device: the only user. */
+const isOwner = () => S.mode === 'cloud' ? !!S.me?.owner && S.role === 'admin' : S.role === 'admin';
+const delTip = () => t(isOwner() ? 'del.softOwner' : 'del.soft');
 const setMode = m => { S.mode = m; try { localStorage.setItem('by_mode', m); } catch { } };
 const aiOn = () => !!S.store?.aiReady && canEdit();
 const initial = s => (String(s || '').trim()[0] || '?').toUpperCase();
@@ -1616,7 +1620,7 @@ function drawCustomerSheet(errors = {}, warnings = {}) {
     body: `<form class="form" data-form="customer" id="cform" novalidate>${CF.id ? avatarEditor(CF.id, c) : ''}${fieldset(t('g.customer'), FIELD_GROUPS.customer, c, { errors, warnings })}
       <fieldset class="fgroup">${fieldInput('note', c.note)}</fieldset>
       ${CF.id ? '' : `<p class="note">${icon('car', 15)}<span>${t('vh.afterCustomer')}</span></p>`}</form>`,
-    foot: `${CF.id ? `<button type="button" class="btn danger-ghost" data-act="del-customer" data-id="${esc(CF.id)}">${icon('trash', 17)}<span>${t('c.delete')}</span></button>` : ''}<span class="sp"></span>
+    foot: `${CF.id && isAdmin() ? `<button type="button" class="btn danger-ghost" data-act="del-customer" data-id="${esc(CF.id)}">${icon('trash', 17)}<span>${t('c.delete')}</span></button>` : ''}<span class="sp"></span>
       <button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" type="submit" form="cform">${t('btn.save')}</button>` });
   if (!CF.id) setTimeout(() => $('#cform input[name=name]')?.focus(), 350);
 }
@@ -1679,7 +1683,7 @@ function drawVehicleSheet(errors = {}) {
           : `<label class="fld"><span class="fl">${t('vh.monthFolder')}</span><input type="month" name="ym" value="${esc(ym)}" data-vf-ym></label><p class="muted">${t('vh.monthHint')}</p>`}</fieldset>
       ${vehCardFields(v)}
       <fieldset class="fgroup">${fieldInput('note', v.note)}</fieldset>${datalists()}</form>`,
-    foot: `${VF.id ? `<button type="button" class="btn danger-ghost" data-act="del-vehicle" data-id="${esc(VF.id)}">${icon('trash', 17)}<span>${t('vh.remove')}</span></button>` : ''}<span class="sp"></span>
+    foot: `${(VF.id || VF.legacy) && isAdmin() ? `<button type="button" class="btn danger-ghost" data-act="del-vehicle" data-id="${esc(VF.id || VF.v.id)}">${icon('trash', 17)}<span>${t('vh.remove')}</span></button>` : ''}<span class="sp"></span>
       <button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" type="submit" form="vform">${t('btn.save')}</button>` });
   sheetClose = () => { VF = null; };
   const form = $('#vform');
@@ -1690,6 +1694,15 @@ function drawVehicleSheet(errors = {}) {
   };
   form.addEventListener('input', updatePayment);
   form.addEventListener('change', updatePayment);
+  // v5.6: a new record's month follows the coverage start until the user picks a month by hand
+  const ymIn = form.elements.ym;
+  if (ymIn) {
+    let picked = false;
+    ymIn.addEventListener('input', () => { picked = true; });
+    const follow = () => { if (picked) return; const y = ymForVehicle({ ...VF?.v, policyStart: form.elements.policyStart?.value || '', contractDate: form.elements.contractDate?.value || '' }, todayIso()); if (y) ymIn.value = y; };
+    form.elements.policyStart?.addEventListener('change', follow);
+    form.elements.contractDate?.addEventListener('change', follow);
+  }
   // Opening the form only computes the hint; a payment date is filled on user input.
   $('#payDueHint').textContent = t('pay.dueHint', { date: payDue(v).due ? fmtDay(payDue(v).due) : '—' });
   if (!VF.id) setTimeout(() => $('#vform input[name=plate]')?.focus(), 350);
@@ -1711,19 +1724,41 @@ async function saveVehicleForm(form) {
   const payload = { id: VF.id || undefined, customerId: VF.cid };
   for (const k of VFIELDS) payload[k] = v[k] || '';
   if (!VF.id) payload.ym = form.ym?.value || ymForVehicle(v, todayIso());
-  const cid = VF.cid, x = await S.store.saveVehicle(payload);
+  const cid = VF.cid, keep = VF, old = VF.id ? vehById(VF.id) : null;
+  const opts = { fromLegacy: VF.legacy || undefined };
+  // v5.6: a changed plate renames ONLY the plate folder (never the files), after the user confirms
+  if (old && plateKey(old.plate) !== plateKey(payload.plate)) {
+    sheetClose = null;
+    const ok = await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(old.plate)}</b>`, b: `<b dir="ltr">${esc(payload.plate)}</b>` }), t('vh.plateOk'), false);
+    VF = keep;
+    if (!ok) return drawVehicleSheet();
+    opts.confirmPlate = true;
+  }
+  let x;
+  try { x = await S.store.saveVehicle(payload, opts); }
+  catch (e) {
+    VF = keep;
+    if (e.code !== 'plate_confirm' || opts.confirmPlate) throw e;
+    // the server saw a plate change the app did not (spelling): ask once, then save with the confirmation
+    sheetClose = null;
+    const ok = await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(e.old || old?.plate || '')}</b>`, b: `<b dir="ltr">${esc(e.new || payload.plate)}</b>` }), t('vh.plateOk'), false);
+    VF = keep;
+    if (!ok) return drawVehicleSheet();
+    x = await S.store.saveVehicle(payload, { ...opts, confirmPlate: true });
+  }
   sheetClose = null; VF = null; closeSheet();
   await reload();
   toast(t('vh.saved'));
   openCustomer(cid, x.id);
-}
-async function deleteVehicle(id) {
-  const v = vehById(id); if (!v || v.legacy) return;
-  const n = S.files.filter(f => f.vehicleId === id).length;
-  if (!await confirmBox(t('vh.removeQ', { x: `<b dir="ltr">${esc(v.plate)}</b> · ${ymText(v.ym)}`, n }) + t(S.store.kind === 'cloud' ? 'del.drive' : 'del.local'))) return;
-  await S.store.deleteVehicle(id);
-  if (S.openVeh === id) S.openVeh = '';
-  await reload(); toast(t('vh.removed'));
+  // v5.6: the corrected start date belongs to another month: ask before moving the SAME folder (files untouched, undo)
+  const mm = x.monthMove;
+  if (mm?.to && mm.to !== mm.from) {
+    if (!isAdmin() || !S.store.vehicleMonthMove) return toast(t('vh.monthAskAdmin', { x: ymText(mm.to) }));
+    const go = await confirmBox(t('vh.monthQ', { x: `<b dir="ltr">${esc(x.plate || '')}</b>`, a: `<b>${esc(ymText(mm.from))}</b>`, b: `<b>${esc(ymText(mm.to))}</b>` }), t('mc.move'), false);
+    if (!go) return;
+    try { await S.store.vehicleMonthMove(x.id, mm.to); await reload(); toast(t('mc.moved', { x: ymText(mm.to) }), 'ok'); openCustomer(cid, x.id); }
+    catch (e) { if (e.code === 'conflict') toast(t('mc.conflict', { x: ymText(mm.to) }), 'err'); else handleError(e); }
+  }
 }
 /** A legacy vehicle becomes a real record (plate folder in its month) the first time something is saved into it */
 async function realVehicle(v, cid) {
@@ -1731,7 +1766,7 @@ async function realVehicle(v, cid) {
   const data = { customerId: cid, ym: v.ym };
   for (const k of VFIELDS) if (v[k]) data[k] = v[k];
   if (!data.plate) throw Object.assign(new Error('vh.needPlate'), { key: 'vh.needPlate' });
-  return S.store.saveVehicle(data);
+  return S.store.saveVehicle(data, { fromLegacy: true });   // v5.6: the customer gets legacyHidden = this record (no second "vehicle #1")
 }
 
 /* ---------- upload: normal (inside a customer) and Smart upload (v4) ---------- */
@@ -2143,7 +2178,7 @@ async function openFile(id) {
       <div class="two">${ptypeFields(f, dis)}</div>
       <label>${t('fl.note')}<input name="note" value="${esc(f.note || '')}" maxlength="2000" placeholder="${ro ? '' : t('fl.note.ph')}" ${dis}></label>
     </form>`}`,
-    foot: `<button type="button" class="icon-btn danger" data-act="del-file" data-need="edit" data-id="${esc(f.id)}" title="${t('btn.delete')}">${icon('trash', 17)}</button>
+    foot: `${isAdmin() ? `<button type="button" class="icon-btn danger" data-act="del-file" data-id="${esc(f.id)}" title="${t('btn.delete')}">${icon('trash', 17)}</button>` : ''}
       <button type="button" class="icon-btn" data-act="dl-file" title="${t('fl.download')}">${icon('download', 17)}</button>
       ${canEdit() && !inv && aeReadable(f) ? `<button type="button" class="btn ghost sm" data-act="ae-file" data-id="${esc(f.id)}" title="${t('ae.file')}">${icon('wand', 16)}<span>${t('ae.file')}</span></button>` : ''}
       ${canEdit() && f.aib ? `<button type="button" class="btn danger-ghost sm" data-act="ae-undo" data-b="${esc(f.aib)}" data-id="${esc(f.id)}">${icon('history', 16)}<span>${t('ae.undo')}</span></button>` : ''}
@@ -3003,6 +3038,8 @@ function settingsSheet() {
         <div class="seg dv-seg" role="group" aria-label="${esc(t('dv.idle'))}">${[0, 1].map(n => `<button class="${+device.idleLock() === n ? 'on' : ''}" data-act="dv-idle" data-v="${n}" aria-pressed="${+device.idleLock() === n}">${t(n ? 'dv.on' : 'dv.off')}</button>`).join('')}</div></div>` : ''}
       ${S.store ? card('invoice', t('co.title'), isAdmin() ? t('co.sub') : t('co.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="company">${icon('edit', 17)}<span>${t('co.title')}</span></button>`) : ''}
       ${S.store && canEdit() ? card('receipt', t('bs.title'), isAdmin() ? t('bs.sub') : t('bs.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="bill-settings">${icon('edit', 17)}<span>${t('bs.open')}</span></button>`) : ''}
+      ${S.store && isOwner() && (signedIn || !cloud) ? card('history', t('hs.title'), t('hs.card'), `<span class="sp"></span><button class="btn primary" data-act="hs-open">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
+      ${S.store && isAdmin() && (signedIn || !cloud) ? card('car', t('dp.title'), t('dp.card'), `<span class="sp"></span><button class="btn ghost" data-act="dup-open">${icon('search', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('move', t('mv.title'), t('mv.sub'), `<span class="sp"></span><button class="btn ghost" data-act="move-tool">${icon('move', 17)}<span>${t('mv.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('wand', t('ae.list'), t('ae.listSub'), `<span class="sp"></span><button class="btn ghost" data-act="ae-list">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('calendar', t('mc.title'), t('mc.sub'), `<span class="sp"></span><button class="btn ghost" data-act="month-check">${icon('calendar', 17)}<span>${t('mc.open')}</span></button>`) : ''}
@@ -3639,7 +3676,7 @@ const ACT = {
   },
   'veh-add'(el) { vehicleSheet(el.dataset.id || S.sel); },
   'veh-edit'(el) { const v = vehById(el.dataset.id); if (v) vehicleSheet(v.customerId, v); },
-  'del-vehicle'(el) { const id = el.dataset.id; closeSheet(); return deleteVehicle(id); },
+  'del-vehicle'(el) { if (!isAdmin()) return toast(t('err.role'), 'err'); const id = el.dataset.id; sheetClose = null; VF = null; return deleteVehicleSheet(id); },
   /* v4: Smart upload: no customer chosen, the AI finds customer, vehicle, month and folder */
   smart(el) {
     const go = files => files.length && run(() => startUpload(files, { smart: true }));
@@ -3733,13 +3770,15 @@ const ACT = {
   'dl-file'() { if (cur?.blob) download(cur.blob, cur.f.name); },
   'share-file'() { if (cur?.blob) return shareBlob(cur.blob, cur.f.name); },
   async 'del-file'(el) {
+    if (!isAdmin()) return toast(t('err.role'), 'err');
     const f = S.files.find(x => x.id === el.dataset.id);
-    if (!await confirmBox(t('del.file', { x: esc(f.name) }) + t(S.store.kind === 'cloud' ? 'del.drive' : 'del.local'))) return;
+    if (!await confirmBox(t('del.file', { x: esc(f.name) }) + delTip())) return;
     await S.store.deleteFile(f.id); await reload(); toast(t('t.fileDeleted'));
   },
   async 'del-customer'(el) {
+    if (!isAdmin()) return toast(t('err.role'), 'err');
     const c = cust(el.dataset.id), n = S.files.filter(f => f.customerId === c.id).length;
-    if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + t(S.store.kind === 'cloud' ? 'del.drive' : 'del.local'))) return;
+    if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + delTip())) return;
     await S.store.deleteCustomer(c.id); S.mobileDetail = false; await reload(); toast(t('t.customerDeleted'));
   },
   'open-bill'(el) { return openSavedBill(el.dataset.id); },
@@ -3815,7 +3854,10 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   files: () => S.files, confirm: confirmBox,
   customer: cid => cust(cid), download, changed: () => { S.bills = null; if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
   realVid: async (vid, cid) => String(vid).startsWith('L:') ? (await realVehicle(vehById(vid), cid)).id : vid,
-  }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
+  }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store,
+    owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
+    customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
+    slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel: k => { const s = t('cf.' + k); return s === 'cf.' + k ? k : s; } }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
 
 /* ================= events ================= */
 document.addEventListener('click', e => {

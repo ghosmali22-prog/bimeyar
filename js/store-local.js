@@ -7,6 +7,12 @@ import { withConsent } from './aiconsent.js';
 import { FOLDERS, CSLOTS } from './config.js';
 import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 import { noOf } from './custno.js';
+import { diffChanges, restoreChanges, historyPage } from './history.js';
+
+const CUSTOMER_FIELDS = ['name', 'phone', 'plate', 'car', 'nameEn', 'idNo', 'address', 'dob', 'brand', 'model', 'year', 'color', 'province', 'vin', 'engineNo',
+  'insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'policyStart', 'policyExpiry', 'note', 'nick', 'contractDate'];
+const HISTORY_STORES = { customer: 'customers', vehicle: 'vehicles', file: 'files', legacy: 'customers' };
+const fileParent = f => JSON.stringify([f.customerId || '', f.vehicleId || '', f.vslot || '', f.folder || '', f.cslot || '']);
 
 const ALL_SLOTS = Object.fromEntries(VSLOTS.map(s => [s.id, 1]));
 const nowIso = () => new Date().toISOString();
@@ -20,6 +26,174 @@ function customerSlot(meta) {
 const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
 export class LocalStore {
+  constructor() {
+    // Serialize each complete read/modify/write action, including its history entry.
+    for (const name of ['saveCustomer', 'saveVehicle', 'deleteCustomer', 'deleteVehicle', 'addFile', 'updateFile', 'moveFile', 'deleteFile',
+      'histRestore', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
+      'moveNew', 'moveUndo', 'renameFiles', 'renameUndo', 'restoreNames', 'restoreUndo', 'aiEditApply', 'aiEditUndo',
+      'prbUpload', 'prbUpdate', 'prbDelete', 'prbDeleteInsured', 'prbImport', 'prbInvoice']) {
+      const action = this[name].bind(this);
+      this[name] = (...args) => this._dataLocked(() => action(...args));
+    }
+  }
+  _dataLocked(fn) {
+    if (globalThis.navigator?.locks) return navigator.locks.request('bimeyar-data', fn);
+    const lock = LocalStore.prototype._dataLocked;
+    const pending = (lock.tail || Promise.resolve()).then(fn);
+    lock.tail = pending.catch(() => {});
+    return pending;
+  }
+  me = { email: 'demo', name: 'Demo', role: 'admin', owner: true };
+  async _assert(type, id) {
+    const f = await this._historyGet(type, id);
+    if (!f) throw this._billError('not_found');
+    if (f.del === '1') throw this._billError('deleted');
+    if (type === 'vehicle' || type === 'file') await this._assert('customer', f.customerId);
+    if (type === 'file' && f.vehicleId) await this._assert('vehicle', f.vehicleId);
+    if (type === 'prb') await this._assert('prbins', f.insuredId);
+    return f;
+  }
+  async _live(type, f) { try { await this._assert(type, f.id); return true; } catch { return false; } }
+  async _destination(f) {
+    await this._assert('customer', f.customerId);
+    if (f.vehicleId) {
+      const v = await this._assert('vehicle', f.vehicleId);
+      if (v.customerId !== f.customerId || !ALL_SLOTS[f.vslot] || f.vslot === '5') throw this._billError('bad_request');
+    }
+  }
+  _historyRead() {
+    const a = JSON.parse(localStorage.getItem('by_history') || '[]');
+    if (!Array.isArray(a)) throw this._billError('bad_data');
+    return a;
+  }
+  _historyEntry(kind, type, f, changes, extra = {}) {
+    return { id: uid(), at: nowIso(), by: 'demo', byName: 'Demo', kind, type,
+      target: { id: f.id, cid: type === 'customer' ? f.id : f.customerId || '', label: f.plate || f.name || '' },
+      changes, extra, undoOf: '', undone: '' };
+  }
+  _historyAppend(h) {
+    try { const a = this._historyRead(); a.push(h); localStorage.setItem('by_history', JSON.stringify(a)); }
+    catch (e) { console.error('history append failed', e.message); }
+    return h;
+  }
+  _historyEdit(type, old, next, keys) {
+    const changes = diffChanges(old, next, keys);
+    if (changes.length) this._historyAppend(this._historyEntry('edit', type, next, changes));
+  }
+  async _historyGet(type, id) {
+    if (type === 'prb' || type === 'prbins') {
+      const d = this._prbLoad();
+      return (type === 'prbins' ? d.insured : [...d.rows, ...d.invoices]).find(x => x.id === id);
+    }
+    return rq(this.s(HISTORY_STORES[type]).get(type === 'legacy' ? id.slice(2) : id));
+  }
+  async _historyPut(type, f) {
+    if (type === 'prb' || type === 'prbins') {
+      const d = this._prbLoad(), rows = type === 'prbins' ? d.insured : d.rows.some(x => x.id === f.id) ? d.rows : d.invoices;
+      const i = rows.findIndex(x => x.id === f.id);
+      if (i < 0) throw this._billError('not_found');
+      rows[i] = f; this._prbSave(d);
+    } else await rq(this.s(HISTORY_STORES[type], 'readwrite').put(f));
+  }
+  async _softDelete(type, id) {
+    const f = await this._assert(type, id);
+    const h = this._historyEntry('delete', type, f, [{ k: 'del', old: '', new: '1' }]);
+    Object.assign(f, { del: '1', delAt: h.at, delH: h.id });
+    await this._historyPut(type, f); this._historyAppend(h); return true;
+  }
+  async histList(q = '', before = '') { return historyPage(this._historyRead(), q, before); }
+  async histRestore(id, pick = {}) {
+    const entry = this._historyRead().find(h => h.id === id);
+    if (!entry) throw this._billError('not_found');
+    if (entry.undone) throw this._billError('undo_unavailable');
+    const ops = entry.extra.ops || [{ type: entry.type, id: entry.target.id, cid: entry.target.cid, changes: entry.changes }];
+    const plans = [], conflict = [];
+    for (const op of ops) {
+      const f = await this._historyGet(op.type, op.id);
+      if (!f) throw this._billError('not_found');
+      const state = { ...f, parent: op.type === 'vehicle' ? f.ym : fileParent(f) };
+      const r = restoreChanges(op.changes, state, pick || {}, ops.length === 1 ? '' : op.id + ':');
+      conflict.push(...r.conflict); plans.push({ op, f, changes: r.apply });
+    }
+    if (conflict.length) return { conflict };
+    const undeleting = new Set(plans.filter(p => p.changes.some(c => c.k === 'del' && !c.new)).map(p => p.op.id));
+    const parent = async (type, pid) => {
+      const f = await this._historyGet(type, pid);
+      if (!f) throw this._billError('not_found');
+      if (f.del === '1' && !undeleting.has(pid)) {
+        const detail = { type, id: pid, label: f.plate || f.name || '', histId: f.delH || '' };
+        throw Object.assign(this._billError('parent_deleted'), { parent: detail, extra: { parent: detail } });
+      }
+      if (type === 'vehicle') await parent('customer', f.customerId);
+    };
+    for (const p of plans) {
+      if (!p.changes.length) continue;
+      if (p.f.del === '1' && !undeleting.has(p.f.id)) throw this._billError('deleted');
+      if (p.op.type === 'legacy') await parent('customer', p.f.id);
+      if (p.f.customerId) await parent('customer', p.f.customerId);
+      if (p.f.vehicleId) await parent('vehicle', p.f.vehicleId);
+      if (p.f.insuredId) await parent('prbins', p.f.insuredId);
+      for (const c of p.changes.filter(c => c.k === 'parent')) {
+        if (p.op.type === 'vehicle') {
+          const all = await rq(this.s('vehicles').getAll());
+          if (all.some(v => v.del !== '1' && v.id !== p.f.id && v.customerId === p.f.customerId && v.ym === c.new && plateKey(v.plate) === plateKey(p.f.plate))) throw this._billError('conflict');
+        } else {
+          const [cid, vid] = JSON.parse(c.new);
+          if (cid !== p.f.customerId) throw this._billError('bad_request');
+          await parent('customer', cid); if (vid) await parent('vehicle', vid);
+        }
+      }
+    }
+    const changed = plans.filter(p => p.changes.length);
+    const h = this._historyEntry('restore', entry.type, { id: entry.target.id, customerId: entry.target.cid, name: entry.target.label }, changed.length === 1 ? changed[0].changes : [],
+      { ops: changed.map(p => ({ ...p.op, changes: p.changes })) });
+    h.undoOf = entry.id;
+    changed.sort((a, b) => Number(undeleting.has(b.op.id)) - Number(undeleting.has(a.op.id)));
+    for (const p of changed) {
+      for (const c of p.changes) {
+        if (c.k === 'parent') {
+          if (p.op.type === 'vehicle') p.f.ym = c.new;
+          else [p.f.customerId, p.f.vehicleId, p.f.vslot, p.f.folder, p.f.cslot] = JSON.parse(c.new);
+        } else if (c.new === '' && c.k !== 'legacyHidden') delete p.f[c.k]; else p.f[c.k] = c.new;
+        if (c.k === 'del') {
+          if (c.new) { p.f.delAt = h.at; p.f.delH = h.id; }
+          else { delete p.f.delAt; delete p.f.delH; }
+        }
+      }
+      await this._historyPut(p.op.type, p.f);
+    }
+    this._historyAppend(h);
+    try { const a = this._historyRead(); a.find(x => x.id === id).undone = h.id; localStorage.setItem('by_history', JSON.stringify(a)); }
+    catch (e) { console.error('history mark failed', e.message); }
+    return { id: h.id, entry: h };
+  }
+  async vehMerge({ fromId, toId, fileIds, deleteFrom = false }) {
+    const to = await this._assert('vehicle', toId), legacy = fromId.startsWith('L:');
+    const from = legacy ? { ...(await this._assert('customer', fromId.slice(2))), id: fromId, customerId: fromId.slice(2) } : await this._assert('vehicle', fromId);
+    if (fromId === toId || from.customerId !== to.customerId || !Array.isArray(fileIds) || legacy && fileIds.length) throw this._billError('bad_request');
+    if (legacy && from.legacyHidden) throw this._billError('deleted');
+    const files = [], ops = [], moved = [], batch = uid();
+    for (const id of new Set(fileIds)) {
+      const f = await this._assert('file', id);
+      if (f.vehicleId !== fromId) throw this._billError('bad_request');
+      files.push(f);
+    }
+    for (const f of files) {
+      const old = fileParent(f); f.vehicleId = toId; f.vmb = batch;
+      const next = fileParent(f); moved.push({ id: f.id, fromFolder: old, toFolder: next });
+      ops.push({ type: 'file', id: f.id, cid: f.customerId, changes: [{ k: 'parent', old, new: next }] });
+      await this._historyPut('file', f);
+    }
+    const remaining = (await rq(this.s('files').getAll())).some(f => f.del !== '1' && f.vehicleId === fromId);
+    const deleted = deleteFrom === true && !remaining;
+    if (deleted) ops.push({ type: legacy ? 'legacy' : 'vehicle', id: fromId, cid: from.customerId, changes: [{ k: legacy ? 'legacyHidden' : 'del', old: '', new: '1' }] });
+    const h = this._historyEntry('merge', legacy ? 'legacy' : 'vehicle', from, [], { files: moved, deleted, ops, toId, batch });
+    if (deleted) {
+      if (legacy) { const c = await this._assert('customer', from.customerId); c.legacyHidden = '1'; await this._historyPut('customer', c); }
+      else { Object.assign(from, { del: '1', delAt: h.at, delH: h.id }); await this._historyPut('vehicle', from); }
+    }
+    this._historyAppend(h); return { id: h.id, files: moved, deleted };
+  }
   _billError(code, message = code) { return Object.assign(new Error(message), { code }); }
   _billDate(d) {
     if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return '';
@@ -58,13 +232,15 @@ export class LocalStore {
     return pending;
   }
   async billList(cid) {
-    return { bills: Object.entries(this._billRead().records).filter(([, b]) => !cid || b.customerId === cid)
+    const live = new Set((await rq(this.s('customers').getAll())).filter(c => c.del !== '1').map(c => c.id));
+    return { bills: Object.entries(this._billRead().records).filter(([, b]) => b.del !== '1' && live.has(b.customerId) && (!cid || b.customerId === cid))
       .sort((a, b) => b[1].createdAt.localeCompare(a[1].createdAt) || b[1].no.localeCompare(a[1].no))
       .slice(0, 500).map(([id, b]) => ({ ...this._billSummary(b), id })) };
   }
   async billGet(id) {
     const { records } = this._billRead(), bill = Object.hasOwn(records, id) ? records[id] : null;
     if (!bill) throw this._billError('not_found');
+    await this._assert('customer', bill.customerId);
     return { id, bill };
   }
   async billSave(req) {
@@ -85,10 +261,10 @@ export class LocalStore {
       const old = id && Object.hasOwn(d.records, id) ? d.records[id] : null;
       if (id && !old) throw this._billError('not_found');
       if (old && old.customerId !== rec.customerId) throw this._billError('bad_request', 'Bill customer cannot change');
-      if (!await rq(this.s('customers').get(rec.customerId))) throw this._billError('not_found');
+      await this._assert('customer', rec.customerId);
       const vids = [...new Set(rec.rows.map(r => r.vehicleId).filter(id => id && !id.startsWith('L:')))];
       for (const vid of vids) {
-        const v = await rq(this.s('vehicles').get(vid));
+        const v = await this._assert('vehicle', vid);
         if (!v || v.customerId !== rec.customerId) throw this._billError('bad_request', 'Invalid bill vehicle');
       }
       const at = nowIso();
@@ -116,7 +292,7 @@ export class LocalStore {
       if (blob) {
         const number = no + (view === 'main' ? '' : '-' + view);
         let f = rec.pdf[view] ? await rq(this.s('files').get(rec.pdf[view])) : null;
-        const valid = f => f && f.kind === 'bill' && f.blid === id && f.bill === number && f.customerId === rec.customerId;
+        const valid = f => f && f.del !== '1' && f.kind === 'bill' && f.blid === id && f.bill === number && f.customerId === rec.customerId;
         if (!valid(f)) f = null;
         if (!f) f = (await rq(this.s('files').getAll())).find(valid) || null;
         if (!f) {
@@ -143,13 +319,15 @@ export class LocalStore {
     return this._billLocked(async () => {
       const d = this._billRead(), rec = Object.hasOwn(d.records, id) ? d.records[id] : null;
       if (!rec) throw this._billError('not_found');
+      await this._assert('customer', rec.customerId);
       rec.paid = { ...rec.paid, ...paid }; rec.updatedAt = nowIso(); rec.updatedBy = 'demo';
       const summary = this._billSummary(rec);
       for (const [view, pdfId] of Object.entries(rec.pdf)) {
         const f = await rq(this.s('files').get(pdfId));
-        if (f?.kind === 'bill' && f.blid === id && f.bill === rec.no + (view === 'main' ? '' : '-' + view) && f.customerId === rec.customerId) {
+        if (f?.kind === 'bill' && await this._live('file', f) && f.blid === id && f.bill === rec.no + (view === 'main' ? '' : '-' + view) && f.customerId === rec.customerId) {
           f.status = summary.status;
-          await rq(this.s('files', 'readwrite').put(f));
+          await this._destination(f);
+      await rq(this.s('files', 'readwrite').put(f));
         }
       }
       this._billJson(rec);
@@ -283,19 +461,22 @@ export class LocalStore {
     const store = tx.objectStore('vehicles');
     const all = await rq(store.getAll()), v = all.find(x => x.id === vehicleId);
     const reject = (code, message) => { throw Object.assign(new Error(message), { code }); };
-    if (!v || !await rq(tx.objectStore('customers').get(v.customerId))) reject('not_found', 'Vehicle or customer not found');
+    const customer = v && await rq(tx.objectStore('customers').get(v.customerId));
+    if (!v || !customer) reject('not_found', 'Vehicle or customer not found');
+    if (v.del === '1' || customer.del === '1') reject('deleted', 'Vehicle or customer deleted');
     if (undo) {
       if (!v.mmo) reject('undo_unavailable', 'No previous month');
       ym = v.mmo;
-    } else if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym || '') || +ym.slice(0, 4) < 1990 || +ym.slice(0, 4) > 2200 || ym !== ymOf(v.policyStart) || ym === v.ym) {
+    } else if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym || '') || +ym.slice(0, 4) < 1990 || +ym.slice(0, 4) > 2200 || ym !== ymForVehicle(v, v.createdAt) || ym === v.ym) {
       reject('bad_request', 'Month must match coverage start and differ from the current month');
     }
-    if (all.some(x => x.id !== v.id && x.customerId === v.customerId && x.ym === ym && plateKey(x.plate) === plateKey(v.plate))) reject('conflict', 'Plate already exists in target month');
+    if (all.some(x => x.del !== '1' && x.id !== v.id && x.customerId === v.customerId && x.ym === ym && plateKey(x.plate) === plateKey(v.plate))) reject('conflict', 'Plate already exists in target month');
     const out = { ...v, ym };
     if (undo) { delete out.mmo; delete out.mmb; }
     else { out.mmo = v.ym; out.mmb = 'mm' + Date.now(); }
     await rq(store.put(out));
     await done;
+    this._historyAppend(this._historyEntry('month', 'vehicle', out, [{ k: 'parent', old: v.ym, new: ym }]));
     return { ...out, folders: ALL_SLOTS };
   }
 
@@ -311,11 +492,14 @@ export class LocalStore {
   s(name, mode = 'readonly') { return this.db.transaction(name, mode).objectStore(name); }
 
   async loadAll() {
-    const customers = await rq(this.s('customers').getAll());
+    const customers = (await rq(this.s('customers').getAll())).filter(c => c.del !== '1');
     for (const c of customers) c.folders ||= { policy: 1, docs: 1, prev: 1, pay: 1 };
-    const files = (await rq(this.s('files').getAll())).map(f => ({ folder: '', cslot: '', ...f }));
-    const vehicles = (await rq(this.s('vehicles').getAll())).map(v => ({ ...v, folders: ALL_SLOTS }));
-    return { customers, files, invoices: await rq(this.s('invoices').getAll()), vehicles, cno: { ready: this._seq() !== null, last: this._last() } };
+    const cids = new Set(customers.map(c => c.id));
+    const vehicles = (await rq(this.s('vehicles').getAll())).filter(v => v.del !== '1' && cids.has(v.customerId)).map(v => ({ ...v, folders: ALL_SLOTS }));
+    const vids = new Set(vehicles.map(v => v.id));
+    const files = (await rq(this.s('files').getAll())).filter(f => f.del !== '1' && cids.has(f.customerId) && (!f.vehicleId || vids.has(f.vehicleId))).map(f => ({ folder: '', cslot: '', ...f }));
+    const invoices = (await rq(this.s('invoices').getAll())).filter(i => i.del !== '1' && cids.has(i.customerId) && (!i.vehicleId || vids.has(i.vehicleId)));
+    return { customers, files, invoices, vehicles, cno: { ready: this._seq() !== null, last: this._last() } };
   }
   /* v5.4 customer numbers, same rules as the backend (by_cno_seq = highest number ever given, never reused) */
   _seq() { try { return localStorage.getItem('by_cno_seq'); } catch { return null; } }
@@ -324,7 +508,7 @@ export class LocalStore {
   _top(all) { return all.reduce((m, c) => Math.max(m, noOf(c)), +(this._seq() || 0) || 0); }
   async cnoInit(order = []) {
     const all = await this._cnoAll(), pos = new Map(order.map((id, i) => [id, i]));
-    const miss = all.filter(c => !noOf(c)).sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity) || String(a.createdAt).localeCompare(String(b.createdAt)));
+    const miss = all.filter(c => c.del !== '1' && !noOf(c)).sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity) || String(a.createdAt).localeCompare(String(b.createdAt)));
     let n = this._top(all); const done = [];
     for (const c of miss) { c.no = ++n; await rq(this.s('customers', 'readwrite').put(c)); done.push({ id: c.id, no: n }); }
     localStorage.setItem('by_cno_seq', String(n));
@@ -333,10 +517,12 @@ export class LocalStore {
   async cnoSwap(id, to, from, other = '') {
     const all = await this._cnoAll(), me = all.find(c => c.id === id), fail = code => { throw Object.assign(new Error(code), { code }); };
     if (!me) fail('not_found');
+    if (me.del === '1') fail('deleted');
     to = /^\d{1,6}$/.test(String(to)) ? +to : NaN;
     if (!(to >= 1 && to <= this._top(all)) || !noOf(me) || to === noOf(me)) fail('bad_request');
     if (noOf(me) !== +from) fail('changed');
-    const hs = all.filter(c => c.id !== id && noOf(c) === to);
+    if (all.some(c => c.del === '1' && noOf(c) === to)) fail('taken');
+    const hs = all.filter(c => c.del !== '1' && c.id !== id && noOf(c) === to);
     if (hs.length > 1) fail('conflict');
     if ((hs[0]?.id || '') !== (other || '')) fail('changed');
     const old = noOf(me), a = [{ id, name: me.name, from: old, to }];
@@ -351,58 +537,71 @@ export class LocalStore {
     const all = await this._cnoAll(), ids = last.a.map(e => e.id);
     for (const e of last.a) {
       const c = all.find(x => x.id === e.id);
-      if (!c || noOf(c) !== e.to || all.some(x => !ids.includes(x.id) && noOf(x) === e.from)) throw Object.assign(new Error('changed'), { code: 'changed' });
+      if (!c || c.del === '1' || noOf(c) !== e.to || all.some(x => !ids.includes(x.id) && noOf(x) === e.from)) throw Object.assign(new Error('changed'), { code: 'changed' });
     }
     for (const e of last.a) await rq(this.s('customers', 'readwrite').put({ ...all.find(x => x.id === e.id), no: e.from }));
     localStorage.removeItem('by_cno_last');
     return { a: last.a.map(e => ({ ...e, from: e.to, to: e.from })) };
   }
   async saveCustomer(c) {
-    const old = c.id ? await rq(this.s('customers').get(c.id)) : null;
-    delete c.no;   // v5.4: the number only changes through cnoSwap
-    c = { ...(old || {}), ...c };
+    const old = c.id ? await this._assert('customer', c.id) : null;
+    const input = Object.fromEntries(CUSTOMER_FIELDS.filter(k => c[k] !== undefined).map(k => [k, c[k]]));
+    c = { ...(old || {}), ...input };
     if (!c.id && this._seq() !== null) { const n = this._top(await this._cnoAll()) + 1; c.no = n; localStorage.setItem('by_cno_seq', String(n)); }
     c.id ||= uid();
     c.createdAt ||= new Date().toISOString();
     c.folders = { policy: 1, docs: 1, prev: 1, pay: 1 };
     await rq(this.s('customers', 'readwrite').put(c));
+    if (old) this._historyEdit('customer', old, c, CUSTOMER_FIELDS);
     return c;
   }
-  async deleteCustomer(id) {
-    const files = (await rq(this.s('files').getAll())).filter(f => f.customerId === id);
-    for (const f of files) await this.deleteFile(f.id);
-    for (const i of (await rq(this.s('invoices').getAll())).filter(i => i.customerId === id)) await rq(this.s('invoices', 'readwrite').delete(i.id));
-    for (const v of (await rq(this.s('vehicles').getAll())).filter(v => v.customerId === id)) await rq(this.s('vehicles', 'readwrite').delete(v.id));
-    await rq(this.s('customers', 'readwrite').delete(id));
-  }
+  async deleteCustomer(id) { return this._softDelete('customer', id); }
   /** Names of the other files in the same folder (same rule as Drive: never the same name twice) */
   async taken(f) {
     const same = x => x.customerId === f.customerId && (x.folder || '') === (f.folder || '') && (x.vehicleId || '') === (f.vehicleId || '') && (x.vslot || '') === (f.vslot || '') && (x.cslot || '') === (f.cslot || '');
-    return new Set((await rq(this.s('files').getAll())).filter(x => x.id !== f.id && same(x)).map(x => x.name));
+    return new Set((await rq(this.s('files').getAll())).filter(x => x.del !== '1' && x.id !== f.id && same(x)).map(x => x.name));
   }
 
   /* ---- vehicles (v4), same rules as the backend: merge, same plate + month = same vehicle ---- */
-  async saveVehicle(v) {
+  async saveVehicle(v, { confirmPlate = false, fromLegacy = false } = {}) {
     const all = await rq(this.s('vehicles').getAll());
     const fields = {};
     for (const k of VFIELDS) if (v[k] !== undefined) fields[k] = String(v[k] ?? '').trim();
-    let old = v.id ? all.find(x => x.id === v.id) : null;
+    let old = v.id ? await this._assert('vehicle', v.id) : null;
+    const customer = await this._assert('customer', old?.customerId || v.customerId);
     if (!old) {
       if (!fields.plate) throw Object.assign(new Error('vh.needPlate'), { key: 'vh.needPlate' });
       const ym = v.ym || ymForVehicle(fields, nowIso());
-      old = all.find(x => x.customerId === v.customerId && x.ym === ym && plateKey(x.plate) === plateKey(fields.plate))
+      old = all.find(x => x.del !== '1' && x.customerId === v.customerId && x.ym === ym && plateKey(x.plate) === plateKey(fields.plate))
         || { id: uid(), customerId: v.customerId, ym, createdAt: nowIso() };
     }
+    const existed = all.some(x => x.id === old.id);
     const d = { ...old };
     for (const [k, x] of Object.entries(fields)) { if (x) d[k] = x; else delete d[k]; }
     if (!d.plate) throw Object.assign(new Error('vh.needPlate'), { key: 'vh.needPlate' });
+    if (v.id && d.plate !== old.plate && confirmPlate !== true) throw Object.assign(this._billError('plate_confirm'), { old: old.plate, new: d.plate });
     delete d.folders;
     await rq(this.s('vehicles', 'readwrite').put(d));
-    return { ...d, folders: ALL_SLOTS };
+    if (existed) this._historyEdit('vehicle', old, d, VFIELDS);
+    if (!v.id && fromLegacy === true && !customer.legacyHidden) {
+      const before = { ...customer };
+      customer.legacyHidden = d.id; await this._historyPut('customer', customer);
+      // same history line as the backend: Restore hides the new record (only if made here) and shows vehicle #1 again
+      const ops = [{ type: 'legacy', id: 'L:' + customer.id, cid: customer.id, changes: [{ k: 'legacyHidden', old: '', new: d.id }] }];
+      if (!existed) ops.unshift({ type: 'vehicle', id: d.id, cid: customer.id, changes: [{ k: 'del', old: '1', new: '' }] });
+      this._historyAppend(this._historyEntry('edit', 'vehicle', d, diffChanges(before, d, VFIELDS), { ops, legacy: true }));
+    }
+    const out = { ...d, folders: ALL_SLOTS }, want = ymForVehicle(d, d.createdAt);
+    if (v.id && want !== d.ym) out.monthMove = { from: d.ym, to: want };
+    return out;
   }
   async deleteVehicle(id) {
-    for (const f of (await rq(this.s('files').getAll())).filter(f => f.vehicleId === id)) await this.deleteFile(f.id);
-    await rq(this.s('vehicles', 'readwrite').delete(id));
+    if (!id.startsWith('L:')) return this._softDelete('vehicle', id);
+    const c = await this._assert('customer', id.slice(2));
+    if (c.legacyHidden) throw this._billError('deleted');
+    c.legacyHidden = '1'; await this._historyPut('customer', c);
+    this._historyAppend(this._historyEntry('delete', 'legacy', { id, customerId: c.id, plate: c.plate }, [{ k: 'legacyHidden', old: '', new: '1' }]));
+    return true;
   }
   async addFile(blob, meta, onProgress) {
     const cslot = customerSlot(meta);
@@ -411,16 +610,22 @@ export class LocalStore {
     if (cslot) { f.folder = ''; f.vehicleId = ''; f.vslot = ''; }
     if (meta.vehicleId) { f.vslot = meta.slot; f.folder = ''; }
     delete f.slot;
+    await this._destination(f);
     f.name = uniqueIn(f.name, await this.taken(f));
     await rq(this.s('blobs', 'readwrite').put(blob, f.id));
-    await rq(this.s('files', 'readwrite').put(f));
+    await this._destination(f);
+      await rq(this.s('files', 'readwrite').put(f));
     onProgress?.(1);
     return f;
   }
-  async updateFile(f) { await rq(this.s('files', 'readwrite').put(f)); return f; }
+  async updateFile(f) {
+    const old = await this._assert('file', f.id), next = { ...old };
+    const keys = ['name', 'type', 'expiry', 'note', 'ptype', 'nmtype'];
+    for (const k of keys) if (f[k] !== undefined && !(old.kind === 'bill' && k === 'name') && !((old.invoice || old.kind === 'bill') && ['note', 'ptype', 'nmtype'].includes(k))) next[k] = f[k];
+    await this._historyPut('file', next); this._historyEdit('file', old, next, keys); return next;
+  }
   async moveFile(id, to) {
-    const f = await rq(this.s('files').get(id));
-    if (!f) throw Object.assign(new Error('File not found'), { code: 'not_found' });
+    const f = await this._assert('file', id), oldParent = fileParent(f);
     const cslot = typeof to === 'string' ? '' : customerSlot(to);
     if (cslot) {
       if (f.invoice || f.kind === 'invoice') throw badCslot();
@@ -428,8 +633,10 @@ export class LocalStore {
       f.cslot = cslot; f.folder = ''; f.vehicleId = ''; f.vslot = '';
     } else if (typeof to === 'string') { f.cslot = ''; f.folder = to; f.vehicleId = ''; f.vslot = ''; }
     else { f.cslot = ''; f.folder = ''; f.vehicleId = to.vehicleId; f.vslot = to.slot; }
-    f.name = uniqueIn(f.name, await this.taken(f));
-    return this.updateFile(f);
+    await this._destination(f);
+    await this._historyPut('file', f);
+    if (oldParent !== fileParent(f)) this._historyAppend(this._historyEntry('move', 'file', f, [{ k: 'parent', old: oldParent, new: fileParent(f) }]));
+    return f;
   }
   // Move tool in demo mode (same rules as the backend: only moves, undo puts the files back)
   async moveNew(batch, items) {
@@ -437,7 +644,7 @@ export class LocalStore {
     const rows = [];
     for (const it of items) {
       const f = await rq(this.s('files').get(it.id));
-      if (!f) { rows.push({ id: it.id, status: 'error' }); continue; }
+      if (!f || !await this._live('file', f)) { rows.push({ id: it.id, status: 'error' }); continue; }
       if (f.cslot) { rows.push({ id: it.id, status: 'cslot' }); continue; }
       f.moved = { batch, folder: f.folder || '', vehicleId: f.vehicleId || '', vslot: f.vslot || '', old: f.name, first: !f.movedFrom };
       f.movedFrom ||= { folder: f.folder || '', vehicleId: f.vehicleId || '', vslot: f.vslot || '' };
@@ -445,6 +652,7 @@ export class LocalStore {
       if (it.name) f.name = withExt(String(it.name).trim(), extOf(f.name));
       f.name = uniqueIn(f.name, await this.taken(f));
       if (f.name !== f.moved.old) (f.hist ||= []).push({ old: f.moved.old, name: f.name });
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
       rows.push({ id: it.id, status: 'ok', name: f.name });
     }
@@ -454,12 +662,14 @@ export class LocalStore {
     let last = ''; try { last = localStorage.getItem('by_mv_last') || ''; } catch { }
     const out = { done: 0, skipped: 0, more: false };
     for (const f of await rq(this.s('files').getAll())) {
+      if (!await this._live('file', f)) continue;
       if (!last || f.moved?.batch !== last) continue;
       if (f.name !== f.moved.old && f.hist?.at(-1)?.name === f.name) f.hist.pop();
       if (f.moved.first) delete f.movedFrom;
       Object.assign(f, { folder: f.moved.folder, vehicleId: f.moved.vehicleId, vslot: f.moved.vslot, name: f.moved.old });
       delete f.moved;
       f.name = uniqueIn(f.name, await this.taken(f));
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
       out.done++;
     }
@@ -467,17 +677,14 @@ export class LocalStore {
   }
   /** The 4 old folders of every customer, with the number of files still inside (nothing is deleted) */
   async oldFolders() {
-    const files = await rq(this.s('files').getAll()), out = [];
-    for (const c of await rq(this.s('customers').getAll())) for (const F of FOLDERS) {
+    const { files, customers } = await this.loadAll(), out = [];
+    for (const c of customers) for (const F of FOLDERS) {
       out.push({ id: c.id + ':' + F.slot, name: F.th, customerId: c.id, customer: c.name, items: files.filter(f => f.customerId === c.id && f.folder === F.slot).length });
     }
     return out;
   }
-  async deleteFile(id) {
-    await rq(this.s('files', 'readwrite').delete(id));
-    await rq(this.s('blobs', 'readwrite').delete(id));
-  }
-  getBlob(id) { return rq(this.s('blobs').get(id)); }
+  async deleteFile(id) { return this._softDelete('file', id); }
+  async getBlob(id) { await this._assert('file', id); return rq(this.s('blobs').get(id)); }
 
   // Rename tool in demo mode (same rules as the backend: only the name changes, undo puts the old name back)
   async renameFiles(batch, items) {
@@ -485,12 +692,13 @@ export class LocalStore {
     const rows = [];
     for (const it of items) {
       const f = await rq(this.s('files').get(it.id));
-      if (!f) { rows.push({ id: it.id, status: 'error' }); continue; }
+      if (!f || !await this._live('file', f)) { rows.push({ id: it.id, status: 'error' }); continue; }
       const name = uniqueIn(withExt(String(it.name || '').trim(), extOf(f.name)), await this.taken(f));
       if (!name || name === f.name) { rows.push({ id: it.id, status: 'same' }); continue; }
       f.renamed = { batch, old: f.name, name };
       (f.hist ||= []).push({ old: f.name, name });
       const old = f.name; f.name = name;
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
       rows.push({ id: it.id, status: 'ok', old, name });
     }
@@ -500,18 +708,21 @@ export class LocalStore {
     let last = ''; try { last = localStorage.getItem('by_rn_last') || ''; } catch { }
     const out = { done: 0, skipped: 0, more: false };
     for (const f of await rq(this.s('files').getAll())) {
+      if (!await this._live('file', f)) continue;
       if (!last || f.renamed?.batch !== last) continue;
       if (f.name === f.renamed.name) { if (f.hist?.at(-1)?.name === f.name) f.hist.pop(); f.name = uniqueIn(f.renamed.old, await this.taken(f)); out.done++; } else out.skipped++;
       delete f.renamed;
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
     }
     return out;
   }
   // Restore original file names in demo mode (same rules as the backend: oldest name, optional previous folder, undo)
   async restorePlan() {
-    const cs = Object.fromEntries((await rq(this.s('customers').getAll())).map(c => [c.id, c.name]));
+    const { customers, files } = await this.loadAll();
+    const cs = Object.fromEntries(customers.map(c => [c.id, c.name]));
     const label = m => m.vslot ? m.vslot : (FOLDERS.find(F => F.slot === m.folder)?.th || 'ไม่ระบุ');
-    return (await rq(this.s('files').getAll())).filter(f => f.hist?.length && f.hist[0].old !== f.name && cs[f.customerId])
+    return files.filter(f => f.hist?.length && f.hist[0].old !== f.name && cs[f.customerId])
       .map(f => ({ id: f.id, customerId: f.customerId, customer: cs[f.customerId], name: f.name, old: f.hist[0].old,
         from: f.movedFrom && (f.movedFrom.folder !== (f.folder || '') || (f.movedFrom.vslot || '') !== (f.vslot || '')) ? { id: 'local', name: label(f.movedFrom), ok: true } : null }));
   }
@@ -520,12 +731,14 @@ export class LocalStore {
     const rows = [];
     for (const it of items) {
       const f = await rq(this.s('files').get(it.id));
+      if (!f || !await this._live('file', f)) { rows.push({ id: it.id, status: 'error' }); continue; }
       if (!f?.hist?.length) { rows.push({ id: it.id, status: 'nohistory' }); continue; }
       const prev = { folder: f.folder || '', vehicleId: f.vehicleId || '', vslot: f.vslot || '' }, prevName = f.name;
       const moved = !!(it.back && f.movedFrom);
       if (moved) Object.assign(f, f.movedFrom);
       f.name = uniqueIn(withExt(String(it.name || f.hist[0].old).trim(), extOf(f.hist[0].old) || extOf(prevName)), await this.taken(f));
       f.restored = { batch, prevName, prev };
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
       rows.push({ id: it.id, status: 'ok', name: f.name, moved });
     }
@@ -535,10 +748,12 @@ export class LocalStore {
     let last = ''; try { last = localStorage.getItem('by_rs_last') || ''; } catch { }
     const out = { done: 0, skipped: 0, more: false };
     for (const f of await rq(this.s('files').getAll())) {
+      if (!await this._live('file', f)) continue;
       if (!last || f.restored?.batch !== last) continue;
       Object.assign(f, f.restored.prev, { name: f.restored.prevName });
       delete f.restored;
       f.name = uniqueIn(f.name, await this.taken(f));
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
       out.done++;
     }
@@ -553,7 +768,7 @@ export class LocalStore {
     const rows = [], vrows = [];
     for (const x of vehicles) {
       const v = await rq(this.s('vehicles').get(x.id));
-      if (!v || v.customerId !== customerId) { vrows.push({ id: x.id, status: 'error' }); continue; }
+      if (!v || !await this._live('vehicle', v) || v.customerId !== customerId) { vrows.push({ id: x.id, status: 'error' }); continue; }
       const o = {}, n = {};
       for (const [k, val] of Object.entries(x.fields || {})) if (k !== 'plate' && VFIELDS.includes(k) && (v[k] || '') !== (val || '')) { o[k] = v[k] || ''; n[k] = val || ''; }
       if (!Object.keys(n).length) { vrows.push({ id: x.id, status: 'same' }); continue; }
@@ -564,7 +779,7 @@ export class LocalStore {
     }
     for (const it of items) {
       const f = await rq(this.s('files').get(it.id));
-      if (!f || f.customerId !== customerId) { rows.push({ id: it.id, status: 'error' }); continue; }
+      if (!f || !await this._live('file', f) || f.customerId !== customerId) { rows.push({ id: it.id, status: 'error' }); continue; }
       if (f.cslot && (it.vehicleId || it.slot || it.folder || it.cslot)) { rows.push({ id: it.id, status: 'cslot' }); continue; }
       const before = loc(f);
       if (it.vehicleId) { f.folder = ''; f.vehicleId = it.vehicleId; f.vslot = it.slot; f.type = TYPE[it.slot] || f.type; }
@@ -573,6 +788,7 @@ export class LocalStore {
       const after = loc(f);
       if (JSON.stringify(after) === JSON.stringify(before)) { rows.push({ id: it.id, status: 'same' }); continue; }
       f.aiHist = [...(f.aiHist || []).slice(-4), { b: batch, before, after }]; f.aib = batch;
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f));
       rows.push({ id: it.id, status: 'ok', name: f.name });
     }
@@ -591,15 +807,18 @@ export class LocalStore {
     const out = { done: 0, skipped: 0, more: false };
     const loc = f => ({ name: f.name, folder: f.folder || '', vehicleId: f.vehicleId || '', vslot: f.vslot || '', type: f.type || '' });
     for (const f of await rq(this.s('files').getAll())) {
+      if (!await this._live('file', f)) continue;
       if (f.aib !== batch || (id && f.id !== id)) continue;
       const e = f.aiHist?.at(-1);
       if (!e || e.b !== batch || JSON.stringify(loc(f)) !== JSON.stringify(e.after)) { out.skipped++; continue; }
       Object.assign(f, e.before); f.aiHist.pop(); f.aib = f.aiHist.at(-1)?.b || '';
       f.name = uniqueIn(f.name, await this.taken(f));
+      await this._destination(f);
       await rq(this.s('files', 'readwrite').put(f)); out.done++;
     }
     if (!id) {
       for (const v of await rq(this.s('vehicles').getAll())) {
+        if (!await this._live('vehicle', v)) continue;
         const e = v._ai?.find(x => x.b === batch); if (!e) continue;
         for (const k of Object.keys(e.n)) if ((v[k] || '') === (e.n[k] || '')) { if (e.o[k]) v[k] = e.o[k]; else delete v[k]; }
         v._ai = v._ai.filter(x => x !== e); v.aib = v._ai.at(-1)?.b || '';
@@ -614,21 +833,25 @@ export class LocalStore {
   async quota() { return null; }
   // v4.10 appearance (this device only): photos as data URLs, display settings in localStorage
   _av() { try { return JSON.parse(localStorage.getItem('by_av_demo') || '{}'); } catch { return {}; } }
-  async avatarList() { const a = this._av(); return Object.fromEntries(Object.keys(a).map(k => [k, { id: k, v: a[k].v }])); }
-  async avatarGet(cids = []) { const a = this._av(); return Object.fromEntries(cids.filter(k => a[k]).map(k => [k, a[k]])); }
+  async avatarList() { const a = this._av(), live = (await this.loadAll()).customers; return Object.fromEntries(live.filter(c => a[c.id] && a[c.id].del !== '1').map(c => [c.id, { id: c.id, v: a[c.id].v }])); }
+  async avatarGet(cids = []) { const a = this._av(), live = await this.avatarList(); return Object.fromEntries(cids.filter(k => live[k]).map(k => [k, a[k]])); }
   async avatarSet(customerId, data, mime = 'image/jpeg') {
-    const a = this._av(); a[customerId] = { v: new Date().toISOString(), data: `data:${mime};base64,${data}` };
+    await this._assert('customer', customerId);
+    const a = this._av();
+    if (a[customerId]) this._keepAppearance(a[customerId]); a[customerId] = { v: new Date().toISOString(), data: `data:${mime};base64,${data}` };
     localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId, v: a[customerId].v };
   }
-  async avatarRemove(customerId) { const a = this._av(); delete a[customerId]; localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId }; }
+  async avatarRemove(customerId) { await this._assert('customer', customerId); const a = this._av(); if (a[customerId]) a[customerId] = { ...a[customerId], del: '1', delAt: nowIso() }; localStorage.setItem('by_av_demo', JSON.stringify(a)); return { cid: customerId }; }
   async prefsGet() { try { return JSON.parse(localStorage.getItem('by_prefs') || '{}'); } catch { return {}; } }
   async prefsSave(prefs) { return prefs; }
-  async bgGet() { return this._bg ? { ...this._bg } : {}; }
+  async bgGet() { return this._bg && this._bg.del !== '1' ? { ...this._bg } : {}; }
   async bgSet(data) {
+    if (this._bg) this._keepAppearance(this._bg);
     const mime = data.startsWith('UklGR') ? 'image/webp' : data.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
     this._bg = { v: new Date().toISOString(), data: 'data:' + mime + ';base64,' + data }; return { v: this._bg.v };
   }
-  async bgRemove() { this._bg = null; return {}; }
+  async bgRemove() { if (this._bg) Object.assign(this._bg, { del: '1', delAt: nowIso() }); return {}; }
+  _keepAppearance(value) { const a = JSON.parse(localStorage.getItem('by_appearance_deleted') || '[]'); a.push({ ...value, del: '1', delAt: nowIso() }); localStorage.setItem('by_appearance_deleted', JSON.stringify(a)); }
 
   // Company settings are kept in this browser in demo mode
   async getSettings() { try { return { name: 'RICH INSURANS', prefix: 'DEMO', ...JSON.parse(localStorage.getItem('by_company') || '{}') }; } catch { return { name: 'RICH INSURANS', prefix: 'DEMO' }; } }
@@ -643,6 +866,7 @@ export class LocalStore {
   }
   async createInvoice(inv) {
     if (inv.cslot) throw badCslot();
+    await this._destination({ ...inv, vslot: inv.slot || '4' });
     const t = calcTotals(inv.items, inv.discount, inv.vat, inv.paid);
     const year = (inv.issue || '').slice(0, 4);
     let n = 1;
@@ -653,6 +877,9 @@ export class LocalStore {
   }
   async updateInvoice(id, inv) {
     const old = await rq(this.s('invoices').get(id));
+    if (!old) throw this._billError('not_found');
+    if (old.del === '1') throw this._billError('deleted');
+    await this._destination({ ...old, vslot: old.slot || '4' });
     const x = { ...old, ...inv, id, no: old.no };
     x.t = calcTotals(x.items, x.discount, x.vat, x.paid); x.status = x.t.status; x.updatedAt = new Date().toISOString();
     await rq(this.s('invoices', 'readwrite').put(x));
@@ -670,19 +897,22 @@ export class LocalStore {
   _prbEnsureInsured(d, insured = {}) {
     const clean = s => String(s == null ? '' : s).replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim();
     const name = clean(insured.name) || 'ลูกค้า';
-    let ins = d.insured.find(x => clean(x.name) === name);
+    let ins = d.insured.find(x => x.del !== '1' && clean(x.name) === name);
+    const old = ins && { ...ins };
     if (!ins) { ins = { id: uid(), name, taxId: '', address: '', createdAt: nowIso() }; d.insured.push(ins); }
     if (insured.taxId) ins.taxId = String(insured.taxId).trim();
     if (insured.address) ins.address = String(insured.address).trim();
+    if (old) this._historyEdit('prbins', old, ins, ['name', 'taxId', 'address']);
     return ins;
   }
   async prbList() {
     const d = this._prbLoad();
-    return { root: d.insured.length || d.rows.length ? 'local' : '', insured: d.insured, rows: d.rows, invoices: d.invoices };
+    const insured = d.insured.filter(x => x.del !== '1'), ids = new Set(insured.map(x => x.id));
+    return { root: d.insured.length || d.rows.length ? 'local' : '', insured, rows: d.rows.filter(x => x.del !== '1' && ids.has(x.insuredId)), invoices: d.invoices.filter(x => x.del !== '1' && ids.has(x.insuredId)) };
   }
   async prbUpload(blob, insured, row, meta = {}, onProgress) {
     const d = this._prbLoad();
-    const dup = findDup(row, d.rows);
+    const dup = findDup(row, d.rows.filter(x => x.del !== '1' && d.insured.some(i => i.id === x.insuredId && i.del !== '1')));
     if (dup) throw Object.assign(new Error(dup.name || 'duplicate'), { code: 'duplicate' });
     const ins = this._prbEnsureInsured(d, insured);
     const taken = new Set(d.rows.filter(r => r.insuredId === ins.id).map(r => r.name));
@@ -700,18 +930,22 @@ export class LocalStore {
     return { insured: ins, row: r };
   }
   async prbUpdate(id, row) {
+    await this._assert('prb', id);
     const d = this._prbLoad(), cur = d.rows.find(x => x.id === id);
     if (!cur) throw Object.assign(new Error('not_found'), { code: 'not_found' });
     const next = { ...cur };
     for (const k of PRB_FIELDS) if (row?.[k] !== undefined) next[k] = String(row[k] ?? '').trim();
-    const dup = findDup(next, d.rows, id);
+    const dup = findDup(next, d.rows.filter(x => x.del !== '1' && d.insured.some(i => i.id === x.insuredId && i.del !== '1')), id);
     if (dup) throw Object.assign(new Error(dup.name || 'duplicate'), { code: 'duplicate' });
+    const old = { ...cur };
     Object.assign(cur, next);
     this._prbSave(d);
+    this._historyEdit('prb', old, next, PRB_FIELDS);
     return cur;
   }
-  prbGetBlob(id) { return rq(this.s('blobs').get(id)); }
+  async prbGetBlob(id) { await this._assert('prb', id); return rq(this.s('blobs').get(id)); }
   async prbShare(id) {
+    await this._assert('prb', id);
     const d = this._prbLoad(), r = d.rows.find(x => x.id === id);
     if (!r) throw Object.assign(new Error('not_found'), { code: 'not_found' });
     r.shared = true;
@@ -719,29 +953,19 @@ export class LocalStore {
     return { row: r, link: `local://${id}` };
   }
   async prbUnshare(id) {
+    await this._assert('prb', id);
     const d = this._prbLoad(), r = d.rows.find(x => x.id === id);
     if (!r) throw Object.assign(new Error('not_found'), { code: 'not_found' });
     r.shared = false;
     this._prbSave(d);
     return r;
   }
-  async prbDelete(id) {
-    const d = this._prbLoad();
-    d.rows = d.rows.filter(x => x.id !== id);
-    d.invoices = d.invoices.filter(x => x.id !== id);
-    this._prbSave(d);
-    if (this.db) await rq(this.s('blobs', 'readwrite').delete(id));
-    return true;
-  }
+  async prbDelete(id) { return this._softDelete('prb', id); }
   async prbDeleteInsured(id) {
+    await this._assert('prbins', id);
     const d = this._prbLoad();
-    if (!d.insured.some(x => x.id === id)) throw Object.assign(new Error('Insured folder not found'), { code: 'not_found' });
-    if (d.rows.some(r => r.insuredId === id) || d.invoices.some(i => i.insuredId === id)) {
-      throw Object.assign(new Error('Insured folder is not empty'), { code: 'bad_request', key: 'prb.notEmpty' });
-    }
-    d.insured = d.insured.filter(x => x.id !== id);
-    this._prbSave(d);
-    return true;
+    if ([...d.rows, ...d.invoices].some(x => x.del !== '1' && x.insuredId === id)) throw Object.assign(this._billError('bad_request'), { key: 'prb.notEmpty' });
+    return this._softDelete('prbins', id);
   }
   async prbSeqReset() {
     const d = this._prbLoad();
@@ -754,7 +978,7 @@ export class LocalStore {
     const d = this._prbLoad();
     const cs = Object.fromEntries(customers.map(c => [c.id, c]));
     const vs = Object.fromEntries(vehicles.map(v => [v.id, v]));
-    const bySrc = Object.fromEntries(d.rows.filter(r => r.src).map(r => [r.src, r.id]));
+    const bySrc = Object.fromEntries(d.rows.filter(r => r.del !== '1' && r.src).map(r => [r.src, r.id]));
     return files.filter(f => f.vslot === '3').map(f => {
       const c = cs[f.customerId], v = vs[f.vehicleId];
       return {
@@ -769,9 +993,9 @@ export class LocalStore {
     const d = this._prbLoad(), done = [], skipped = [];
     for (const it of items.slice(0, 20)) {
       const f = this.db ? await rq(this.s('files').get(it.id)) : null;
-      if (!f) { skipped.push({ id: it.id, why: 'not_found' }); continue; }
-      if (d.rows.some(r => r.src === it.id)) { skipped.push({ id: it.id, why: 'already_imported' }); continue; }
-      const dup = findDup(it.row, d.rows);
+      if (!f || !await this._live('file', f)) { skipped.push({ id: it.id, why: 'not_found' }); continue; }
+      if (d.rows.some(r => r.del !== '1' && r.src === it.id)) { skipped.push({ id: it.id, why: 'already_imported' }); continue; }
+      const dup = findDup(it.row, d.rows.filter(x => x.del !== '1' && d.insured.some(i => i.id === x.insuredId && i.del !== '1')));
       if (dup) { skipped.push({ id: it.id, why: 'duplicate' }); continue; }
       const ins = this._prbEnsureInsured(d, it.insured);
       const taken = new Set(d.rows.filter(r => r.insuredId === ins.id).map(r => r.name));
@@ -793,6 +1017,8 @@ export class LocalStore {
     return { done, skipped };
   }
   async prbInvoice(req = {}) {
+    await this._assert('prbins', req.insuredId);
+    for (const id of req.rowIds || []) await this._assert('prb', id);
     const d = this._prbLoad(), ins = d.insured.find(x => x.id === req.insuredId);
     if (!ins) throw Object.assign(new Error('not_found'), { code: 'not_found' });
     const picked = (req.rowIds || []).map(id => d.rows.find(r => r.id === id && r.insuredId === ins.id)).filter(Boolean);

@@ -144,7 +144,7 @@ eq(tags(invoiceResult), ['', ''], 'invoice update never returns new tags');
 for (const key of ['ptype', 'nmtype']) eq(Object.hasOwn(Drive.files[invoice.id].appProperties, key), false, `invoice update never writes ${key}`);
 eq(Drive.files[invoice.id].description, invoice.description, 'invoice description preserved');
 eq(initialIds.every(id => Object.hasOwn(Drive.files, id)), true, 'all initial files remain');
-eq(Object.keys(Drive.files).sort(), [...uploadedIds, invoice.id].sort(), 'all uploaded files and folders remain; none deleted');
+eq([...uploadedIds, invoice.id].every(id => Object.hasOwn(Drive.files, id)), true, 'all uploaded files and folders remain; history adds only app files');
 eq(Object.values(Drive.files).some(f => f.trashed), false, 'nothing trashed');
 console.log(fail ? `\n${fail} FAILED, ${pass} passed` : `All ${pass} sections tests passed.`);
 process.exit(fail ? 1 : 0);

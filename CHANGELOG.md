@@ -1,5 +1,28 @@
 # Changelog
 
+## v5.6.0 (2026-12-18) — vehicle edit fix, safe delete, Trash & History, backend Version 27
+
+- **Fix: Edit made a second vehicle.** Cause: editing "vehicle #1" (kept in the customer details) created a vehicle
+  record; when its plate or month differed (or it was later renamed / month-moved), vehicle #1 showed again and could
+  not be deleted. Now the customer gets the optional marker `legacyHidden` (= the new record id, or '1' when deleted)
+  and vehicle #1 stays hidden. The customer details are never changed otherwise.
+- **Plate change** asks first and renames ONLY the plate folder (never the files). A corrected start date that belongs
+  to another month: the app asks (admin) and moves the SAME folder (`vehicleMonthMove`, files untouched, undo).
+  A new vehicle's month now follows the start date until a month is picked by hand.
+- **Soft delete only** (admin): customers, vehicles (also vehicle #1), files, พ.ร.บ. rows/insured get the tag
+  `del='1'` (+ `delAt`, `delH`) and vanish from every list and action; their Drive folders and files stay. Nothing in
+  the app sends customer data to the Drive trash any more (replaced profile photos / backgrounds / layouts are tagged
+  too). Only the two temporary Google Docs of the old invoice PDF builder are still trashed right after use.
+- **Trash & History** (Settings, OWNER ONLY, enforced in Code.gs = the script owner, no email in the code): every
+  delete, edit (old → new), move, merge and restore, newest first, one line each, simple search, one Restore button.
+  A restore is itself a line that can be restored. If a field changed again later, both values are shown and the owner
+  chooses. History = JSON per month in root/_app/history (Drive only).
+- **Find duplicate vehicles** (admin): same customer + same plate side by side, choose the one to keep, preview, then
+  the files move into the same folders of the kept vehicle (names unchanged) and the empty duplicate is hidden
+  (`vehMerge`). **Delete vehicle** (admin) offers to move its files to another vehicle first.
+- Backend: `histList` / `histRestore` (owner), `vehMerge` (admin); delete actions now need admin. **Deploy Apps Script
+  Version 27 on the existing deployment (New version, same /exec URL).** No new scopes.
+
 ## v5.5.1 (2026-12-03)
 
 - Normalize insurer Unicode, legal suffixes and punctuation; match optional Thai/English aliases in Bill settings. Unmatched vehicle/AI names ask for confirmation instead of blocking.

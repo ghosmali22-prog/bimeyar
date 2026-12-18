@@ -77,6 +77,7 @@ export const nameKey = s => customerPart({ name: s }).replace(PERSON, '').replac
 const LEGACY_KEYS = ['province', 'brand', 'model', 'year', 'color', 'vin', 'engineNo', 'insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'contractDate', 'policyStart', 'policyExpiry'];
 /** The pre-v4 single vehicle of a customer (from the customer details), or null. Its id is "L:<customer id>". */
 export function legacyVehicle(c) {
+  if (c?.legacyHidden || c?.del === '1') return null;
   if (!c) return null;
   const plate = plateOnly(c.plate, c.province);
   if (!plate && !LEGACY_KEYS.some(k => c[k])) return null;
@@ -88,8 +89,8 @@ export function legacyVehicle(c) {
 }
 /** All vehicle records of a customer + the legacy one while no record has its plate in its month. Newest month first. */
 export function vehiclesOf(c, vehicles) {
-  if (!c) return [];
-  const mine = vehicles.filter(v => v.customerId === c.id);
+  if (!c || c.del === '1') return [];
+  const mine = vehicles.filter(v => v.customerId === c.id && v.del !== '1');
   const L = legacyVehicle(c);
   if (L && !(L.plate && mine.some(v => plateKey(v.plate) === plateKey(L.plate) && v.ym === L.ym))) mine.push(L);
   return mine.sort((a, b) => b.ym.localeCompare(a.ym) || plateKey(a.plate).localeCompare(plateKey(b.plate)));
@@ -357,3 +358,15 @@ export function aiEditSuggest(f, c, list, n, today = new Date().toISOString().sl
   return { slot, vid, add, name, conf };
 }
 export { safeName };
+
+/** Same normalized plate for one customer, across all months, including the legacy record. */
+export function findDupes(customers, vehicles) {
+  return customers.flatMap(c => {
+    const groups = new Map();
+    for (const v of vehiclesOf(c, vehicles)) {
+      const key = plateKey(v.plate);
+      if (key) { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(v); }
+    }
+    return [...groups.values()].filter(items => items.length > 1).map(items => ({ cid: c.id, plate: items[0].plate, items }));
+  });
+}

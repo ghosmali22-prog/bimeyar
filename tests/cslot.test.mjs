@@ -152,7 +152,7 @@ rejects(() => B.prbImportSource(f.id));
 before = snap(); run('list'); cslot(c.id, 'id', false);
 eq(snap(), before, 'reads of existing cslots also change nothing');
 run('deleteCustomer', { id: c.id });
-for (const id of [cd, slot, f.id, cert.id, nm.id]) eq(Drive.Files.get(id).trashed, true, 'customer deletion trashes the whole cslot subtree');
+for (const id of [cd, slot, f.id, cert.id, nm.id]) eq(Drive.Files.get(id).trashed, false, 'customer deletion leaves the cslot subtree intact');
 eq(Drive.Files.get(otherFile.id).trashed, false, 'another customer remains intact');
 
 // Resolve the root before locking, even when its cached id needs to be recovered.
@@ -181,7 +181,7 @@ eq(Drive.Files.get(otherFile.id).trashed, false, 'another customer remains intac
       ? actions.upload.run({ data: 'eA==', meta: { customerId: customer.id, cslot: 'id', name: 'scan.pdf' } }, user)
       : actions.moveFile.run({ id: source.id, cslot: 'nm' }, user);
     eq(result.cslot, action === 'upload' ? 'id' : 'nm', action + ' succeeds with a non-reentrant lock');
-    eq(acquisitions, action === 'upload' ? 3 : 2, action + ' uses separate root, folder, and (for upload) naming locks');
+    eq(acquisitions, action === 'upload' ? 3 : 1, action + ' serializes mutations without reacquiring the script lock');
     eq(held, false, action + ' releases its locks');
   }
 }
@@ -196,6 +196,7 @@ local.s = name => {
   return { get: id => request(() => data.get(id)), getAll: () => request(() => [...data.values()]), put: (v, id = v.id) => request(() => { data.set(id, structuredClone(v)); return id; }), delete: id => request(() => data.delete(id)) };
 };
 const lc = await local.saveCustomer({ name: 'บริษัท ทดสอบ จำกัด' });
+const lv = await local.saveVehicle({ customerId: lc.id, plate: '99-9999' });
 const blob = new Blob(['test'], { type: 'application/pdf' });
 const lm = { customerId: lc.id, name: 'scan.pdf', cslot: 'id' };
 const lf = await local.addFile(blob, lm);
@@ -207,7 +208,7 @@ await rejectsAsync(() => local.addFile(blob, { ...lm, cslot: 'bad' }));
 await rejectsAsync(() => local.addFile(blob, { ...lm, kind: 'invoice' }));
 await rejectsAsync(() => local.addFile(blob, { ...lm, customerId: 'missing' }), 'not_found');
 eq((await local.moveFile(lf.id, { cslot: 'nm' })).cslot, 'nm', 'local move between cslots');
-eq((await local.moveFile(lf.id, { vehicleId: v.id, slot: '1' })).cslot, '', 'local move to vehicle clears cslot');
+eq((await local.moveFile(lf.id, { vehicleId: lv.id, slot: '1' })).cslot, '', 'local move to vehicle clears cslot');
 eq((await local.moveFile(lf.id, { cslot: 'id' })).vehicleId, '', 'local move clears vehicle');
 eq((await local.moveFile(lf.id, 'docs')).cslot, '', 'local move to v3 clears cslot');
 await local.moveFile(lf.id, { cslot: 'id' });

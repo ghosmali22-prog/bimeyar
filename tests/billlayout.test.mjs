@@ -12,7 +12,7 @@ const a = 'editor@example.com', b = 'other@example.com';
 props.ACL = JSON.stringify({ [a]: 'editor', [b]: 'editor', 'viewer@example.com': 'viewer' });
 const get = (email = a, extra = {}) => request(email, 'billLayoutGet', extra);
 const save = (type, layout, email = a, extra = {}) => request(email, 'billLayoutSave', { type, layout, ...extra });
-const files = () => Object.values(Drive.files).filter(f => f.appProperties.bimeyar === 'billlay' && !f.trashed);
+const files = () => Object.values(Drive.files).filter(f => f.appProperties.bimeyar === 'billlay' && !f.trashed && f.appProperties.del !== '1');
 const state = () => JSON.stringify([Drive.files, Drive.blobs, props, cache]);
 eq(LAY_TYPES, ['full', 'inst', 'part']); eq(LAY_BLOCKS, BLOCKS);
 eq(emptyLayout(), { pos: {}, text: {}, hidden: [] });
@@ -89,8 +89,8 @@ for (const corrupt of ['{bad', 'null', '[]', '{}', '{"full":[],"inst":{},"part":
   eq(get().error, 'server'); eq(save('full', sample).error, 'server'); eq(state(), before, 'corrupt preserved');
 }
 eq(JSON.stringify(Drive.blobs[settingsFile.id]), settingsBlob); eq(request('owner@example.com', 'billSettingsGet').data.settings.rev, 1);
-eq(request('owner@example.com', 'aclRemove', { email: a }).ok, true); eq(Drive.files[file.id].trashed, true); eq(files().length, 1);
-Drive.Files.update = (res, id, ...rest) => { if (res.trashed && Drive.files[id].appProperties.bimeyar === 'billlay') throw Error('fake failure'); return update(res, id, ...rest); };
+eq(request('owner@example.com', 'aclRemove', { email: a }).ok, true); eq(Drive.files[file.id].appProperties.del, '1'); eq(files().length, 1);
+Drive.Files.update = (res, id, ...rest) => { if (res.appProperties?.del === '1' && Drive.files[id].appProperties.bimeyar === 'billlay') throw Error('fake failure'); return update(res, id, ...rest); };
 eq(request('owner@example.com', 'aclRemove', { email: b }).ok, true, 'cleanup failure does not block removal'); eq(JSON.parse(props.ACL)[b], undefined);
 const mem = new Map(); let writes = 0;
 globalThis.localStorage = { getItem: k => mem.get(k) ?? null, setItem: (k,v) => { writes++; mem.set(k,String(v)); } };

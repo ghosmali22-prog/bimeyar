@@ -27,7 +27,7 @@ const pdf = Buffer.from('%PDF-1.7\nSynthetic test PDF\n%%EOF').toString('base64'
 let serial = 0;
 const save = (extra = {}) => run('billSave', { reqId: 'request_' + (++serial), bill, view: 'main', name: 'test', pdf, ...extra });
 const recordFiles = () => Object.values(Drive.files).filter(f => f.appProperties.bimeyar === 'bill' && !f.trashed);
-const pdfFiles = () => Object.values(Drive.files).filter(f => f.appProperties.kind === 'bill' && !f.trashed);
+const pdfFiles = () => Object.values(Drive.files).filter(f => f.appProperties.kind === 'bill' && !f.trashed && f.appProperties.del !== '1');
 const shortcuts = () => Object.values(Drive.files).filter(f => f.appProperties.bimeyar === 'billsc' && !f.trashed);
 
 // Four isolated regressions for the billSave review findings.
@@ -283,16 +283,17 @@ for (const action of ['billList', 'billGet']) eq(post('viewer@example.com', acti
 eq(post('editor@example.com', 'blSeqReset', {}).error, 'role');
 eq(post('editor@example.com', 'billStatus', { id: a.id, paid: {} }).ok, true);
 
-// Trashed PDFs are restored; permanently missing/unrelated stored IDs are replaced.
+// Soft-deleted PDFs stay deleted; exports make a new PDF without overwriting the old one.
 run('deleteFile', { id: a.pdfId });
 eq(run('billGet', { id: a.id }).bill.no, a.no);
 const replacement = save({ id: a.id });
-eq(replacement.pdfId, a.pdfId);
-eq(shortcuts().length, 2, 'restoring a PDF preserves existing shortcuts');
+eq(replacement.pdfId !== a.pdfId, true);
+eq(Drive.files[a.pdfId].appProperties.del, '1');
+eq(shortcuts().length, 4, 'new PDF gets new shortcuts; old ones are preserved');
 delete Drive.files[replacement.pdfId];
 const missingReplacement = save({ id: a.id });
 eq(missingReplacement.pdfId !== replacement.pdfId, true);
-eq(shortcuts().length, 4, 'permanent deletion requires shortcuts to the replacement PDF');
+eq(shortcuts().length, 6, 'permanent deletion requires shortcuts to the replacement PDF');
 Drive.files[missingReplacement.pdfId].appProperties.blid = secondBill.id;
 const badReplacement = save({ id: a.id });
 eq(badReplacement.pdfId !== missingReplacement.pdfId, true);
@@ -352,7 +353,8 @@ eq(logs, [], 'no customer data logged');
 
 const many = loadBackend(), manyDir = many.Drive.Files.create({ name: 'bills', mimeType: FOLDER,
   parents: [many.Drive.Files.create({ name: '_app', mimeType: FOLDER, parents: [many.root], appProperties: { bimeyar: 'app' } }).id], appProperties: { bimeyar: 'bills' } }).id;
-for (let i = 0; i < 505; i++) many.Drive.Files.create({ name: 'test.json', mimeType: 'application/json', parents: [manyDir], description: JSON.stringify({ no: String(i) }), appProperties: { bimeyar: 'bill' } });
+const manyCustomer = many.B.ACTIONS.saveCustomer.run({ customer: { name: '????? TEST' } }, user);
+for (let i = 0; i < 505; i++) many.Drive.Files.create({ name: 'test.json', mimeType: 'application/json', parents: [manyDir], description: JSON.stringify({ no: String(i) }), appProperties: { bimeyar: 'bill', cid: manyCustomer.id } });
 eq(many.B.ACTIONS.billList.run({}).bills.length, 500);
 eq(many.B.ACTIONS.billList.run({}).bills[0].no, '504');
 
@@ -467,7 +469,7 @@ eq(tables.files.get(localPart.pdfId).status, 'paid');
 eq(await tables.blobs.get(localBill.pdfId).text(), Buffer.from(pdf, 'base64').toString());
 tables.files.delete(localBill.pdfId);
 eq((await local.billSave({ id: localBill.id, bill, view: 'main', name: 'replaced', pdf })).pdfId !== localBill.pdfId, true);
-eq((await new LocalStore().billGet(localBill.id)).bill.no, localBill.no);
+eq((await Object.assign(new LocalStore(), { db: local.db }).billGet(localBill.id)).bill.no, localBill.no);
 eq((await local.billList(other.id)).bills, []);
 await rejects(local.blSeqReset());
 await rejects(local.billStatus(localBill.id, { main: '2026-02-30' }));

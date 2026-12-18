@@ -51,7 +51,7 @@ rejects(() => run('cnoSwap', { id: c5, to: 1, from: 4, other: c1 }), 'changed');
 rejects(() => run('cnoSwap', { id: c5, to: 1, from: 5, other: '' }), 'changed');
 rejects(() => run('cnoSwap', { id: c5, to: 1, from: 5, other: ids[2] }), 'changed');
 for (const to of [0, 8, -1, 1.5, 'x', '', 5]) rejects(() => run('cnoSwap', { id: c5, to, from: 5, other: '' }), 'bad_request');
-rejects(() => run('cnoSwap', { id: n6.id, to: 1, from: 6, other: c1 }), 'not_found');
+rejects(() => run('cnoSwap', { id: n6.id, to: 1, from: 6, other: c1 }), 'deleted');
 // #6 belongs to the trashed customer: not free
 rejects(() => run('cnoSwap', { id: c5, to: 6, from: 5, other: '' }), 'taken');
 assert.deepEqual(Drive.files, before, 'refusals change nothing');

@@ -167,11 +167,13 @@ function doGet() {
   return json({ ok: true, app: 'bimeyar', hint: 'POST only' });
 }
 
+let historyUser = null;
 function doPost(e) {
   let req;
   try { req = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
   catch (err) { return fail('bad_request', 'Invalid JSON'); }
 
+  liveReset(); LIVE_ROOT = null;
   let user;
   try { user = req.dev ? sessionAuth(req.dev) : verify(req.token); }
   catch (err) { return fail(err.code || (req.dev ? 'server' : 'auth'), String(err.message || err), err.extra); }   // e.g. a lock timeout is not a sign-out
@@ -184,9 +186,10 @@ function doPost(e) {
 
   const fn = ACTIONS[req.action];
   if (!fn) return fail('bad_request', 'Unknown action');
-  if (RANK[role] < RANK[fn.need]) return fail('role', 'Not allowed for role ' + role);
+  if (fn.need === 'owner' ? user.email !== ownerEmail() : RANK[role] < RANK[fn.need]) return fail('role', 'Not allowed for role ' + role);
 
   try {
+    historyUser = user;
     return json({ ok: true, data: fn.run(req, user, role) });
   } catch (err) {
     console.error(req.action, err && err.stack || err);
@@ -197,14 +200,19 @@ function doPost(e) {
 /* ============================ actions ============================ */
 
 const ACTIONS = {
+  histList: { need: 'owner', run: req => histList(req) },
+  histRestore: { need: 'owner', run: (req, user) => histRestore(req, user) },
+  vehMerge: { need: 'admin', run: (req, user) => vehMerge(req, user) },
   /* ---------- separate compulsory insurance (v4.5) ---------- */
   prbList: { need: 'viewer', run: () => prbList() },
   prbUpload: { need: 'editor', run: (req, user) => prbUpload(req, user) },
-  prbUpdate: { need: 'editor', run: req => withLock(() => {
+  prbUpdate: { need: 'editor', run: (req, user) => withLock(() => {
     const f = prbAssertFile(req.id, 'prb');
     const row = Object.assign({}, parseObj(f.description), prbFields(req.row || {}));
     prbDuplicate(row, f.id);
-    return prbToRow(Drive.Files.update({ description: JSON.stringify(row), appProperties: prbRowProps(row) }, f.id, null, { fields: FIELDS }));
+    const out = prbToRow(Drive.Files.update({ description: JSON.stringify(row), appProperties: prbRowProps(row) }, f.id, null, { fields: FIELDS }));
+    histEdit('prb', f.id, '', f.name, parseObj(f.description), row, Object.keys(PRB_FIELDS), user);
+    return out;
   }) },
   prbGetFile: { need: 'viewer', run: req => {
     prbAssertFile(req.id);
@@ -213,13 +221,13 @@ const ACTIONS = {
   } },
   prbShare: { need: 'editor', run: req => prbSharing(req.id, true) },
   prbUnshare: { need: 'editor', run: req => prbSharing(req.id, false) },
-  prbDelete: { need: 'editor', run: req => withLock(() => {
-    prbAssertFile(req.id); Drive.Files.update({ trashed: true }, req.id); return true;
+  prbDelete: { need: 'admin', run: (req, user) => withLock(() => {
+    prbAssertFile(req.id); return softDelete(req.id, 'prb', user);
   }) },
-  prbDeleteInsured: { need: 'editor', run: req => withLock(() => {
+  prbDeleteInsured: { need: 'admin', run: (req, user) => withLock(() => {
     prbAssertInsured(req.id);
     if (listAll("'" + req.id + "' in parents and trashed=false").length) throw err('bad_request', 'Insured folder is not empty');
-    Drive.Files.update({ trashed: true }, req.id); return true;
+    return softDelete(req.id, 'prbins', user);
   }) },
   prbSeqReset: { need: 'admin', run: () => withLock(() => {
     if (listAll(tagQuery('prb') + " and appProperties has { key='kind' and value='prbinv' }").some(f => f.mimeType !== FOLDER)) {
@@ -348,9 +356,12 @@ const ACTIONS = {
         assertCustomer(c.id);
         // v5.4: read + write under the lock, so a number change (cnoSwap) running at the same time is never overwritten
         return withLock(() => {
-          const d = merged(parseObj(Drive.Files.get(c.id, { fields: 'description' }).description));
+          const cur = assertCustomer(c.id), old = parseObj(cur.description);
+          const d = merged(old);
           d.updBy = user.email;
-          return toCustomer(Drive.Files.update({ name, description: JSON.stringify(d) }, c.id, null, { fields: FIELDS }));
+          const out = toCustomer(Drive.Files.update({ name, description: JSON.stringify(d) }, c.id, null, { fields: FIELDS }));
+          histEdit('customer', c.id, c.id, name, Object.assign({}, old, { name: cur.name }), Object.assign({}, d, { name }), ['name'].concat(Object.keys(CFIELDS)), user);
+          return out;
         });
       }
       const root = rootId();
@@ -382,18 +393,26 @@ const ACTIONS = {
    */
   saveVehicle: {
     need: 'editor',
-    run: (req, user) => {
+    run: (req, user) => withLock(() => {
       const v = req.vehicle || {};
       const fields = vehicleFields(v);
       if (v.id) {
         const own = assertVehicle(v.id);
-        const cur = Drive.Files.get(v.id, { fields: 'id,name,description' });
+        const cur = Drive.Files.get(v.id, { fields: FIELDS });
         const d = vehicleMerge(parseObj(cur.description), fields, user, true);
+        const oldPlate = parseObj(cur.description).plate || tagOf(cur, 'plate') || cur.name;
+        if (d.plate !== oldPlate && req.confirmPlate !== true) {
+          const e = err('plate_confirm', 'Confirm the plate change'); e.extra = { old: oldPlate, new: d.plate }; throw e;
+        }
         const res = { description: JSON.stringify(d) };
         // the plate was corrected: the plate folder follows (only this folder's name and tag change)
         if (fileName(d.plate) !== cur.name) { res.name = fileName(d.plate); res.appProperties = { plate: tagVal(d.plate) }; }
         const f = Drive.Files.update(res, v.id, null, { fields: FIELDS });
-        return toVehicle(f, own.customer, own.ym, vehicleSlots(v.id, true));
+        histEdit('vehicle', v.id, own.customer, d.plate, parseObj(cur.description), d, Object.keys(VFIELDS), user);
+        const out = toVehicle(f, own.customer, own.ym, vehicleSlots(v.id, true));
+        const want = ymOf(Object.assign({ createdAt: cur.createdTime }, d));
+        if (want !== own.ym) out.monthMove = { from: own.ym, to: want };
+        return out;
       }
       assertCustomer(v.customerId);
       const first = vehicleMerge({}, fields, user, false);   // checks the plate and the dates
@@ -409,16 +428,32 @@ const ACTIONS = {
       });
       if (hit.merge) {
         const cur = Drive.Files.get(hit.id, { fields: 'description' });
-        Drive.Files.update({ description: JSON.stringify(vehicleMerge(parseObj(cur.description), fields, user, true)) }, hit.id);
+        const d = vehicleMerge(parseObj(cur.description), fields, user, true);
+        Drive.Files.update({ description: JSON.stringify(d) }, hit.id);
+        histEdit('vehicle', hit.id, v.customerId, d.plate, parseObj(cur.description), d, Object.keys(VFIELDS), user);
+      }
+      // fromLegacy counts only when the customer really has a visible "vehicle #1" (data in the customer JSON)
+      const cj = req.fromLegacy === true ? parseObj(assertCustomer(v.customerId).description) : {};
+      const legacyOk = !cj.legacyHidden && ['plate', 'policyNo', 'insurer', 'policyStart', 'policyExpiry', 'car', 'brand', 'model'].some(k => cj[k]);
+      if (legacyOk && legacyMark(v.customerId, hit.id, true)) {
+        // v5.6: editing "vehicle #1" (customer details) made this record. One history line; its Restore hides the NEW
+        // record again (only when it was created here) and shows the old vehicle #1 (the customer JSON was never changed).
+        const ops = [{ type: 'legacy', id: 'L:' + v.customerId, cid: v.customerId, changes: [{ k: 'legacyHidden', old: '', new: hit.id }] }];
+        if (!hit.merge) ops.unshift({ type: 'vehicle', id: hit.id, cid: v.customerId, changes: [{ k: 'del', old: '1', new: '' }] });
+        histRecord('edit', 'vehicle', { id: hit.id, cid: v.customerId, label: first.plate },
+          histDiff(parseObj(assertCustomer(v.customerId).description), first, Object.keys(VFIELDS)), { ops, legacy: true }, user);
       }
       const slots = vehicleSlots(hit.id, true);
       return toVehicle(Drive.Files.get(hit.id, { fields: FIELDS }), v.customerId, ym, slots);
-    },
+    }),
   },
-  /** Removes a vehicle: its plate folder goes to the Drive trash (with its files, restorable for 30 days). */
+  /** Hide a vehicle without moving or deleting its folder or files. */
   deleteVehicle: {
-    need: 'editor',
-    run: req => { assertVehicle(req.id); Drive.Files.update({ trashed: true }, req.id); return true; },
+    need: 'admin',
+    run: (req, user) => withLock(() => {
+      if (String(req.id).startsWith('L:')) return legacyDelete(req.id, user);
+      assertVehicle(req.id); return softDelete(req.id, 'vehicle', user);
+    }),
   },
 
   /* ---------- v5.4 customer numbers (admin) ---------- */
@@ -427,13 +462,11 @@ const ACTIONS = {
   cnoUndo: { need: 'admin', run: () => cnoUndo() },
 
   deleteCustomer: {
-    need: 'editor',
-    run: req => {
+    need: 'admin',
+    run: (req, user) => withLock(() => {
       assertCustomer(req.id);
-      Drive.Files.update({ trashed: true }, req.id);
-      avatarTrash(String(req.id));   // v4.10: the profile photo goes to the trash too (it is outside the customer folder)
-      return true;
-    },
+      return softDelete(req.id, 'customer', user);
+    }),
   },
 
   upload: {
@@ -483,7 +516,7 @@ const ACTIONS = {
 
   updateFile: {
     need: 'editor',
-    run: req => {
+    run: (req, user) => withLock(() => {
       const f = req.file || {};
       const m = assertFile(f.id);
       const own = ownerOf(m);
@@ -499,8 +532,10 @@ const ACTIONS = {
       if (!isInv) {
         res.description = descJoin(clean(f.note, 2000), descSplit(Drive.Files.get(f.id, { fields: 'description' }).description).meta);
       }
-      return toFileOf(Drive.Files.update(res, f.id, null, { fields: FIELDS }), own);
-    },
+      const out = toFileOf(Drive.Files.update(res, f.id, null, { fields: FIELDS }), own);
+      histEdit('file', f.id, own.customer, out.name, toFileOf(m, own), out, ['name', 'type', 'expiry', 'note', 'ptype', 'nmtype'], user);
+      return out;
+    }),
   },
 
   /**
@@ -509,7 +544,7 @@ const ACTIONS = {
    */
   moveFile: {
     need: 'editor',
-    run: req => {
+    run: (req, user) => withLock(() => {
       const m = assertFile(req.id);
       const own = ownerOf(m);
       let target, to;
@@ -532,13 +567,14 @@ const ACTIONS = {
       const from = (m.parents || [])[0];
       if (from === target) return toFileOf(Drive.Files.get(req.id, { fields: FIELDS }), to);
       const f = Drive.Files.update({}, req.id, null, { addParents: target, removeParents: from, fields: FIELDS });
+      histRecord('move', 'file', { id: f.id, cid: own.customer, label: f.name }, [{ k: 'parent', old: from, new: target }], {}, user);
       return toFileOf(f, to);
-    },
+    }),
   },
 
   deleteFile: {
-    need: 'editor',
-    run: req => { assertFile(req.id); Drive.Files.update({ trashed: true }, req.id); return true; },
+    need: 'admin',
+    run: (req, user) => withLock(() => { assertFile(req.id); return softDelete(req.id, 'file', user); }),
   },
 
   /* ---------- share ONE file by link (v3.2) ---------- */
@@ -605,7 +641,7 @@ const ACTIONS = {
       const batch = PropertiesService.getScriptProperties().getProperty('RENAME_LAST') || '';
       const out = { done: 0, skipped: 0, more: false };
       if (!/^[\w-]{6,40}$/.test(batch)) return out;
-      const list = Drive.Files.list({ q: "appProperties has { key='rnb' and value='" + batch + "' } and trashed=false", fields: 'files(id)', pageSize: 200, spaces: 'drive' }).files || [];
+      const list = listAll("appProperties has { key='rnb' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       const t0 = Date.now();
       for (const x of list) {
         if (Date.now() - t0 > 240000) { out.more = true; break; }
@@ -641,8 +677,8 @@ const ACTIONS = {
    * The old folder is written in the description ("Moved from: …") and kept in appProperties (mvf / mvt / mvb),
    * so "Undo last move" can put every file back. Small batches: at most 25 files and ~200 s per request.
    */
-  vehicleMonthMove: { need: 'admin', run: req => vehicleMonthMove(req) },
-  vehicleMonthUndo: { need: 'admin', run: req => vehicleMonthUndo(req) },
+  vehicleMonthMove: { need: 'admin', run: (req, user) => vehicleMonthMove(req, user) },
+  vehicleMonthUndo: { need: 'admin', run: (req, user) => vehicleMonthUndo(req, user) },
   moveNew: {
     need: 'admin',
     run: req => {
@@ -665,7 +701,7 @@ const ACTIONS = {
       const batch = PropertiesService.getScriptProperties().getProperty('MOVE_LAST') || '';
       const out = { done: 0, skipped: 0, more: false };
       if (!/^[\w-]{6,40}$/.test(batch)) return out;
-      const list = Drive.Files.list({ q: "appProperties has { key='mvb' and value='" + batch + "' } and trashed=false", fields: 'files(id)', pageSize: 200, spaces: 'drive' }).files || [];
+      const list = listAll("appProperties has { key='mvb' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       const t0 = Date.now();
       for (const x of list) {
         if (Date.now() - t0 > 200000) { out.more = true; break; }
@@ -716,7 +752,7 @@ const ACTIONS = {
       if (!/^ai[\w-]{6,38}$/.test(batch) || !aiLogGet().some(x => x.b === batch)) throw err('bad_request', 'Only the last 5 AI edits can be undone');
       const out = { done: 0, skipped: 0, more: false };
       const t0 = Date.now();
-      const one = req.id ? [{ id: String(req.id) }] : Drive.Files.list({ q: "appProperties has { key='aib' and value='" + batch + "' } and trashed=false", fields: 'files(id,mimeType)', pageSize: 200, spaces: 'drive' }).files || [];
+      const one = req.id ? [{ id: String(req.id) }] : listAll("appProperties has { key='aib' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       for (const x of one) {
         if (Date.now() - t0 > 200000) { out.more = true; break; }
         try {
@@ -790,7 +826,7 @@ const ACTIONS = {
       const batch = PropertiesService.getScriptProperties().getProperty('RESTORE_LAST') || '';
       const out = { done: 0, skipped: 0, more: false };
       if (!/^[\w-]{6,40}$/.test(batch)) return out;
-      const list = Drive.Files.list({ q: "appProperties has { key='rsb' and value='" + batch + "' } and trashed=false", fields: 'files(id)', pageSize: 200, spaces: 'drive' }).files || [];
+      const list = listAll("appProperties has { key='rsb' and value='" + batch + "' } and trashed=false", true).slice(0, 200);
       const t0 = Date.now();
       for (const x of list) {
         if (Date.now() - t0 > 200000) { out.more = true; break; }
@@ -817,8 +853,8 @@ const ACTIONS = {
         const q = '(' + subs.slice(i, i + 40).map(s => "'" + s.id + "' in parents").join(' or ') + ') and trashed=false';
         let page;
         do {
-          const r = Drive.Files.list({ q, fields: 'nextPageToken,files(id,parents)', pageSize: 1000, pageToken: page, spaces: 'drive' });
-          (r.files || []).forEach(f => (f.parents || []).forEach(p => { used[p] = (used[p] || 0) + 1; }));
+          const r = Drive.Files.list({ q, fields: 'nextPageToken,files(id,parents,appProperties)', pageSize: 1000, pageToken: page, spaces: 'drive' });
+          (r.files || []).forEach(f => (f.parents || []).forEach(p => { used[p] = (used[p] || 0) + 1; }));   // v5.6: hidden (del) files count too: such a folder is NOT empty
           page = r.nextPageToken;
         } while (page);
       }
@@ -881,7 +917,7 @@ const ACTIONS = {
       for (; i < customers.length && i < from + limit && Date.now() - t0 < 240000; i++) {
         const c = customers[i];
         const r = ensureSubs(c.id, !!req.dryRun);
-        const loose = Drive.Files.list({ q: "'" + c.id + "' in parents and trashed=false and mimeType!='" + FOLDER + "'", fields: 'files(id)', pageSize: 1000 }).files || [];
+        const loose = listAll("'" + c.id + "' in parents and trashed=false and mimeType!='" + FOLDER + "'");
         rows.push({ id: c.id, name: c.name, create: r.create, adopt: r.adopt, have: r.have, loose: loose.length });
       }
       return { dryRun: !!req.dryRun, total: customers.length, from, next: i < customers.length ? i : null, rows };
@@ -997,7 +1033,7 @@ const ACTIONS = {
 
   /* ---------- v4.10 appearance: customer profile photos + per-user display settings (purely visual) ---------- */
   // Photos live ONLY in root -> "_app" (bimeyar='app') -> "avatars" (bimeyar='avatars'), one file per customer
-  // (bimeyar='avatar', cid). Never inside a customer folder; a replaced or removed photo goes to the trash.
+  // (bimeyar='avatar', cid). Never inside a customer folder; a replaced or removed photo is soft deleted.
   avatarList: { need: 'viewer', run: () => avatarIndex() },
   avatarGet: {
     need: 'viewer',
@@ -1033,10 +1069,10 @@ const ACTIONS = {
       return withLock(() => {
         const dir = avatarsDir(true, root);
         const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg';
-        // new photo first, then the older ones to the trash: a failed upload never loses the current photo
+        // new photo first, then soft delete the older ones: a failed upload never loses the current photo
         const f = Drive.Files.create({ name: c.id + ext, mimeType: mime, parents: [dir], appProperties: { bimeyar: 'avatar', cid: c.id, by: user.email.slice(0, 100) } },
           Utilities.newBlob(bytes, mime, c.id + ext), { fields: FIELDS });
-        avatarFiles(dir).filter(x => tagOf(x, 'cid') === c.id && x.id !== f.id).forEach(x => Drive.Files.update({ trashed: true }, x.id));
+        avatarFiles(dir).filter(x => tagOf(x, 'cid') === c.id && x.id !== f.id).forEach(x => softTag(x.id));
         return { cid: c.id, v: f.createdTime || String(Date.now()) };
       });
     },
@@ -1046,12 +1082,13 @@ const ACTIONS = {
     run: req => {
       const cid = String(req.customerId || '');
       if (!AV_ID.test(cid)) throw err('bad_request', 'Missing id');
-      avatarTrash(cid);   // works also after the customer was deleted; touches only photo files of that id
+      meta(cid);   // a soft-deleted customer cannot have its retained avatar changed
+      avatarTrash(cid);
       return { cid: cid };
     },
   },
   // Personal backgrounds live ONLY in root/_app/backgrounds, tagged bg + a hash of the caller's email.
-  // Reads never create folders; replacing/removing a photo only moves older files to the trash.
+  // Reads never create folders; replacing/removing a photo only soft deletes older files.
   bgGet: {
     need: 'viewer',
     run: (req, user) => {
@@ -1089,7 +1126,7 @@ const ACTIONS = {
         // Save first: a failed upload must leave the current background intact.
         const f = Drive.Files.create({ name: name, mimeType: mime, parents: [dir], appProperties: { bimeyar: 'bg', uh: uh } },
           Utilities.newBlob(bytes, mime, name), { fields: FIELDS });
-        bgFiles(dir, uh).filter(x => x.id !== f.id).forEach(x => Drive.Files.update({ trashed: true }, x.id));
+        bgFiles(dir, uh).filter(x => x.id !== f.id).forEach(x => softTag(x.id));
         return { v: f.createdTime };
       });
     },
@@ -1174,11 +1211,11 @@ function avatarMime(b) {
   if (b.length > 12 && u(0) === 0x52 && u(1) === 0x49 && u(2) === 0x46 && u(3) === 0x46 && u(8) === 0x57 && u(9) === 0x45 && u(10) === 0x42 && u(11) === 0x50) return 'image/webp';
   return '';
 }
-/** Moves every photo of one customer id to the trash (never deletes). */
+/** Soft deletes every photo of one customer id without touching its bytes. */
 function avatarTrash(cid) {
   withLock(() => {
     const dir = avatarsDir(false);
-    if (dir) avatarFiles(dir).filter(f => tagOf(f, 'cid') === cid).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+    if (dir) avatarFiles(dir).filter(f => tagOf(f, 'cid') === cid).forEach(f => softTag(f.id));
   });
 }
 /** Same lists as PREF_LISTS in js/appearance.js; first value = default. */
@@ -1240,7 +1277,7 @@ function bgTrash(email) {
   if (!root) return;
   withLock(() => {
     const dir = backgroundsDir(false, root);
-    if (dir) bgFiles(dir, bgHash(email)).forEach(f => Drive.Files.update({ trashed: true }, f.id));
+    if (dir) bgFiles(dir, bgHash(email)).forEach(f => softTag(f.id));
   });
 }
 /** { customerId: { id, v } } of the current photos (newest file wins). */
@@ -1355,12 +1392,350 @@ function aclView() {
 
 /* ============================ drive helpers ============================ */
 
-function listAll(q) {
+function isDel(f) { return tagOf(f, 'del') === '1'; }
+function softTag(id, histId) {
+  let h;
+  if (!histId) {
+    const f = histRaw(id);
+    h = histEntry('delete', 'file', { id, cid: tagOf(f, 'cid'), label: f.name }, [{ k: 'del', old: '', new: '1' }], { internal: true }, historyUser);
+    histId = h.id;
+  }
+  if (h) histAppend(h);
+  Drive.Files.update({ appProperties: { del: '1', delAt: new Date().toISOString(), delH: histId || '' } }, id);
+  liveReset();
+}
+function legacyMark(cid, value, onlyEmpty) {
+  const f = assertCustomer(cid), raw = f.description || '';
+  let d;
+  try { d = JSON.parse(raw || '{}'); } catch (e) { return false; }
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return false;
+  if (onlyEmpty && d.legacyHidden) return false;
+  d.legacyHidden = value;
+  Drive.Files.update({ description: JSON.stringify(d) }, cid);
+  return true;
+}
+function legacyDelete(id, user) {
+  const cid = id.slice(2), c = assertCustomer(cid), old = parseObj(c.description).legacyHidden || '';
+  if (old) throw err('deleted', 'Legacy vehicle is hidden');
+  if (!legacyMark(cid, '1', false)) throw err('bad_data', 'Customer data is not readable');
+  histRecord('delete', 'legacy', { id, cid, label: parseObj(c.description).plate || c.name }, [{ k: 'legacyHidden', old, new: '1' }], {}, user);
+  return true;
+}
+function softDelete(id, type, user) {
+  const f = meta(id);
+  const cid = type === 'customer' ? id : type === 'vehicle' ? assertVehicle(id).customer : type === 'file' ? ownerOf(f).customer : '';
+  const h = histEntry('delete', type, { id, cid, label: f.name }, [{ k: 'del', old: '', new: '1' }], {}, user);
+  histAppend(h, true);   // v5.6: the history line is written FIRST; if it cannot be written nothing is hidden
+  softTag(id, h.id);
+  unshareUnder(id, type);   // a hidden item must not stay public: links are switched off (share again after a restore)
+  return true;
+}
+
+/** Removes "anyone with the link" from a deleted file, or from every shared file inside a deleted folder. Never throws. */
+function unshareUnder(id, type) {
+  const off = fid => {
+    try {
+      const r = Drive.Permissions.list(fid, { fields: 'permissions(id,type)', pageSize: 100 }) || {};
+      (r.permissions || []).filter(p => p.type === 'anyone').forEach(p => Drive.Permissions.remove(fid, p.id));
+      Drive.Files.update({ appProperties: { link: null } }, fid);
+    } catch (e) { console.error('unshare failed', fid); }
+  };
+  try {
+    if (type === 'file' || type === 'prb') return off(id);
+    if (LIVE_ROOT === null) LIVE_ROOT = PropertiesService.getScriptProperties().getProperty('ROOT_ID') || '';
+    const up = {}, shared = listAll("appProperties has { key='link' and value='1' } and trashed=false", true);   // incl. the ones just hidden
+    shared.forEach(f => {
+      let pid = (f.parents || [])[0];
+      for (let i = 0; pid && i < 8 && pid !== LIVE_ROOT; i++) {
+        if (pid === id) return off(f.id);
+        if (!up[pid]) { try { up[pid] = (Drive.Files.get(pid, { fields: 'parents' }).parents || [])[0] || ''; } catch (e) { return; } }
+        pid = up[pid];
+      }
+    });
+  } catch (e) { console.error('unshare scan failed', e && e.message); }
+}
+
+/* History is private Drive data. Read paths never create folders or month files. */
+function histDir(create) {
+  const root = create ? rootId() : prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'history', 'history', create) : '';
+}
+function histFiles() {
+  const dir = histDir(false);
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('hist')).filter(f => f.mimeType === 'application/json')
+    .sort((a, b) => tagOf(b, 'ym').localeCompare(tagOf(a, 'ym')) || b.id.localeCompare(a.id)) : [];
+}
+function histRead(f) {
+  const a = JSON.parse(DriveApp.getFileById(f.id).getBlob().getDataAsString('UTF-8'));
+  if (!Array.isArray(a)) throw err('bad_data', 'History is not readable');
+  return a;
+}
+function histWrite(f, a) {
+  Drive.Files.update({}, f.id, Utilities.newBlob(JSON.stringify(a), 'application/json', f.name));
+}
+function histEntry(kind, type, target, changes, extra, user) {
+  const at = new Date().toISOString();
+  return { id: at.slice(0, 7) + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12), at,
+    by: user && user.email || '', byName: user && user.name || '', kind, type,
+    target: { id: target.id, cid: target.cid || '', label: String(target.label || '').slice(0, 200) },
+    changes, extra: extra || {}, undoOf: '', undone: '' };
+}
+function histAppend(entry, strict) {
+  try {
+    withLock(() => {
+      const dir = histDir(true), ym = entry.at.slice(0, 7);
+      const f = listAll("'" + dir + "' in parents and " + tagQuery('hist')).find(x => tagOf(x, 'ym') === ym);
+      if (f) { const a = histRead(f); a.push(entry); histWrite(f, a); }
+      else {
+        const name = 'history-' + ym + '.json';
+        Drive.Files.create({ name, mimeType: 'application/json', parents: [dir], appProperties: { bimeyar: 'hist', ym } },
+          Utilities.newBlob(JSON.stringify([entry]), 'application/json', name), { fields: 'id' });
+      }
+    });
+  } catch (e) { console.error('history append failed', e && e.message); if (strict) throw err('server', 'History could not be written: nothing was changed'); }
+  return entry;
+}
+/** Month files that can be read; a damaged file is skipped (logged), never blocks the others */
+function histEach(fn) {
+  for (const f of histFiles()) {
+    let a;
+    try { a = histRead(f); } catch (e) { console.error('history file unreadable', f.id); continue; }
+    if (fn(f, a) === true) return;
+  }
+}
+function histRecord(kind, type, target, changes, extra, user) { return histAppend(histEntry(kind, type, target, changes, extra, user)); }
+function histDiff(old, next, keys) {
+  return [...new Set(keys)].filter(k => (old[k] == null ? '' : old[k]) !== (next[k] == null ? '' : next[k]))
+    .map(k => ({ k, old: old[k] == null ? '' : old[k], new: next[k] == null ? '' : next[k] }));
+}
+function histEdit(type, id, cid, label, old, next, keys, user) {
+  const changes = histDiff(old, next, keys);
+  if (changes.length) histRecord('edit', type, { id, cid, label }, changes, {}, user);
+}
+function histList(req) {
+  const q = String(req.q || '').toLowerCase(), before = String(req.before || '');
+  const items = [];
+  let cursor = before;
+  // Accept an entry id as well as the timestamp|id cursor returned in `more`.
+  if (/^\d{4}-\d{2}-[^T]+$/.test(before)) {
+    for (const f of histFiles().filter(f => tagOf(f, 'ym') === before.slice(0, 7))) {
+      try { const h = histRead(f).find(h => h.id === before); if (h) { cursor = h.at + '|' + h.id; break; } } catch (e) { console.error('history file unreadable', f.id); }
+    }
+  }
+  histEach((f, a) => {
+    a.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+    for (const h of a) {
+      if (cursor && (h.at + '|' + h.id) >= cursor) continue;
+      if (q && !JSON.stringify([h.target.label, h.by, h.byName, h.changes]).toLowerCase().includes(q)) continue;
+      items.push(h);
+    }
+    return items.length > 150;
+  });
+  items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  const more = items.length > 150;
+  return { items: items.slice(0, 150), more: more ? items[149].at + '|' + items[149].id : false };
+}
+function histRaw(id) {
+  try { return Drive.Files.get(id, { fields: FIELDS + ',trashed' }); } catch (e) { throw err('not_found', 'History target not found'); }
+}
+function histParent(f, allowed) {
+  const seen = new Set();
+  const root = rootId();
+  let customer = f.mimeType === FOLDER && tagOf(f, 'bimeyar') === 'item' && (f.parents || [])[0] === root ? f.id : '';
+  let id = (f.parents || [])[0];
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const p = histRaw(id);
+    if (p.mimeType === FOLDER && tagOf(p, 'bimeyar') === 'item' && (p.parents || [])[0] === root) customer = p.id;
+    if ((isDel(p) && !(allowed && allowed.has(p.id))) || p.trashed) {
+      const kind = tagOf(p, 'bimeyar');
+      const e = err('parent_deleted', 'Restore the parent first');
+      e.extra = { parent: { type: kind === 'item' ? 'customer' : kind, id: p.id, label: p.name || '', histId: tagOf(p, 'delH') } }; throw e;
+    }
+    if (id === root) return customer;
+    id = (p.parents || [])[0];
+  }
+  throw err('not_found', 'History target is outside the app');
+}
+function histState(type, f) {
+  const d = parseObj(f.description);
+  let out = Object.assign({}, d);
+  if (type === 'file') out = { name: f.name, type: tagOf(f, 'type') || 'other', expiry: tagOf(f, 'expiry'), note: descSplit(f.description).note, ptype: tagOf(f, 'ptype'), nmtype: tagOf(f, 'nmtype') };
+  if (type === 'customer') out.name = f.name;
+  out.del = tagOf(f, 'del'); out.parent = (f.parents || [])[0] || '';
+  return out;
+}
+function histApply(op, changes, histId) {
+  const id = op.type === 'legacy' ? op.id.slice(2) : op.id, f = histRaw(id);
+  const d = parseObj(f.description), res = {}, ap = {}, opt = {};
+  let jsonChanged = false;
+  for (const c of changes) {
+    const v = c.new;
+    if (c.k === 'del') { ap.del = v || null; ap.delAt = v ? new Date().toISOString() : null; ap.delH = v ? histId : null; }
+    else if (c.k === 'parent') {
+      opt.addParents = v; opt.removeParents = (f.parents || [])[0];
+      if (op.type === 'vehicle') { const mo = histRaw(v); ap.year = tagOf(mo, 'year'); ap.month = tagOf(mo, 'month'); }
+    } else if (op.type === 'file') {
+      if (c.k === 'name') res.name = v;
+      else if (c.k === 'note') res.description = descJoin(v, descSplit(f.description).meta);
+      else ap[c.k] = v || null;
+    } else {
+      if (op.type === 'customer' && c.k === 'name') res.name = v;
+      if (v === '' && c.k !== 'legacyHidden') delete d[c.k]; else d[c.k] = v;
+      jsonChanged = true;
+      if (op.type === 'vehicle' && c.k === 'plate') { res.name = fileName(v); ap.plate = tagVal(v); }
+    }
+  }
+  if (jsonChanged) {
+    let original;
+    try { original = JSON.parse(f.description || '{}'); } catch (e) { throw err('bad_data', 'Target data is not readable'); }
+    if (!original || typeof original !== 'object' || Array.isArray(original)) throw err('bad_data', 'Target data is not readable');
+    res.description = JSON.stringify(d);
+  }
+  if (op.type === 'prb' && tagOf(f, 'kind') === 'prb' && jsonChanged) Object.assign(ap, prbRowProps(d));
+  if (Object.keys(ap).length) res.appProperties = ap;
+  Drive.Files.update(res, id, null, opt);
+}
+function histRestore(req, user) {
+  return withLock(() => {
+    let entry;
+    histEach((f, a) => { entry = a.find(h => h.id === req.id); return !!entry; });
+    if (!entry) throw err('not_found', 'History entry not found');
+    if (entry.undone) throw err('undo_unavailable', 'Entry already restored');
+    const ops = entry.extra.ops || [{ type: entry.type, id: entry.target.id, cid: entry.target.cid, changes: entry.changes }];
+    const conflict = [], plans = [];
+    for (const op of ops) {
+      const f = histRaw(op.type === 'legacy' ? op.id.slice(2) : op.id), state = histState(op.type, f), changes = [];
+      for (const c of op.changes) {
+        const current = state[c.k] == null ? '' : state[c.k], k = ops.length === 1 ? c.k : op.id + ':' + c.k;
+        const choice = req.pick && Object.prototype.hasOwnProperty.call(req.pick, k) ? req.pick[k] : '';
+        if (choice && choice !== 'old' && choice !== 'current') throw err('bad_request', 'Invalid restore choice');
+        if (current === c.old || choice === 'current') continue;   // already the old value: nothing to restore, no conflict
+        if (current !== c.new && !choice) conflict.push({ k, old: c.old, new: c.new, current });
+        // Moves can only be undone from the recorded destination, even with an explicit field choice.
+        if (c.k === 'parent' && current !== c.new) {
+          if (choice === 'old') conflict.push({ k, old: c.old, new: c.new, current });
+          continue;
+        }
+        changes.push({ k: c.k, old: current, new: c.old });
+      }
+      plans.push({ op, f, changes });
+    }
+    if (conflict.length) return { conflict };
+    const undeleting = new Set(plans.filter(p => p.changes.some(c => c.k === 'del' && !c.new)).map(p => p.op.id));
+    for (const p of plans) {
+      if (!p.changes.length) continue;
+      if (p.f.trashed) throw err('not_found', 'History target is in the Drive trash');
+      histParent(p.f, undeleting);
+      if (p.op.type !== 'file' && p.changes.some(c => c.k !== 'del' && c.k !== 'parent')) {
+        let d;
+        try { d = JSON.parse(p.f.description || '{}'); } catch (e) { throw err('bad_data', 'Target data is not readable'); }
+        if (!d || typeof d !== 'object' || Array.isArray(d)) throw err('bad_data', 'Target data is not readable');
+      }
+      if (isDel(p.f) && !undeleting.has(p.f.id)) throw err('deleted', 'Restore the deleted item first');
+      for (const c of p.changes.filter(c => c.k === 'parent')) {
+        const dest = histRaw(c.new);
+        if (isDel(dest) && !undeleting.has(dest.id)) { histParent({ parents: [dest.id] }, undeleting); }
+        const cid = histParent(dest, undeleting);
+        if (dest.trashed || dest.mimeType !== FOLDER) throw err('not_found', 'Previous folder is gone');
+        if (p.op.type === 'file' && cid !== p.op.cid) throw err('bad_request', 'Previous folder belongs to another customer');
+        if (p.op.type === 'vehicle') {
+          if (tagOf(dest, 'bimeyar') !== 'month' || (dest.parents || [])[0] !== p.op.cid) throw err('not_found', 'Invalid previous month');
+          monthPlateConflict(dest.id, p.f);
+        }
+      }
+    }
+    const changed = plans.filter(p => p.changes.length);
+    const restored = histEntry('restore', entry.type, entry.target, changed.length === 1 ? changed[0].changes : [],
+      { ops: changed.map(p => ({ type: p.op.type, id: p.op.id, cid: p.op.cid, changes: p.changes })) }, user);
+    restored.undoOf = entry.id;
+    // Undelete parents first, then move children; preflight above made no writes.
+    changed.sort((a, b) => Number(undeleting.has(b.op.id)) - Number(undeleting.has(a.op.id)));
+    histAppend(restored, true);   // written before anything changes: a failure changes nothing
+    changed.forEach(p => histApply(p.op, p.changes, restored.id));
+    liveReset();
+    try {
+      histEach((f, a) => { const h = a.find(h => h.id === entry.id); if (h) { h.undone = restored.id; histWrite(f, a); return true; } });
+    } catch (e) { console.error('history mark failed', e && e.message); }
+    return { id: restored.id, entry: restored };
+  });
+}
+function vehMerge(req, user) {
+  return withLock(() => {
+    const to = assertVehicle(req.toId), legacy = String(req.fromId || '').startsWith('L:');
+    const from = legacy ? { id: req.fromId, customer: req.fromId.slice(2) } : assertVehicle(req.fromId);
+    assertCustomer(from.customer);
+    if (from.customer !== to.customer || from.id === to.id) throw err('bad_request', 'Choose two vehicles of the same customer');
+    if (!Array.isArray(req.fileIds)) throw err('bad_request', 'File ids are required');
+    const ids = [...new Set(req.fileIds)];
+    if (legacy && ids.length) throw err('bad_request', 'Legacy vehicles have no record files');
+    if (legacy && parseObj(assertCustomer(from.customer).description).legacyHidden) throw err('deleted', 'Legacy vehicle is hidden');
+    if (legacy) {   // preflight: legacyMark below must not fail after the history line is written
+      let cj; try { cj = JSON.parse(assertCustomer(from.customer).description || '{}'); } catch (e) { cj = null; }
+      if (!cj || typeof cj !== 'object' || Array.isArray(cj)) throw err('bad_data', 'Customer data is not readable');
+    }
+    const files = ids.map(id => {
+      const f = assertFile(id), own = ownerOf(f);
+      if (own.vehicle !== from.id) throw err('bad_request', 'File belongs to another vehicle');
+      return { f, slot: own.vslot };
+    });
+    const slots = vehicleSlots(to.id, true), batch = 'vm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const moves = files.map(x => ({ id: x.f.id, fromFolder: x.f.parents[0], toFolder: slots[x.slot] }));
+    // never detach a file: every move needs a real source and a real target folder (preflight, nothing moved yet)
+    moves.forEach(x => { if (!x.fromFolder || !x.toFolder || x.fromFolder === x.toFolder) throw err('bad_request', 'No target folder for a file'); });
+    const ops = moves.map(x => ({ type: 'file', id: x.id, cid: from.customer, changes: [{ k: 'parent', old: x.fromFolder, new: x.toFolder }] }));
+    let deleted = false;
+    if (req.deleteFrom === true) {
+      const moved = new Set(moves.map(x => x.id));
+      const live = legacy ? [] : vehicleLiveFiles(from.id).filter(f => !moved.has(f.id));
+      if (!live.length) {
+        if (legacy) {
+          ops.push({ type: 'legacy', id: from.id, cid: from.customer, changes: [{ k: 'legacyHidden', old: '', new: '1' }] });
+        } else ops.push({ type: 'vehicle', id: from.id, cid: from.customer, changes: [{ k: 'del', old: '', new: '1' }] });
+        deleted = true;
+      }
+    }
+    const h = histEntry('merge', legacy ? 'legacy' : 'vehicle', { id: from.id, cid: from.customer, label: legacy ? parseObj(assertCustomer(from.customer).description).plate : histRaw(from.id).name }, [], { files: moves, deleted, ops, toId: to.id, batch }, user);
+    histAppend(h, true);   // the history line first: if it cannot be written nothing moves
+    moves.forEach(x => Drive.Files.update({ appProperties: { vmb: batch } }, x.id, null, { addParents: x.toFolder, removeParents: x.fromFolder }));
+    if (deleted && legacy && !legacyMark(from.customer, '1', true)) throw err('bad_data', 'Customer data is not readable');
+    if (deleted && !legacy) softTag(from.id, h.id);
+    liveReset();
+    return { id: h.id, files: moves, deleted };
+  });
+}
+function vehicleLiveFiles(id) {
+  const slots = vehicleSlots(id, false), folders = [id].concat(Object.keys(slots).map(k => slots[k]));
+  return folders.reduce((out, p) => out.concat(listAll("'" + p + "' in parents and trashed=false").filter(f => f.mimeType !== FOLDER)), []);
+}
+
+/* v5.6: "live" = not soft-deleted and no soft-deleted folder above it. Cache per request (reset by doPost and after
+   every soft delete / restore); the walk stops at the root folder; a Drive error never hides an item. */
+let LIVE = {}, LIVE_ROOT = null;
+function liveReset() { LIVE = {}; }
+function liveOf(f) { return liveWalk(f) !== false; }   // unknown (Drive error) = shown
+/** true / false, or null when a Drive error made it unknown (null is never cached, so siblings check again) */
+function liveWalk(f) {
+  if (isDel(f)) return false;   // the item's own tag is always read fresh (from the listing); only parent folders are cached
+  if (LIVE_ROOT === null) LIVE_ROOT = PropertiesService.getScriptProperties().getProperty('ROOT_ID') || '';
+  const pid = (f.parents || [])[0];
+  if (!pid || f.id === LIVE_ROOT || pid === LIVE_ROOT) return true;
+  if (Object.prototype.hasOwnProperty.call(LIVE, pid)) return LIVE[pid];
+  let parent;
+  try { parent = Drive.Files.get(pid, { fields: 'id,parents,appProperties,trashed' }); } catch (e) { return null; }
+  const r = parent.trashed ? false : liveWalk(parent);
+  if (r !== null) LIVE[pid] = r;
+  return r;
+}
+function listAll(q, includeDeleted) {
   const out = [];
+  const live = liveOf;
   let page;
   do {
-    const r = Drive.Files.list({ q, fields: 'nextPageToken,files(' + FIELDS + ')', pageSize: 1000, pageToken: page, spaces: 'drive' });
-    (r.files || []).forEach(f => out.push(f));
+    const r = Drive.Files.list({ q, fields: 'nextPageToken,files(' + FIELDS + ',trashed)', pageSize: 1000, pageToken: page, spaces: 'drive' });
+    (r.files || []).forEach(f => { if (includeDeleted || live(f)) out.push(f); });
     page = r.nextPageToken;
   } while (page);
   return out;
@@ -1380,10 +1755,13 @@ function rootId() {
   });
 }
 function alive(id) {
-  try { return !Drive.Files.get(id, { fields: 'trashed' }).trashed; } catch (e) { return false; }
+  try { const f = Drive.Files.get(id, { fields: 'trashed,appProperties' }); return !f.trashed && !isDel(f); } catch (e) { return false; }
 }
 function meta(id) {
-  try { return Drive.Files.get(id, { fields: 'id,mimeType,parents,trashed,appProperties' }); } catch (e) { throw err('not_found', 'Not found'); }
+  let f;
+  try { f = Drive.Files.get(id, { fields: FIELDS + ',trashed' }); } catch (e) { throw err('not_found', 'Not found'); }
+  if (isDel(f)) throw err('deleted', 'Item is deleted');
+  return f;
 }
 // Only items inside the Bimeyar folder can be touched; any other Drive id is refused.
 function assertCustomer(id) {
@@ -1513,7 +1891,7 @@ function tagVal(s) {
   return s;
 }
 function childFolders(pid) {
-  return Drive.Files.list({ q: "'" + pid + "' in parents and mimeType='" + FOLDER + "' and trashed=false", fields: 'files(id,name,appProperties)', pageSize: 1000, spaces: 'drive' }).files || [];
+  return listAll("'" + pid + "' in parents and mimeType='" + FOLDER + "' and trashed=false");
 }
 
 /** Only the vehicle fields present in the request, cleaned ('' = clear that field). */
@@ -1544,8 +1922,8 @@ function monthFolder(customerId, ym, create) {
   const y = ym.slice(0, 4), m = ym.slice(5, 7);
   const hit = (Drive.Files.list({
     q: "'" + customerId + "' in parents and mimeType='" + FOLDER + "' and trashed=false and appProperties has { key='bimeyar' and value='month' } and appProperties has { key='year' and value='" + y + "' } and appProperties has { key='month' and value='" + m + "' }",
-    fields: 'files(id)', spaces: 'drive',
-  }).files || [])[0];
+    fields: 'files(id,appProperties)', spaces: 'drive',
+  }).files || []).filter(f => !isDel(f))[0];
   if (hit || !create) return hit ? hit.id : '';
   return Drive.Files.create({ name: monthLabel(ym), mimeType: FOLDER, parents: [customerId], appProperties: { bimeyar: 'month', year: y, month: m } }, null, { fields: 'id' }).id;
 }
@@ -1599,13 +1977,13 @@ function vehicleTree(ids) {
 }
 
 /** Explicit admin actions only: change the plate folder's parent, never any child or file. */
-function vehicleMonthMove(req) {
+function vehicleMonthMove(req, user) {
   assertVehicle(req.vehicleId);   // resolve the root before the mutation lock
   return withLock(() => {
     const own = assertVehicle(req.vehicleId);
     const f = Drive.Files.get(own.id, { fields: FIELDS });
     const d = parseObj(f.description), ym = ymOk(req.ym);
-    const want = ymOk(ceDate(String(d.policyStart || '')).slice(0, 7));
+    const want = ymOf(Object.assign({ createdAt: f.createdTime }, d));
     if (!ym || !want || ym !== want || ym === own.ym) throw err('bad_request', 'Month must match coverage start and differ from the current month');
     const target = monthFolder(own.customer, ym, true);
     monthPlateConflict(target, f);
@@ -1613,10 +1991,11 @@ function vehicleMonthMove(req) {
     const moved = Drive.Files.update({ appProperties: { year: ym.slice(0, 4), month: ym.slice(5), mmf: own.month, mmo: own.ym, mmb: batch } }, own.id, null,
       { addParents: target, removeParents: own.month, fields: FIELDS });
     Logger.log('vehicleMonthMove ' + JSON.stringify({ id: own.id, from: own.month, to: target, batch }));
+    histRecord('month', 'vehicle', { id: own.id, cid: own.customer, label: f.name }, [{ k: 'parent', old: own.month, new: target }], {}, user);
     return toVehicle(moved, own.customer, ym, vehicleSlots(own.id, false));
   });
 }
-function vehicleMonthUndo(req) {
+function vehicleMonthUndo(req, user) {
   assertVehicle(req.vehicleId);
   return withLock(() => {
     const own = assertVehicle(req.vehicleId);
@@ -1633,6 +2012,7 @@ function vehicleMonthUndo(req) {
     const moved = Drive.Files.update({ appProperties: { year: tagOf(old, 'year'), month: tagOf(old, 'month'), mmf: null, mmo: null, mmb: null } }, own.id, null,
       { addParents: target, removeParents: own.month, fields: FIELDS });
     Logger.log('vehicleMonthUndo ' + JSON.stringify({ id: own.id, from: own.month, to: target }));
+    histRecord('month', 'vehicle', { id: own.id, cid: own.customer, label: f.name }, [{ k: 'parent', old: own.month, new: target }], {}, user);
     return toVehicle(moved, own.customer, ym, vehicleSlots(own.id, false));
   });
 }
@@ -1657,7 +2037,7 @@ function folderOfCustomer(id, customer) {
   try {
     const f = meta(id);
     if (f.trashed || f.mimeType !== FOLDER) return false;
-    if (id === customer) return true;
+    if (id === customer) { assertCustomer(customer); return true; }
     const kind = tagOf(f, 'bimeyar');
     if (kind === 'sub') { assertCustomer(customer); return (f.parents || [])[0] === customer; }
     if (kind === 'slot') return ownerOf({ parents: [id] }).customer === customer;
@@ -1913,7 +2293,7 @@ function undoMoveOne(id) {
  * With dryRun nothing is written. Returns { folders: {slot: id}, create: [names], adopt: [names], have: n }.
  */
 function ensureSubs(customerId, dryRun) {
-  const kids = Drive.Files.list({ q: "'" + customerId + "' in parents and mimeType='" + FOLDER + "' and trashed=false", fields: 'files(id,name,appProperties)', pageSize: 200 }).files || [];
+  const kids = childFolders(customerId);
   const out = { folders: {}, create: [], adopt: [], have: 0 };
   SUBFOLDERS.forEach(s => {
     let hit = kids.filter(k => k.appProperties && k.appProperties.bimeyar === 'sub' && k.appProperties.slot === s.slot)[0];
@@ -1929,7 +2309,7 @@ function ensureSubs(customerId, dryRun) {
     if (!dryRun) {
       out.folders[s.slot] = withLock(() => {
         // check again inside the lock so two uploads at once never make duplicate folders
-        const again = Drive.Files.list({ q: "'" + customerId + "' in parents and mimeType='" + FOLDER + "' and trashed=false and appProperties has { key='slot' and value='" + s.slot + "' }", fields: 'files(id)' }).files || [];
+        const again = childFolders(customerId).filter(f => tagOf(f, 'slot') === s.slot);
         if (again.length) return again[0].id;
         return Drive.Files.create({ name: s.name, mimeType: FOLDER, parents: [customerId], appProperties: { bimeyar: 'sub', slot: s.slot } }, null, { fields: 'id' }).id;
       });
@@ -1939,10 +2319,10 @@ function ensureSubs(customerId, dryRun) {
 }
 
 function toCustomer(x) {
-  let d = {};
-  try { d = JSON.parse(x.description || '{}'); } catch (e) { }
+  const d = parseObj(x.description);
   const c = { id: x.id, name: x.name, createdAt: x.createdTime, by: d.by || '' };
   Object.keys(CFIELDS).forEach(k => { c[k] = d[k] || ''; });
+  c.legacyHidden = d.legacyHidden || '';
   c.no = cnoOf(d);   // v5.4 fixed customer number (0 = not numbered yet)
   return c;
 }
@@ -1965,12 +2345,13 @@ function cnoLive() {
 }
 /** Highest number ever given (CNO_SEQ) or held now */
 function cnoTop(live) {
-  return live.reduce((m, x) => Math.max(m, x.no), +(cnoSeq() || 0) || 0);
+  const kept = listAll("'" + rootId() + "' in parents and appProperties has { key='bimeyar' and value='item' }", true);
+  return kept.reduce((m, f) => Math.max(m, cnoOf(parseObj(f.description))), live.reduce((m, x) => Math.max(m, x.no), +(cnoSeq() || 0) || 0));
 }
-/** A customer in the Drive trash keeps its number: that number is not free */
+/** Soft-deleted and Drive-trashed customers keep their numbers. */
 function cnoTrashedHas(n) {
-  const q = "'" + rootId() + "' in parents and trashed=true and appProperties has { key='bimeyar' and value='item' }";
-  return listAll(q).some(f => f.mimeType === FOLDER && cnoOf(parseObj(f.description)) === n);
+  const q = "'" + rootId() + "' in parents and appProperties has { key='bimeyar' and value='item' }";
+  return listAll(q, true).some(f => (f.trashed || isDel(f)) && f.mimeType === FOLDER && cnoOf(parseObj(f.description)) === n);
 }
 /** Changes ONLY `no` in the customer's JSON (merged; name, tags and parents untouched) */
 function cnoWrite(id, n) {
@@ -2032,7 +2413,7 @@ function cnoSwap(req, user) {
     if (holders.length > 1) throw err('conflict', 'Number used twice');
     const holder = holders[0] || null;
     if ((holder ? holder.id : '') !== String(req.other || '')) throw err('changed', 'Number changed meanwhile');
-    if (!holder && cnoTrashedHas(to)) throw err('taken', 'Number kept by a customer in the trash');
+    if (!holder && cnoTrashedHas(to)) throw err('taken', 'Number kept by a deleted customer');
     const old = me.no;
     cnoWrite(id, to);
     if (holder) {
@@ -2124,8 +2505,8 @@ function siblingNames(parent, exceptId) {
   const names = {};
   let page;
   do {
-    const r = Drive.Files.list({ q: "'" + parent + "' in parents and trashed=false", fields: 'nextPageToken,files(id,name)', pageSize: 1000, pageToken: page, spaces: 'drive' });
-    (r.files || []).forEach(f => { if (f.id !== exceptId) names[f.name] = 1; });
+    const r = Drive.Files.list({ q: "'" + parent + "' in parents and trashed=false", fields: 'nextPageToken,files(id,name,appProperties)', pageSize: 1000, pageToken: page, spaces: 'drive' });
+    (r.files || []).filter(f => !isDel(f)).forEach(f => { if (f.id !== exceptId) names[f.name] = 1; });
     page = r.nextPageToken;
   } while (page);
   return names;
@@ -2252,12 +2633,14 @@ function prbRead(id) {
 }
 function prbAssertInsured(id) {
   const f = prbRead(id), root = prbRoot(false);
+  if (isDel(f)) throw err('deleted', 'Insured is deleted');
   if (!root || f.trashed || f.mimeType !== FOLDER || tagOf(f, 'bimeyar') !== 'prbins' ||
       (f.parents || []).length !== 1 || f.parents[0] !== root) throw err('not_found', 'Insured folder not found');
   return f;
 }
 function prbAssertFile(id, kind) {
   const f = prbRead(id), k = tagOf(f, 'kind');
+  if (isDel(f)) throw err('deleted', 'PRB item is deleted');
   if (f.trashed || f.mimeType === FOLDER || tagOf(f, 'bimeyar') !== 'prb' ||
       (kind ? k !== kind : k !== 'prb' && k !== 'prbinv') || (f.parents || []).length !== 1) throw err('not_found', 'PRB file not found');
   prbAssertInsured(f.parents[0]);
@@ -2307,7 +2690,12 @@ function prbInsured(d, user) {
     .find(f => f.mimeType === FOLDER && (f.parents || []).length === 1);
   const merged = Object.assign({ taxId: '', address: '', by: user.email, at: new Date().toISOString() }, found ? parseObj(found.description) : {}, d);
   const res = { description: JSON.stringify(merged) };
-  return found ? Drive.Files.update(res, found.id, null, { fields: FIELDS }) : Drive.Files.create(Object.assign(res, {
+  if (found) {
+    const out = Drive.Files.update(res, found.id, null, { fields: FIELDS });
+    histEdit('prbins', found.id, '', found.name, parseObj(found.description), merged, ['name', 'taxId', 'address'], user);
+    return out;
+  }
+  return Drive.Files.create(Object.assign(res, {
     name: d.name, mimeType: FOLDER, parents: [root], appProperties: { bimeyar: 'prbins', ik },
   }), null, { fields: FIELDS });
 }
@@ -2423,7 +2811,7 @@ function prbImport(req, user) {
 function nextPrbInvoiceNo(issue) {
   const props = PropertiesService.getScriptProperties(), year = issue.slice(0, 4);
   const seq = parseObj(props.getProperty('PRB_SEQ')), used = new Set();
-  listAll("appProperties has { key='bimeyar' and value='prb' } and appProperties has { key='kind' and value='prbinv' }")
+  listAll("appProperties has { key='bimeyar' and value='prb' } and appProperties has { key='kind' and value='prbinv' }", true)
     .forEach(f => { used.add(tagOf(f, 'invNo')); used.add(parseObj(f.description).no); });
   let n = Number(seq[year]) || 0, no;
   do {
@@ -3259,7 +3647,7 @@ function dailyExpiryDigest() {
   const latest = {};
   vehicleTree(ids).vehicles.forEach(v => { const k = v.customerId + '|' + plateKey(v.plate); if (!latest[k] || v.ym > latest[k].ym) latest[k] = v; });
   const items = Object.keys(latest).map(k => latest[k]).filter(v => v.policyExpiry).map(v => ({ c: { name: ids[v.customerId].name, phone: ids[v.customerId].phone, plate: v.plate, policyExpiry: v.policyExpiry } }));
-  customers.forEach(c => { if (c.policyExpiry && !latest[c.id + '|' + plateKey(c.plate)]) items.push({ c }); });
+  customers.forEach(c => { if (!c.legacyHidden && c.policyExpiry && !latest[c.id + '|' + plateKey(c.plate)]) items.push({ c }); });
   const rows = items.map(x => ({ c: x.c, d: day(x.c.policyExpiry) })).filter(x => x.d <= 30 && x.d >= -7).sort((a, b) => a.d - b.d);
   if (!rows.length) return;
   const esc = s => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
@@ -3292,10 +3680,13 @@ function date(d) {
   return isNaN(x) || x.toISOString().slice(0, 10) !== d ? '' : d;
 }
 function err(code, msg) { const e = new Error(msg); e.code = code; return e; }
+let lockDepth = 0;
 function withLock(fn) {
+  if (lockDepth) return fn();
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  try { return fn(); } finally { lock.releaseLock(); }
+  lockDepth++;
+  try { return fn(); } finally { lockDepth--; lock.releaseLock(); }
 }
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function fail(code, message, extra) { return json(Object.assign({ ok: false, error: code, message }, extra || {})); }
@@ -3487,7 +3878,7 @@ function billLayRead(file) {
   } catch (e) { throw err('server', 'Cannot read bill layouts'); }
 }
 function billLayTrash(email) {
-  withLock(() => { billLayFiles(billSetDir(false), bgHash(email)).forEach(f => Drive.Files.update({ trashed: true }, f.id)); });
+  withLock(() => { billLayFiles(billSetDir(false), bgHash(email)).forEach(f => softTag(f.id)); });
 }
 
 /* Bill records and PDFs (v2): independent numbering, integer satang arithmetic. */
@@ -3629,11 +4020,15 @@ function billSummary(rec) {
   return out;
 }
 function billRecords(dir) {
-  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('bill')).filter(f => f.mimeType === 'application/json') : [];
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('bill')).filter(f => {
+    if (f.mimeType !== 'application/json') return false;
+    try { assertCustomer(tagOf(f, 'cid')); return true; } catch (e) { return false; }
+  }) : [];
 }
 function billRead(id) {
   const dir = billSetDir(false), f = meta(id);
   if (!dir || f.trashed || tagOf(f, 'bimeyar') !== 'bill' || f.mimeType !== 'application/json' || !(f.parents || []).includes(dir)) throw err('not_found', 'Bill not found');
+  assertCustomer(tagOf(f, 'cid'));
   try {
     const rec = JSON.parse(DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'));
     if (!rec || rec.v !== 2 || rec.no !== tagOf(f, 'blNo') || rec.customerId !== tagOf(f, 'cid') || !rec.t || !Array.isArray(rec.rows)) throw new Error();
@@ -3643,7 +4038,7 @@ function billRead(id) {
 // Caller owns the script lock. Sequence is never shared with RI or PRB invoices.
 /** Every bill record ever made, INCLUDING the ones in the Drive trash: a restored bill can never share a number. */
 function billRecordsAll() {
-  return listAll("appProperties has { key='bimeyar' and value='bill' }").filter(f => f.mimeType === 'application/json');
+  return listAll("appProperties has { key='bimeyar' and value='bill' }", true).filter(f => f.mimeType === 'application/json');
 }
 /** Test series: Script property BL_TEST_CID = id of the one test customer (set and removed by the owner by hand).
  *  Its bills get TEST-BL-… numbers from BL_TEST_SEQ, so the real BL series is never used by a test. */
@@ -3686,9 +4081,9 @@ function billPdfFile(id, blid, no, cid) {
     if (Number(e.code) === 404 || /\b404\b|not found/i.test(String(e.message || e))) return null;
     throw e;
   }
-  if (f.trashed || f.mimeType === FOLDER || tagOf(f, 'bimeyar') !== 'item' ||
+  if (f.trashed || isDel(f) || f.mimeType === FOLDER || tagOf(f, 'bimeyar') !== 'item' ||
       tagOf(f, 'kind') !== 'bill' || tagOf(f, 'blid') !== blid || tagOf(f, 'invNo') !== no) return null;
-  return ownerOf(f).customer === cid ? f : null;
+  try { return ownerOf(f).customer === cid ? f : null; } catch (e) { if (e.code === 'deleted' || e.code === 'not_found') return null; throw e; }
 }
 function billWrite(id, rec) {
   const summary = billSummary(rec), json = billJson(rec, 400 * 1024);
