@@ -31,6 +31,8 @@ export function fakeDrive() {
       get: id => { if (!files[id]) throw new Error('404'); const f = pick(files[id]); f.trashed = trashedUp(files[id]); return f; },
       list: o => ({ files: Object.values(files).filter(f => split(o.q).every(x => one({ ...f, trashed: trashedUp(f) }, x))).map(pick) }),
       create: (res, blob) => { const id = 'id' + String(++n).padStart(3, '0') + 'xxxxxxxx'; files[id] = { id, createdTime: new Date(Date.now() + n).toISOString(), ...pick(res), appProperties: {} }; setProps(files[id], res.appProperties); if (blob) blobs[id] = [...blob.getBytes()]; return Drive.Files.get(id); },
+      // v5.8: a copy (optionally converted: res.mimeType); the last options are kept for checks
+      copy: (res, id, opt = {}) => { if (!files[id]) throw new Error('404'); Drive.lastCopy = { res: pick(res), id, opt: pick(opt) }; const out = Drive.Files.create({ name: files[id].name, mimeType: files[id].mimeType, ...res }); blobs[out.id] = blobs[id] || [1, 2, 3]; return out; },
       update: (res, id, blob, opt = {}) => {
         const f = files[id]; if (!f) throw new Error('404');
         for (const k of ['name', 'description', 'trashed']) if (k in res) f[k] = res[k];

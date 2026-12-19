@@ -149,6 +149,13 @@ export class ApiStore {
   renameUndo() { return call('renameUndo'); }
   async deleteFile(id) { await call('deleteFile', { id }); this.blobCache.delete(id); this.thumbCache.delete(id); }
 
+  /** v5.8 "Download as…" through Google (Version 30): to = 'pdf' (Word -> PDF) | 'docx' (PDF -> editable Word, Thai OCR).
+   *  src = 'prb' for พ.ร.บ. files. The original never changes; the result is never cached. */
+  async convertFile(id, to, src = '') {
+    const r = await call('convertFile', { id, to, src }, null, 360000);
+    return unb64(r.data, r.mime);
+  }
+
   async getBlob(id, fresh = false) {
     if (!fresh && this.blobCache.has(id)) return this.blobCache.get(id);
     const r = await call('getFile', { id });

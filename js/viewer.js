@@ -25,6 +25,8 @@ export function outScale(w, h, scale, dpr) {
 }
 
 let libP = null;
+/** v5.8: the same pinned, SRI-checked pdf.js for "Download as…" (convert.js) */
+export const pdfjs = () => loadPdfJs();
 function loadPdfJs() {
   return libP ||= (async () => {
     const get = async f => {
@@ -52,7 +54,8 @@ export function closeViewer(silent = false) { V?.close(silent); }
 
 /**
  * opts: { host?: Element (docked inside the page; else full screen), items: [{ id, name, mime, pdf, image, sub }],
- *         index, load(item) -> Promise<Blob>, share?(item), details?(item), canShare?(item), onClose?() }
+ *         index, load(item) -> Promise<Blob>, share?(item), details?(item), canShare?(item), convert?(item, button),
+ *         canConvert?(item), onClose?() }
  */
 export function openViewer(opts) {
   if (V && V.host === (opts.host || null) && V.host) return V.reuse(opts);
@@ -94,7 +97,7 @@ class Viewer {
           <div class="vw-grp vw-pg">${b('pprev', 'chev', t('vw.prevPage'), 'flip')}<span class="vw-pn" aria-live="polite"></span>${b('pnext', 'chev', t('vw.nextPage'))}</div>
           <div class="vw-grp vw-zm">${b('zout', 'zoomout', t('vw.zoomOut'))}<button type="button" class="vw-pct" data-vw="fit" title="${esc(t('vw.fit'))}" aria-label="${esc(t('vw.fit'))}"></button>${b('zin', 'zoomin', t('vw.zoomIn'))}</div>
         </div>
-        <div class="vw-acts">${b('share', 'link', t('sh.copy'), 'vw-share')}${b('details', 'info', t('vw.details'), 'vw-det')}${b('close', 'x', t('btn.close'), 'vw-close')}</div>
+        <div class="vw-acts">${b('convert', 'download', t('cv.title'), 'vw-conv')}${b('share', 'link', t('sh.copy'), 'vw-share')}${b('details', 'info', t('vw.details'), 'vw-det')}${b('close', 'x', t('btn.close'), 'vw-close')}</div>
       </header>
       <div class="vw-stage" tabindex="0"><div class="vw-pages"></div></div>
       <button type="button" class="vw-nav prev" data-vw="fprev" aria-label="${esc(t('vw.prevFile'))}">${icon('chev', 22)}</button>
@@ -110,6 +113,7 @@ class Viewer {
         close: () => this.close(), pprev: () => this.page(-1), pnext: () => this.page(1), fprev: () => this.file(-1), fnext: () => this.file(1),
         zin: () => this.setZoom(this.zoom * 1.25), zout: () => this.setZoom(this.zoom / 1.25), fit: () => this.setZoom(1),
         share: () => this.o.share?.(it), details: () => this.o.details?.(it),
+        convert: () => this.o.convert?.(it, e.target.closest('[data-vw]')),
       })[k]?.();
     });
     this.onKey = e => {
@@ -216,6 +220,7 @@ class Viewer {
     el.setAttribute('aria-label', it.name || '');
     el.querySelector('.vw-share').hidden = !(this.o.share && (this.o.canShare ? this.o.canShare(it) : true));
     el.querySelector('.vw-det').hidden = !this.o.details;
+    el.querySelector('.vw-conv').hidden = !(this.o.convert && (this.o.canConvert ? this.o.canConvert(it) : true));
     el.querySelector('[data-vw=fprev]').hidden = el.querySelector('[data-vw=fnext]').hidden = this.items.length < 2;
     el.querySelector('[data-vw=fprev]').disabled = i === 0;
     el.querySelector('[data-vw=fnext]').disabled = i === this.items.length - 1;
