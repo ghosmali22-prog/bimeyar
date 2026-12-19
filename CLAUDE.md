@@ -177,13 +177,15 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v5.8.1 (PR on `feature/v5.8.1`, after v5.8.0; needs backend Version 31)**: `APP_VERSION` 5.8.1, SW cache
+- **v5.8.1 (PR #41 merged 19 Dec 2026; backend Version 31 DEPLOYED 19 Dec 2026 22:47, Code.gs from ea9b8d1)**: real test on
+  "ทดสอบ TEST" passed (delete with Paid warning, restore from Trash & History). `APP_VERSION` 5.8.1, SW cache
   `bimeyar-v5.8.1`. Delete a bill (admin): `billDelete` soft-deletes the record + every PDF of its number + `billsc`
   shortcuts with ONE history line (`type:'bill'`, `extra.ops`, written first; record tagged LAST); `histRestore`
   restores all. `billRead` → `meta()` refuses deleted bills. Numbers never reused (`billRecordsAll` counts deleted).
   `me.bdel = 1` shows the button (`billDelOk` in app.js; `deleteBill` in billui.js). Tests `billdelete`,
   `billdelete-local`. **Rollback**: tag **`v5.8.0-stable`** + backend **Version 30**.
-- **v5.8.0 (PR on `feature/v5.8.0`; needs backend Version 30)**: `APP_VERSION` 5.8.0, SW cache `bimeyar-v5.8.0`, shell
+- **v5.8.0 (PR #40 merged 19 Dec 2026 = `3a35da1`; backend Version 30 DEPLOYED 18 Dec 2026 21:33, Code.gs from 580236e)**:
+  real test passed (Word → PDF with Thai text, PDF → editable Word, both temp copies went to the Drive trash). `APP_VERSION` 5.8.0, SW cache `bimeyar-v5.8.0`, shell
   adds `js/convert.js` + `js/convertui.js`. "Download as…" (viewer toolbar `.vw-conv`, file window, พ.ร.บ. window, tile
   button `.tile-cv` = a sibling of the tile `<button>` inside `.tile-w`, never nested). Browser only: PDF → JPG/PNG
   (ZIP for several pages, ≤ 100 pages, 200/300 DPI), PDF → picture Word, picture → PDF / JPG / PNG (pdf.js via the
@@ -268,8 +270,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 29** (v5.6.2, deployed 18 Dec 2026 17:34) live, same `/exec` URL;
-  **Version 30** (v5.8.0 `convertFile`) is next. Roll back: Manage deployments → edit → choose the version:
+- **Backend**: Apps Script deployment **Version 31** (v5.8.1 `billDelete`, deployed 19 Dec 2026 22:47) live, same `/exec` URL.
+  Roll back: Manage deployments → edit → choose the version: Version 30 = v5.8.0 (`convertFile`, 18 Dec 21:33),
   Version 29 = v5.6.2 (also v5.7.0), Version 28 = v5.6.1, Version 27 = v5.6.0, Version 26 = v5.5.1 (optional insurer
   aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0,
   Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1.
@@ -280,7 +282,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.7.0 after PR #39 (v5.8.0 after its PR). Rollback: tag **`v5.7.0-stable`** (= v5.7.0) +
+- **Frontend**: `main` = v5.8.1 after PR #41. Rollback: tag **`v5.8.0-stable`** (= v5.8.0, `3a35da1`) + Version 30;
+  tag **`v5.7.0-stable`** (= v5.7.0) +
   Version 29; tag **`v5.6.2-stable`** (= v5.6.2) + Version 29; tag
   **`v5.6.1-stable`** (= v5.6.1) + backend **Version 28**; tag **`v5.6.0-stable`** (= v5.6.0) + Version 27;
   tag **`v5.5.1-stable`** (= v5.5.1) + Version 26; tag **`v5.5.0-stable`** (= v5.5.0) +
@@ -303,7 +306,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
 - Tests (v5.5 bills): `node tests/bill.test.mjs` (satang maths, all spec cases), `billset`, `billlayout`, `billsave`
   (backend save / numbering / PDF per number on the fake Drive), `billexport`, `billai`, `gs-syntax` (no BigInt), `sw-shell`.
   Local testing: `python serve.py` (no-cache, port 8765).
-- Tests (v5.8): `node tests/convert.test.mjs` + `node tests/convert-backend.test.mjs` ("Download as…").
+- Tests (v5.8): `node tests/convert.test.mjs` + `node tests/convert-backend.test.mjs` ("Download as…"); v5.8.1:
+  `billdelete`, `billdelete-local`, `billstatus` (Paid reaches the list summary, survives re-export and delete + restore).
 - Tests: `node tests/custno.test.mjs` (v5.4 customer numbers: migration order, next number, swap, undo, no duplicates) + `node tests/custno-guard.test.mjs` (a customer whose description is not a JSON object is skipped, never overwritten), `node tests/sections.test.mjs` (v5.2 classification + backend tags), `node tests/cslot.test.mjs` (v5.1 customer-level folders), `node tests/glass.test.mjs` (v5 glass rects, bezel rule, tab spring, wallpapers; v5.1.2 canvas sized from its own box, never innerWidth), `node tests/accent-migration.test.mjs` (v5.1.2), `node tests/motion.test.mjs` (v5.1.3 page transitions; tab motion + glass presets are in glass.test.mjs), `node tests/background.test.mjs` (v5 background photo),
   `node tests/appearance.test.mjs` (v4.10 photos, prefs + v5 keys, vehicle colours), `node tests/theme.test.mjs` (v5 design tokens, no flash, print paper), `node tests/device-stay.test.mjs` (v4.8 stay unlocked), `node tests/dash.test.mjs`, `node tests/prb.test.mjs` + `node tests/prb-front.test.mjs` (v4.5 พ.ร.บ. section), `node tests/dates.test.mjs` (v4.4.1 dates + AI rules), `node tests/ai-provider.test.mjs` (v4.4 Claude + Gemini fallback), `node tests/aiedit.test.mjs` (v4.3 Edit with AI), `node tests/restore.test.mjs` (v4.2 restore names), `node tests/vehicles.test.mjs` (v4 vehicles, folders, security chain, move tool + undo), `node tests/device-session.test.mjs` (device password, v3.3), `node tests/naming.test.mjs` (naming + backend upload/rename/undo/share on a fake Drive) and `node tests/invoice-totals.test.mjs`.
 
