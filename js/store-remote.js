@@ -196,6 +196,11 @@ export class ApiStore {
     for (const pdfId of Object.values(r.pdf || {})) { this.blobCache.delete(pdfId); this.thumbCache.delete(pdfId); }
     return r;
   }
+  async billDelete(id, no) {   // v5.8.1 (admin, backend Version 31)
+    const r = await call('billDelete', { id, no });
+    this.blobCache.clear?.(); this.thumbCache.clear?.();
+    return r;
+  }
   blSeqReset() { return call('blSeqReset'); }
   billLayoutSave(type, layout) { return call('billLayoutSave', { type, layout }); }
   billSettingsGet() { return call('billSettingsGet'); }

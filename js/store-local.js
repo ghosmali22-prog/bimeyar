@@ -29,7 +29,7 @@ export class LocalStore {
   constructor() {
     // Serialize each complete read/modify/write action, including its history entry.
     for (const name of ['saveCustomer', 'saveVehicle', 'deleteCustomer', 'deleteVehicle', 'addFile', 'updateFile', 'moveFile', 'deleteFile',
-      'histRestore', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
+      'histRestore', 'billDelete', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
       'moveNew', 'moveUndo', 'renameFiles', 'renameUndo', 'restoreNames', 'restoreUndo', 'aiEditApply', 'aiEditUndo',
       'prbUpload', 'prbUpdate', 'prbDelete', 'prbDeleteInsured', 'prbImport', 'prbInvoice']) {
       const action = this[name].bind(this);
@@ -85,6 +85,7 @@ export class LocalStore {
       const d = this._prbLoad();
       return (type === 'prbins' ? d.insured : [...d.rows, ...d.invoices]).find(x => x.id === id);
     }
+    if (type === 'bill') { const r = this._billRead().records; return Object.hasOwn(r, id) ? { ...r[id], id } : undefined; }   // v5.8.1
     return rq(this.s(HISTORY_STORES[type]).get(type === 'legacy' ? id.slice(2) : id));
   }
   async _historyPut(type, f) {
@@ -93,6 +94,10 @@ export class LocalStore {
       const i = rows.findIndex(x => x.id === f.id);
       if (i < 0) throw this._billError('not_found');
       rows[i] = f; this._prbSave(d);
+    } else if (type === 'bill') {
+      const d = this._billRead(), { id, ...rec } = f;
+      if (!Object.hasOwn(d.records, id)) throw this._billError('not_found');
+      d.records[id] = rec; localStorage.setItem('by_bills', JSON.stringify(d));
     } else await rq(this.s(HISTORY_STORES[type], 'readwrite').put(f));
   }
   async _softDelete(type, id) {
@@ -240,6 +245,7 @@ export class LocalStore {
   async billGet(id) {
     const { records } = this._billRead(), bill = Object.hasOwn(records, id) ? records[id] : null;
     if (!bill) throw this._billError('not_found');
+    if (bill.del === '1') throw this._billError('deleted');
     await this._assert('customer', bill.customerId);
     return { id, bill };
   }
@@ -260,6 +266,7 @@ export class LocalStore {
       let id = req.id || (retry?.until > Date.now() ? retry.id : '');
       const old = id && Object.hasOwn(d.records, id) ? d.records[id] : null;
       if (id && !old) throw this._billError('not_found');
+      if (old?.del === '1') throw this._billError('deleted');
       if (old && old.customerId !== rec.customerId) throw this._billError('bad_request', 'Bill customer cannot change');
       await this._assert('customer', rec.customerId);
       const vids = [...new Set(rec.rows.map(r => r.vehicleId).filter(id => id && !id.startsWith('L:')))];
@@ -314,11 +321,31 @@ export class LocalStore {
       return { id, no, pdfId: rec.pdf[view] || '', view, summary: this._billSummary(rec) };
     });
   }
+  /** v5.8.1: soft delete of one bill (record + its PDFs), one history line; its number stays used (records keep it) */
+  async billDelete(id, no) {
+    return this._billLocked(async () => {
+      const d = this._billRead(), rec = Object.hasOwn(d.records, id) ? d.records[id] : null;
+      if (!rec) throw this._billError('not_found');
+      if (rec.del === '1') throw this._billError('deleted');
+      if (no != null && no !== rec.no) throw this._billError('changed');
+      await this._assert('customer', rec.customerId);
+      const cid = rec.customerId, del = [{ k: 'del', old: '', new: '1' }];
+      const files = (await rq(this.s('files').getAll())).filter(f => f.kind === 'bill' && f.blid === id && f.del !== '1');
+      const h = this._historyEntry('delete', 'bill', { id, customerId: cid, name: rec.no }, del,
+        { ops: [{ type: 'bill', id, cid, changes: del }, ...files.map(f => ({ type: 'file', id: f.id, cid, changes: del }))], status: this._billSummary(rec).status, payable: rec.t?.payable });
+      this._historyAppend(h);
+      Object.assign(rec, { del: '1', delAt: h.at, delH: h.id });
+      localStorage.setItem('by_bills', JSON.stringify(d));
+      for (const f of files) { Object.assign(f, { del: '1', delAt: h.at, delH: h.id }); await rq(this.s('files', 'readwrite').put(f)); }
+      return { ok: true, no: rec.no, hidden: 1 + files.length };
+    });
+  }
   async billStatus(id, paid) {
     if (!paid || typeof paid !== 'object' || Array.isArray(paid) || Object.keys(paid).some(k => !/^(main|[1-6])$/.test(k) || typeof paid[k] !== 'string' || paid[k] !== '' && !this._billDate(paid[k]))) throw this._billError('bad_request');
     return this._billLocked(async () => {
       const d = this._billRead(), rec = Object.hasOwn(d.records, id) ? d.records[id] : null;
       if (!rec) throw this._billError('not_found');
+      if (rec.del === '1') throw this._billError('deleted');
       await this._assert('customer', rec.customerId);
       rec.paid = { ...rec.paid, ...paid }; rec.updatedAt = nowIso(); rec.updatedBy = 'demo';
       const summary = this._billSummary(rec);

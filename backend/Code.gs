@@ -241,7 +241,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -1163,6 +1163,7 @@ const ACTIONS = {
     .slice(0, 500).map(f => ({ ...parseObj(f.description), id: f.id })) }) },
   billGet: { need: 'viewer', run: req => ({ id: req.id, bill: billRead(req.id) }) },
   billStatus: { need: 'editor', run: (req, user) => billStatus(req, user) },
+  billDelete: { need: 'admin', run: (req, user) => billDelete(req, user) },   // v5.8.1 soft delete (Version 31)
   blSeqReset: { need: 'admin', run: () => withLock(() => {
     // Refused while ANY real BL bill exists, also one in the Drive trash (it could be restored). TEST-BL bills never block it.
     if (billRecordsAll().some(f => /^BL-/.test(tagOf(f, 'blNo')))) throw err('bad_request', 'Bills exist');
@@ -4294,6 +4295,32 @@ function billStatus(req, user) {
       if (billPdfFile(id, req.id, rec.no + (view === 'main' ? '' : '-' + view), rec.customerId)) Drive.Files.update({ appProperties: { status: summary.status } }, id);
     }
     return summary;
+  });
+}
+/** v5.8.1 (admin): soft delete of ONE bill = its record + every PDF of its number + the shortcuts in other vehicles.
+ *  Only tags `del` (never the Drive trash), ONE history line written first (the owner restores all of it in one go).
+ *  The number stays used: nextBlNo reads billRecordsAll() (deleted included), so it is never given again. */
+function billDelete(req, user) {
+  const id = String(req.id || '');
+  if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) throw err('bad_request', 'Invalid bill id');
+  return withLock(() => {
+    const rec = billRead(id), cid = rec.customerId;   // billRead -> meta(): an already deleted bill is refused ('deleted')
+    if (req.no != null && req.no !== rec.no) throw err('changed', 'Bill changed');
+    const targets = [{ type: 'bill', id }];
+    for (const [view, pid] of Object.entries(rec.pdf || {})) {
+      const p = billPdfFile(pid, id, rec.no + (view === 'main' ? '' : '-' + view), cid);
+      if (p && !targets.some(t => t.id === p.id)) targets.push({ type: 'file', id: p.id, pdf: true });
+    }
+    listAll(tagQuery('billsc') + " and appProperties has { key='blid' and value='" + id + "' }")
+      .forEach(s => { if (!targets.some(t => t.id === s.id)) targets.push({ type: 'file', id: s.id }); });
+    const del = [{ k: 'del', old: '', new: '1' }], summary = billSummary(rec);
+    const h = histEntry('delete', 'bill', { id, cid, label: rec.no }, del,
+      { ops: targets.map(t => ({ type: t.type, id: t.id, cid, changes: del })), status: summary.status, payable: rec.t.payable }, user);
+    histAppend(h, true);   // first: if the history line cannot be written nothing is hidden
+    // record LAST: if Drive fails midway the bill stays listed and a second Delete hides the rest (hidden ones are skipped)
+    targets.slice(1).concat(targets[0]).forEach(t => softTag(t.id, h.id));
+    targets.filter(t => t.pdf).forEach(t => unshareUnder(t.id, 'file'));   // a hidden PDF never stays public
+    return { ok: true, no: rec.no, hidden: targets.length };
   });
 }
 function billBaht(satang) {

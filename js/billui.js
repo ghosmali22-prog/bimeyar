@@ -46,7 +46,7 @@ export async function openSavedBill(id) {
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
   const r = rec.bill, k = v => v ?? '';
   stopEditor(); startEditor(lays, r.layouts, () => preview());
-  B = { tab: 'edit', view: 'main', err: '', id: rec.id, no: r.no, reqId: newReq(), ex: { open: false, done: [] }, paid: r.paid || {}, d: {
+  B = { tab: 'edit', view: 'main', err: '', id: rec.id, no: r.no, payable: r.t?.payable ?? 0, reqId: newReq(), ex: { open: false, done: [] }, paid: r.paid || {}, d: {
     customerId: r.customerId, company: !!r.company, issue: r.issue, due: r.due, dueTyped: true, vatRate: r.vatRate,
     cust: { name: k(r.cust?.name), address: k(r.cust?.address) }, insurer: { name: '', address: '', taxId: '', ...r.insurer },
     rows: (r.rows || []).map(w => ({ vehicleId: '', plate: '', policyNo: '', start: '', end: '', insurer: '', net: '', stamp: '', vat: '', total: '', wht: '', final: '', ...w })),
@@ -353,7 +353,7 @@ function draw() {
       ${payHtml(c)}
     </form><div class="bl-pv"><div class="bl-pvtop">${editorBar()}${zoomBar()}</div><div class="bl-scroll" id="blScroll"><div class="bill-host" id="blHost"></div></div></div></div>`,
     foot: footHtml() });
-  x.onClose(() => { B = null; FULL = false; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; });
+  x.onClose(endBill);
   $('.sheet.bill')?.classList.toggle('bl-full', FULL);
   preview();
 }
@@ -395,6 +395,7 @@ function setFull(on) {
   fit();
 }
 /** Redraw without losing the scroll position of the form (the whole sheet on the phone). */
+function endBill() { B = null; FULL = false; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; }
 function redraw() {
   const top = $('#blForm')?.scrollTop || 0, sh = $('.sheet.bill')?.scrollTop || 0;
   draw();
@@ -485,7 +486,8 @@ function footHtml() {
   const no = B.no ? `<span class="bl-exst"><b dir="ltr">${x.esc(B.no)}</b>${B.sig && B.sig !== sig() ? `<small>${t('bill.changedAfter')}</small>` : ''}</span>` : `<span class="bl-exst"><small>${t('bill.noNo')}</small></span>`;
   if (E.open) return `<div class="bl-ex"><p class="muted">${t(local ? 'bill.exHintLocal' : 'bill.exHint')}</p><div class="bl-exb">${FMTS.map(fmtBtn).join('')}</div></div><span class="sp"></span>${close}`;
   if (E.done.length) return `<div class="bl-ex">${no}<div class="bl-exb"><small>${t('bill.exAlso')}</small>${FMTS.filter(f => !E.done.includes(f)).map(fmtBtn).join('')}</div></div><span class="sp"></span>${close}`;
-  return `${no}<span class="sp"></span>${close}<button type="button" class="btn primary" data-act="bl-ex">${x.icon('download', 17)}<span>${t('bill.export')}</span></button>`;
+  const del = B.id && x.canDelete?.() ? `<button type="button" class="btn danger-ghost bl-del" data-act="bl-del" title="${x.esc(t('bill.del'))}">${x.icon('trash', 16)}<span>${t('bill.del')}</span></button>` : '';
+  return `${no}${del}<span class="sp"></span>${close}<button type="button" class="btn primary" data-act="bl-ex">${x.icon('download', 17)}<span>${t('bill.export')}</span></button>`;
 }
 function paintFoot() { const f = $('.sheet.bill .sh-actions.foot'); if (f && B) f.innerHTML = footHtml(); }
 /** What is saved: the form as typed; the instalment due dates as shown (the reminders use them), amounts only when typed. */
@@ -565,7 +567,38 @@ function exportReady() {
     return true;
   } catch (e) { x.toast(x.t(e.key || 'bill.badAmount'), 'err'); return false; }
 }
+/* ---------- v5.8.1 delete a saved bill: admin only (Code.gs billDelete), soft delete, the owner restores it in Trash & History.
+   The number is never given again. Used by the saved-bill window and by the bills list (data-* of the row). ---------- */
+let deleting = false;
+export async function deleteBill(info) {   // { id, no, payable (satang), status }
+  const t = x.t, me = B, inWin = !!(me && me.id === info.id), store = x.store();
+  if (deleting || !x.canDelete?.() || !info.id) return;
+  if (inWin && (me.payBusy || me.ex.busy || me.aiBusy != null || me.pickBusy)) return x.toast(t('bill.aiBusy'), 'err');
+  if (inWin) x.onClose(null);   // the confirmation temporarily replaces the bill sheet
+  let amt = '';
+  try { amt = fmt(info.payable || 0); } catch (e) { amt = ''; }
+  const warn = info.status === 'paid' ? 'bill.delPaid' : info.status === 'partial' ? 'bill.delPartial' : '';
+  const q = t('bill.delQ', { no: `<b dir="ltr">${x.esc(info.no)}</b>`, amt: `<b class="amt">${x.esc(amt)}</b>` })
+    + (warn ? `<span class="bl-delwarn">${x.icon('alert', 16)}<span>${t(warn)}</span></span>` : '') + `<span class="bl-delsoft">${x.delTip()}</span>`;
+  const ok = await x.confirm(q, t('bill.del'));
+  if (x.store() !== store) return;
+  if (!ok) { if (inWin && B === me) draw(); return; }
+  deleting = true;
+  x.toast(t('bill.deleting'));
+  try {
+    await store.billDelete(info.id, info.no);
+    if (inWin && B === me) endBill();
+    x.changed?.();
+    if (x.store() === store) x.toast(t('bill.delDone', { no: info.no }));
+  } catch (e) {
+    if (x.store() !== store) return;
+    if (e?.code === 'deleted' || e?.code === 'not_found') { if (inWin && B === me) endBill(); x.changed?.(); x.toast(t('bill.delGone'), 'err'); }
+    else { if (inWin && B === me) draw(); x.toast(t('bill.delErr', { e: e?.message || e?.code || '' }), 'err'); }
+  } finally { deleting = false; }
+}
 const ACTS = {
+  'bl-del'() { if (B?.id) return deleteBill({ id: B.id, no: B.no, payable: B.payable, status: payStatus() }); },
+  'bill-del'(el) { return deleteBill({ id: el.dataset.id, no: el.dataset.no, payable: +el.dataset.amt || 0, status: el.dataset.st }); },
   'bl-pick-open'() { if (B && B.aiBusy == null) pickOpen(); },
   'bl-pick-close'() { if (B?.pick) { B.pick.open = false; paintPick(); } },
   'bl-pick-read'() { return pickRead(); },
