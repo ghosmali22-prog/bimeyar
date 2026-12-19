@@ -11,7 +11,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const HIDDEN_KEYS = new Set(['del', 'legacyHidden', 'parent']);   // technical: the verb already says it
 
 /* ---------- Trash & History ---------- */
-const KIND_ICON = { edit: 'edit', delete: 'trash', restore: 'history', move: 'move', month: 'calendar', plate: 'car', merge: 'move' };
+const KIND_ICON = { edit: 'edit', delete: 'trash', restore: 'history', move: 'move', month: 'calendar', plate: 'car', merge: 'move', create: 'plus' };
 function val(v) {
   const s = v == null ? '' : String(v);
   if (!s) return '—';
@@ -34,15 +34,16 @@ function drawHist() {
   const { t, esc, icon } = x;
   const rows = H.items.map(e => `<div class="hs-row ${e.undone ? 'done' : ''}">
     <span class="hs-ic k-${esc(e.kind)}">${icon(KIND_ICON[e.kind] || 'edit', 16)}</span>
-    <div class="hs-txt"><p>${esc(lineText(e, t, x.fieldLabel))}</p><small>${esc(e.byName || e.by || '')} · ${esc(when(e.at))}${e.undone ? ` · <em>${t('hs.restored')}</em>` : ''}</small></div>
-    ${e.undone ? '' : `<button type="button" class="btn ghost sm" data-act="hs-restore" data-id="${esc(e.id)}">${icon('history', 15)}<span>${t('hs.restore')}</span></button>`}
+    <div class="hs-txt"><p>${esc(lineText(e, t, x.fieldLabel))}</p><small>${e.role === 'staff' ? `<em class="role-chip r-staff">${t('role.staff')}</em> ` : ''}${esc(e.byName || e.by || '')} · ${esc(when(e.at))}${e.undone ? ` · <em>${t('hs.restored')}</em>` : ''}</small></div>
+    ${e.undone || e.extra?.norestore ? '' : `<button type="button" class="btn ghost sm" data-act="hs-restore" data-id="${esc(e.id)}">${icon('history', 15)}<span>${t('hs.restore')}</span></button>`}
   </div>`).join('');
   const box = document.querySelector('#hsList');
   const html = H.loading && !H.items.length ? `<p class="as-tip"><span class="spin sm"></span>${t('team.loading')}</p>`
     : (rows || `<p class="sh-text">${t('hs.none')}</p>`) + (H.more ? `<div class="hs-more"><button type="button" class="btn ghost" data-act="hs-more" ${H.loading ? 'disabled' : ''}>${t('hs.more')}</button></div>` : '');
   if (box) { box.innerHTML = html; return; }
   x.sheet({ title: t('hs.title'), sub: t('hs.sub'), cls: 'wide', body: `<p class="note">${icon('info', 15)}<span>${t('hs.explain')}</span></p>
-    <label class="hs-search">${icon('search', 17)}<input type="search" id="hsQ" placeholder="${t('hs.search')}" value="${esc(H.q)}" autocomplete="off"></label>
+    <div class="hs-bar"><label class="hs-search">${icon('search', 17)}<input type="search" id="hsQ" placeholder="${t('hs.search')}" value="${esc(H.q)}" autocomplete="off"></label>
+    ${x.staffOn?.() ? `<div class="seg hs-who" role="group" aria-label="${esc(t('hs.who'))}">${['', 'staff'].map(r => `<button type="button" data-act="hs-role" data-r="${r}" aria-pressed="${H.role === r}" class="${H.role === r ? 'on' : ''}">${t(r ? 'hs.staffOnly' : 'hs.everyone')}</button>`).join('')}</div>` : ''}</div>
     <div class="hs-list" id="hsList" aria-live="polite">${html}</div>`,
     foot: `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.close')}</button>` });
   x.onClose(() => { H = null; });
@@ -54,7 +55,7 @@ async function load(fresh) {
   const keep = H, before = fresh ? '' : keep.more || '';
   keep.loading = true; if (fresh) keep.items = []; drawHist();
   try {
-    const r = await x.store().histList(keep.q, before);
+    const r = await x.store().histList(keep.q, before, keep.role);
     if (H !== keep) return;
     keep.items = fresh ? r.items : keep.items.concat(r.items); keep.more = r.more || false;   // v5.6.2: the cursor string, not true
   } catch (e) { x.handleError(e); }
@@ -62,7 +63,8 @@ async function load(fresh) {
 }
 export function openHistory() {
   if (!x.owner()) return x.toast(x.t('err.role'), 'err');
-  H = { q: '', items: [], more: false, loading: true }; drawHist(); load(true);
+  H = { q: '', role: '', items: [], more: false, loading: true }; drawHist(); load(true);
+  x.staffSeen?.();   // v6.0: the owner's "new Staff work" badge is cleared once the history is opened
 }
 async function restore(id, pick) {
   const { t, esc } = x, keep = H, e = keep?.items.find(i => i.id === id);
@@ -219,6 +221,12 @@ export function initTrash(ctx) {
   x = ctx;
   return {
     'hs-open'() { return openHistory(); },
+    'hs-role'(el) {
+      if (!H || H.role === el.dataset.r) return;
+      H.role = el.dataset.r;
+      document.querySelectorAll('.hs-who button').forEach(b => { const on = b.dataset.r === H.role; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+      return load(true);
+    },
     'hs-more'() { if (H && !H.loading) return load(false); },
     'hs-restore'(el) { return restore(el.dataset.id); },
     'hs-back'() { if (H) { H.conflict = null; drawHist(); } },

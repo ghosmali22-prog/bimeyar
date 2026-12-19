@@ -29,6 +29,7 @@ import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill } from './billui.js';
 import { initBillSettings } from './billsetui.js';
 import { initTrash, deleteVehicleSheet } from './trash.js';
+import { initBackups, backupChange } from './backupui.js';
 
 /*
  * Layout (v5.0): app shell with the five section tabs (Motor, Non-Motor, พ.ร.บ., Invoices & Receipts, Payment), each
@@ -69,7 +70,10 @@ const byName = (a, b) => a.name.localeCompare(b.name, lang);
 function sortCustomers() { S.customers = sortByNo(S.customers, byName); S.cnos = custNos(S.customers, byName); }
 /** the number shown for a customer everywhere (main list, section pages, search) */
 const cnoText = id => S.cnos?.has(id) ? num(S.cnos.get(id)) : '';
-const canEdit = () => S.role === 'admin' || S.role === 'editor';
+const canEdit = () => S.role === 'admin' || S.role === 'editor' || S.role === 'staff';
+/** v6.0: Staff = editor rights, but no public links, no Edit with AI and no hidden contact fields (Code.gs enforces all) */
+const isStaff = () => S.role === 'staff';
+const staffHidden = k => isStaff() && (S.me?.hide || []).includes(k);
 const isAdmin = () => S.role === 'admin';
 /** v5.6: the script owner (cloud: `me.owner` from the backend; Code.gs enforces it). This device: the only user. */
 const isOwner = () => S.mode === 'cloud' ? !!S.me?.owner && S.role === 'admin' : S.role === 'admin';
@@ -729,6 +733,12 @@ function firstName() {
   try { if (f) localStorage.setItem('by_fname', f); else f = localStorage.getItem('by_fname') || ''; } catch { }
   return f;
 }
+/** v6.0 owner badge: Staff wrote history after the owner last opened Trash & History (on this device) */
+const staffNew = () => { try { return isOwner() && !!S.me?.staffLast && S.me.staffLast > (localStorage.getItem('by_staff_seen') || ''); } catch { return false; } };
+function staffSeen() {
+  try { if (S.me?.staffLast) localStorage.setItem('by_staff_seen', S.me.staffLast); } catch { }
+  $('#hello .staff-new')?.remove();
+}
 const prbRowsNow = () => S.prbDash && S.prbDashStore === S.store ? S.prbDash.rows || [] : [];
 const expNow = () => expiringAll({ renew: S.renew, files: S.files, prbRows: prbRowsNow(), today: isoToday() });
 const KIND_LABEL = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
@@ -741,7 +751,7 @@ function drawCharts() {
   if (hl) {
     const g = greetingOf(new Date().getHours());
     const date = new Intl.DateTimeFormat(dateLoc(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date());
-    hl.innerHTML = `<div><h1>${esc(name ? t('hi.' + g, { x: name }) : t('hi.' + g + '0'))}</h1><p>${esc(date)} · ${esc(n ? t('hi.attn', { n }) : t('hi.attn0'))}</p></div>
+    hl.innerHTML = `<div><h1>${esc(name ? t('hi.' + g, { x: name }) : t('hi.' + g + '0'))}</h1><p>${esc(date)} · ${esc(n ? t('hi.attn', { n }) : t('hi.attn0'))}</p>${staffNew() ? `<button class="staff-new" data-act="hs-open"><i aria-hidden="true"></i>${icon('history', 15)}<span>${t('st.newWork')}</span>${icon('chev', 14)}</button>` : ''}</div>
       <div class="title-actions" data-need="edit"><button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button></div>`;
   }
   const head = (ic, tone, title, sub, subTh) => `<header class="ch-h"><span class="ch-ico ${tone}">${icon(ic, 18)}</span><span class="ch-t"><b>${title}</b><small ${subTh ? 'lang="th"' : ''}>${sub}</small></span><span class="mini-btn" aria-hidden="true">${icon('out', 15)}</span></header>`;
@@ -882,7 +892,7 @@ function infoRows(c, keys) {
     if (!v) return '';
     if (DATE_FIELDS.has(k)) v = fmtDay(v);
     if (k === 'coverage' || k === 'premium') v = baht(+v);
-    const val = k === 'phone' ? `<a href="tel:${esc(c.phone)}" dir="ltr">${esc(v)}</a>` : `<span${['idNo', 'vin', 'engineNo', 'policyNo'].includes(k) ? ' dir="ltr"' : ''}>${esc(v)}</span>`;
+    const val = k === 'phone' ? `<a href="tel:${esc(c.phone)}" dir="ltr">${esc(v)}</a>` : k === 'email' && /^[^\s@]+@[^\s@]+$/.test(v) ? `<a href="mailto:${esc(v)}" dir="ltr">${esc(v)}</a>` : `<span${['idNo', 'vin', 'engineNo', 'policyNo', 'lineId'].includes(k) ? ' dir="ltr"' : ''}>${esc(v)}</span>`;
     return `<div class="irow"><small>${t('cf.' + k)}</small>${val}</div>`;
   }).join('');
 }
@@ -1050,8 +1060,8 @@ function caseMoreSheet() {
     <div class="alist" data-need="edit">
       <button class="as-row" data-act="new-invoice" data-id="${esc(c.id)}"><span class="aico">${icon('invoice', 19)}</span><span><b>${t('inv.create')}</b><small>${esc(c.name)}</small></span>${icon('chev', 16)}</button>
       <button class="as-row" data-act="camera"><span class="aico">${icon('camera', 19)}</span><span><b>${t('btn.camera')}</b><small>${t('cm.camera')}</small></span>${icon('chev', 16)}</button>
-      ${mine.some(aeReadable) ? `<button class="as-row" data-act="ae-cust" data-id="${esc(c.id)}"><span class="aico">${icon('wand', 19)}</span><span><b>${t('ae.cust')}</b><small>${t('cm.ai')}</small></span>${icon('chev', 16)}</button>` : ''}
-      ${lastAib(c.id) ? `<button class="as-row" data-act="ae-undo" data-b="${esc(lastAib(c.id))}"><span class="aico">${icon('history', 19)}</span><span><b>${t('ae.undo')}</b><small>${t('cm.undo')}</small></span>${icon('chev', 16)}</button>` : ''}
+      ${mine.some(aeReadable) && !isStaff() ? `<button class="as-row" data-act="ae-cust" data-id="${esc(c.id)}"><span class="aico">${icon('wand', 19)}</span><span><b>${t('ae.cust')}</b><small>${t('cm.ai')}</small></span>${icon('chev', 16)}</button>` : ''}
+      ${lastAib(c.id) && !isStaff() ? `<button class="as-row" data-act="ae-undo" data-b="${esc(lastAib(c.id))}"><span class="aico">${icon('history', 19)}</span><span><b>${t('ae.undo')}</b><small>${t('cm.undo')}</small></span>${icon('chev', 16)}</button>` : ''}
     </div>${cnoMenu(c)}` });
 }
 /** v5.4 admin rows of the "…" menu: Change number, and Undo when the last change involved this customer */
@@ -1118,7 +1128,7 @@ function caseFile(c, mine) {
   const bills = custBillList(c.id).slice().sort((a, b) => String(b.no).localeCompare(String(a.no)))
     .map(b => ({ id: b.id, bill: true, no: b.no, issue: b.issue, status: b.status || 'unpaid', t: { total: (+b.payable || 0) / 100 } }));
   const invs = bills.concat(S.invoices.filter(i => i.customerId === c.id));
-  const custRows = infoRows(c, FIELD_GROUPS.customer.filter(k => k !== 'name'));
+  const custRows = infoRows(c, CUST_KEYS.filter(k => k !== 'name'));
   const all = vehOf(c), months = [...byMonth(all).keys()];
   const oldFiles = mine.filter(f => !f.vslot && !f.cslot);
   if (S.folderTab && !(S.folderTab === 'old' ? oldFiles.length : months.includes(S.folderTab.slice(2)))) S.folderTab = '';
@@ -1411,7 +1421,7 @@ function secView(id) {
   openViewer({ host, items, index: i,
     load: it => it.src === 'prb' ? store.prbGetBlob(it.id) : store.getBlob(it.id),
     // a full-screen viewer closes first, so a confirmation / link sheet is never hidden under it
-    share: cloudEdit() ? it => { if (!host && it.src === 'prb') closeViewer(); run(() => it.src === 'prb' ? ACT['prb-share']({ dataset: { id: it.id } }) : shareLink(S.files.find(f => f.id === it.id))); } : null,
+    share: cloudEdit() && !isStaff() ? it => { if (!host && it.src === 'prb') closeViewer(); run(() => it.src === 'prb' ? ACT['prb-share']({ dataset: { id: it.id } }) : shareLink(S.files.find(f => f.id === it.id))); } : null,
     canShare: it => it.src === 'prb' ? !!P.data?.rows.some(r => r.id === it.id) : !!S.files.find(f => f.id === it.id),
     details: it => { if (!host) closeViewer(); run(() => it.src === 'prb' ? prbOpen(it.id) : openFile(it.id)); },
     convert: it => downloadAs(it), canConvert: convOk,
@@ -1642,7 +1652,7 @@ const fieldInput = (k, v, { err = '', warn = '', conf = null, note = '', req = f
   else if (k === 'payDays') inp = `<input type="number" ${attrs} value="${val}" placeholder="30" min="1" max="365" step="1" inputmode="numeric">`;
   else if (k === 'address' || k === 'note') inp = `<textarea ${attrs} rows="2" maxlength="${k === 'note' ? 500 : 300}">${val}</textarea>`;
   else {
-    const extra = { phone: 'inputmode="tel" dir="ltr" autocomplete="tel"', idNo: 'inputmode="numeric" dir="ltr"', year: 'inputmode="numeric" maxlength="4"', coverage: 'inputmode="decimal"', carValue: 'inputmode="decimal"', premium: 'inputmode="decimal"', vin: 'dir="ltr" autocapitalize="characters"', engineNo: 'dir="ltr" autocapitalize="characters"', policyNo: 'dir="ltr"', province: 'list="dl-prov"', policyType: 'list="dl-ptype"', name: 'required maxlength="120"', plate: 'maxlength="40"' }[k] || '';
+    const extra = { phone: 'inputmode="tel" dir="ltr" autocomplete="tel"', email: 'type="email" inputmode="email" dir="ltr" maxlength="120"', lineId: 'dir="ltr" maxlength="60"', contact2: 'maxlength="120"', idNo: 'inputmode="numeric" dir="ltr"', year: 'inputmode="numeric" maxlength="4"', coverage: 'inputmode="decimal"', carValue: 'inputmode="decimal"', premium: 'inputmode="decimal"', vin: 'dir="ltr" autocapitalize="characters"', engineNo: 'dir="ltr" autocapitalize="characters"', policyNo: 'dir="ltr"', province: 'list="dl-prov"', policyType: 'list="dl-ptype"', name: 'required maxlength="120"', plate: 'maxlength="40"' }[k] || '';
     inp = `<input ${attrs} ${extra} value="${val}" autocomplete="off">`;
   }
   const level = conf == null ? '' : conf >= 0.85 ? 'hi' : conf >= 0.6 ? 'mid' : 'lo';
@@ -1662,14 +1672,20 @@ function customerSheet(c = {}) {
 function drawCustomerSheet(errors = {}, warnings = {}) {
   const c = CF.v;
   sheet({ title: t(CF.id ? 'c.edit' : 'c.new'), sub: t('c.sub'), cls: 'wide',
-    body: `<form class="form" data-form="customer" id="cform" novalidate>${CF.id ? avatarEditor(CF.id, c) : ''}${fieldset(t('g.customer'), FIELD_GROUPS.customer, c, { errors, warnings })}
-      <fieldset class="fgroup">${fieldInput('note', c.note)}</fieldset>
+    body: `<form class="form" data-form="customer" id="cform" novalidate>${CF.id ? avatarEditor(CF.id, c) : ''}${fieldset(t('g.customer'), formKeys(FIELD_GROUPS.customer), c, { errors, warnings, notes: staffNotes() })}
+      ${formKeys(CONTACT_KEYS).length ? fieldset(t('g.contact'), formKeys(CONTACT_KEYS), c, { errors, warnings, notes: staffNotes() }) : ''}
+      ${formKeys(['note']).length ? `<fieldset class="fgroup">${fieldInput('note', c.note, { note: staffNotes().note })}</fieldset>` : ''}
       ${CF.id ? '' : `<p class="note">${icon('car', 15)}<span>${t('vh.afterCustomer')}</span></p>`}</form>`,
     foot: `${CF.id && isAdmin() ? `<button type="button" class="btn danger-ghost" data-act="del-customer" data-id="${esc(CF.id)}">${icon('trash', 17)}<span>${t('c.delete')}</span></button>` : ''}<span class="sp"></span>
       <button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" type="submit" form="cform">${t('btn.save')}</button>` });
   if (!CF.id) setTimeout(() => $('#cform input[name=name]')?.focus(), 350);
 }
-const CUSTOMER_FORM_KEYS = [...FIELD_GROUPS.customer, 'note'];
+const CONTACT_KEYS = ['email', 'lineId', 'contact2'];
+/** v6.0 Staff: hidden fields are shown only when CREATING a customer (write-only; Code.gs ignores them on an edit) */
+const formKeys = keys => keys.filter(k => !(CF?.id && staffHidden(k)));
+const staffNotes = () => CF?.id || !isStaff() ? {} : Object.fromEntries((S.me?.hide || []).map(k => [k, 'st.writeOnly']));   // v6.0 optional contact fields (not read by the AI)
+const CUST_KEYS = [...FIELD_GROUPS.customer, ...CONTACT_KEYS];
+const CUSTOMER_FORM_KEYS = [...CUST_KEYS, 'note'];
 function readForm(form, keys) {
   const out = {};
   for (const k of keys) { const el = form.elements[k]; if (el) out[k] = el.value.trim(); }
@@ -1698,7 +1714,7 @@ async function saveCustomerForm(form) {
   }
   // only the fields the form shows are sent; the backend merges them into the saved details (old vehicle fields stay)
   const payload = { id: CF.id || undefined, name: v.name };
-  for (const k of CUSTOMER_FORM_KEYS) if (k in v) payload[k] = v[k];
+  for (const k of CUSTOMER_FORM_KEYS) if (k in v && !(CF.id && staffHidden(k))) payload[k] = v[k];
   const isNew = !CF.id;
   const c = await S.store.saveCustomer(payload);
   CF = null; closeSheet(); await reload();
@@ -1727,7 +1743,7 @@ function drawVehicleSheet(errors = {}) {
         ${VF.id ? `<p class="sh-text"><b>${iso(ymFolder(v.ym))}</b></p><p class="muted">${t('vh.monthFixed')}</p>`
           : `<label class="fld"><span class="fl">${t('vh.monthFolder')}</span><input type="month" name="ym" value="${esc(ym)}" data-vf-ym></label><p class="muted">${t('vh.monthHint')}</p>`}</fieldset>
       ${vehCardFields(v)}
-      <fieldset class="fgroup">${fieldInput('note', v.note)}</fieldset>${datalists()}</form>`,
+      ${staffHidden('note') ? '' : `<fieldset class="fgroup">${fieldInput('note', v.note)}</fieldset>`}${datalists()}</form>`,
     foot: `${(VF.id || VF.legacy) && isAdmin() ? `<button type="button" class="btn danger-ghost" data-act="del-vehicle" data-id="${esc(VF.id || VF.v.id)}">${icon('trash', 17)}<span>${t('vh.remove')}</span></button>` : ''}<span class="sp"></span>
       <button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button class="btn primary" type="submit" form="vform">${t('btn.save')}</button>` });
   sheetClose = () => { VF = null; };
@@ -2223,14 +2239,14 @@ async function openFile(id) {
         <label>${t('fl.expiry')}<input type="date" name="expiry" value="${esc(f.expiry || '')}" ${dis}></label>
       </div>
       <div class="two">${ptypeFields(f, dis)}</div>
-      <label>${t('fl.note')}<input name="note" value="${esc(f.note || '')}" maxlength="2000" placeholder="${ro ? '' : t('fl.note.ph')}" ${dis}></label>
+      ${staffHidden('note') ? '' : `<label>${t('fl.note')}<input name="note" value="${esc(f.note || '')}" maxlength="2000" placeholder="${ro ? '' : t('fl.note.ph')}" ${dis}></label>`}
     </form>`}`,
     foot: `${isAdmin() ? `<button type="button" class="icon-btn danger" data-act="del-file" data-id="${esc(f.id)}" title="${t('btn.delete')}">${icon('trash', 17)}</button>` : ''}
       <button type="button" class="icon-btn" data-act="dl-file" title="${t('fl.download')}">${icon('download', 17)}</button>
       ${convOk(f) ? `<button type="button" class="btn ghost sm" data-act="conv-file" data-id="${esc(f.id)}">${icon('download', 16)}<span>${t('cv.title')}</span></button>` : ''}
-      ${canEdit() && !inv && aeReadable(f) ? `<button type="button" class="btn ghost sm" data-act="ae-file" data-id="${esc(f.id)}" title="${t('ae.file')}">${icon('wand', 16)}<span>${t('ae.file')}</span></button>` : ''}
-      ${canEdit() && f.aib ? `<button type="button" class="btn danger-ghost sm" data-act="ae-undo" data-b="${esc(f.aib)}" data-id="${esc(f.id)}">${icon('history', 16)}<span>${t('ae.undo')}</span></button>` : ''}
-      ${S.store.kind === 'cloud' && canEdit() ? `<button type="button" class="btn ghost sm sh-btn" data-act="share-link" title="${t('sh.copy')}" aria-label="${t('sh.copy')}">${icon('link', 16)}<span>${t('sh.copy')}</span></button>
+      ${canEdit() && !isStaff() && !inv && aeReadable(f) ? `<button type="button" class="btn ghost sm" data-act="ae-file" data-id="${esc(f.id)}" title="${t('ae.file')}">${icon('wand', 16)}<span>${t('ae.file')}</span></button>` : ''}
+      ${canEdit() && !isStaff() && f.aib ? `<button type="button" class="btn danger-ghost sm" data-act="ae-undo" data-b="${esc(f.aib)}" data-id="${esc(f.id)}">${icon('history', 16)}<span>${t('ae.undo')}</span></button>` : ''}
+      ${S.store.kind === 'cloud' && canEdit() && !isStaff() ? `<button type="button" class="btn ghost sm sh-btn" data-act="share-link" title="${t('sh.copy')}" aria-label="${t('sh.copy')}">${icon('link', 16)}<span>${t('sh.copy')}</span></button>
       <button type="button" class="btn ghost sm sh-btn" data-act="share-stop" id="shStop" title="${t('sh.stop')}" aria-label="${t('sh.stop')}" ${f.shared ? '' : 'style="display:none"'}>${icon('unlink', 16)}<span>${t('sh.stop')}</span></button>` : ''}
       ${navigator.share ? `<button type="button" class="icon-btn" data-act="share-file" title="${t('fl.share')}">${icon('share', 17)}</button>` : ''}
       <span class="sp"></span>${inv ? '' : `<button class="btn primary" type="submit" form="fform" data-need="edit">${t('fl.saveChanges')}</button>`}` });
@@ -3087,6 +3103,7 @@ function settingsSheet() {
       ${S.store ? card('invoice', t('co.title'), isAdmin() ? t('co.sub') : t('co.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="company">${icon('edit', 17)}<span>${t('co.title')}</span></button>`) : ''}
       ${S.store && canEdit() ? card('receipt', t('bs.title'), isAdmin() ? t('bs.sub') : t('bs.subRo'), `<span class="sp"></span><button class="btn ghost" data-act="bill-settings">${icon('edit', 17)}<span>${t('bs.open')}</span></button>`) : ''}
       ${S.store && isOwner() && (signedIn || !cloud) ? card('history', t('hs.title'), t('hs.card'), `<span class="sp"></span><button class="btn primary" data-act="hs-open">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
+      ${S.store?.backupStatus && isOwner() && cloud && signedIn && S.me?.staff ? card('download', t('bk.title'), t('bk.card'), `<span class="sp"></span><button class="btn ghost" data-act="bk-open">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('car', t('dp.title'), t('dp.card'), `<span class="sp"></span><button class="btn ghost" data-act="dup-open">${icon('search', 17)}<span>${t('rn.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('move', t('mv.title'), t('mv.sub'), `<span class="sp"></span><button class="btn ghost" data-act="move-tool">${icon('move', 17)}<span>${t('mv.open')}</span></button>`) : ''}
       ${S.store && isAdmin() && (signedIn || !cloud) ? card('wand', t('ae.list'), t('ae.listSub'), `<span class="sp"></span><button class="btn ghost" data-act="ae-list">${icon('history', 17)}<span>${t('rn.open')}</span></button>`) : ''}
@@ -3132,7 +3149,11 @@ function drawDevices(sel, list, all) {
 }
 
 /* ---------- team & access (admin) ---------- */
-const roleOpts = sel => ['admin', 'editor', 'viewer'].map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${t('role.' + r)}</option>`).join('');
+/** v6.0: Staff exists only with backend Version 32+ (`me.staff`) or on this device */
+const staffOk = () => !!S.store?.staffHideGet && (S.mode !== 'cloud' || !!S.me?.staff);
+const ROLE_LIST = () => staffOk() ? ['admin', 'editor', 'staff', 'viewer'] : ['admin', 'editor', 'viewer'];
+const HIDE_KEYS = ['phone', 'email', 'lineId', 'contact2', 'idNo', 'address', 'note'];
+const roleOpts = sel => ROLE_LIST().map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${t('role.' + r)}</option>`).join('');
 function teamSheet() {
   sheet({ title: t('team.title'), sub: t('team.sub'), cls: 'wide', body: `
     <form class="team-add" data-form="team-add">
@@ -3140,9 +3161,18 @@ function teamSheet() {
       <select name="role" aria-label="${t('fl.type')}">${roleOpts('editor')}</select>
       <button class="btn primary">${icon('userplus', 18)}<span>${t('team.add')}</span></button>
     </form>
-    <div class="roles">${['admin', 'editor', 'viewer'].map(r => `<span><em class="role-chip r-${r}">${t('role.' + r)}</em>${t('role.' + r + '.d')}</span>`).join('')}</div>
-    <div class="team-list" id="teamList"><p class="as-tip"><span class="spin sm"></span>${t('team.loading')}</p></div>` });
+    <div class="roles">${ROLE_LIST().map(r => `<span><em class="role-chip r-${r}">${t('role.' + r)}</em>${t('role.' + r + '.d')}</span>`).join('')}</div>
+    <div class="team-list" id="teamList"><p class="as-tip"><span class="spin sm"></span>${t('team.loading')}</p></div>
+    ${staffOk() ? `<section class="st-hide" id="stHide" aria-busy="true"><h3 class="dv-h">${t('st.hideT')}</h3><p class="as-tip">${t('st.hideSub')}</p><div class="st-keys" id="stKeys"><span class="spin sm"></span></div></section>` : ''}` });
   run(async () => drawTeam(await S.store.aclList()));
+  if (staffOk()) run(async () => drawStaffHide(await S.store.staffHideGet()));
+}
+/** v6.0: what Staff never receives from the server (ticked = hidden); saved at once, Code.gs whitelists the keys */
+function drawStaffHide(r) {
+  const el = $('#stKeys'); if (!el) return;
+  const hide = new Set(r?.hide || []);
+  el.innerHTML = HIDE_KEYS.map(k => `<label class="st-key"><input type="checkbox" data-st-hide="${k}" ${hide.has(k) ? 'checked' : ''}><span>${t('cf.' + k)}</span>${icon(hide.has(k) ? 'lock' : 'eye', 14)}</label>`).join('');
+  $('#stHide')?.removeAttribute('aria-busy');
 }
 function drawTeam(list) {
   const el = $('#teamList'); if (!el) return;
@@ -3497,7 +3527,7 @@ function prbPreviewHtml(blob, el) {
 async function prbOpen(id) {
   const row = P.data.rows.find(r => r.id === id); if (!row) return;
   const ins = P.data.insured.find(i => i.id === row.insuredId);
-  sheet({ title: esc(row.name), sub: esc(ins?.name || ''), cls: 'xwide', body: `${prbTable([row])}<dl class="prb-facts">${PRB_FIELDS.filter(k => row[k]).map(k => `<div><dt>${t('prb.' + k)}</dt><dd>${esc(PRB_DATES.has(k) ? fmtDay(row[k]) : row[k])}</dd></div>`).join('')}</dl><div id="prbFilePreview"><span class="spin sm"></span></div>`, foot: `${prbButton('prb-download', 'fl.download', id)}${convOk({ id, name: row.fileName || row.name, mime: row.mime }) ? prbButton('prb-conv', 'cv.title', id) : ''}${prbButton('prb-send', 'fl.share', id)}${canEdit() ? `${prbButton('prb-edit', 'prb.edit', id)}${S.mode === 'cloud' ? prbButton(row.shared ? 'prb-unshare' : 'prb-share', row.shared ? 'prb.unshare' : 'prb.share', id) : ''}${isAdmin() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` : ''}` });
+  sheet({ title: esc(row.name), sub: esc(ins?.name || ''), cls: 'xwide', body: `${prbTable([row])}<dl class="prb-facts">${PRB_FIELDS.filter(k => row[k]).map(k => `<div><dt>${t('prb.' + k)}</dt><dd>${esc(PRB_DATES.has(k) ? fmtDay(row[k]) : row[k])}</dd></div>`).join('')}</dl><div id="prbFilePreview"><span class="spin sm"></span></div>`, foot: `${prbButton('prb-download', 'fl.download', id)}${convOk({ id, name: row.fileName || row.name, mime: row.mime }) ? prbButton('prb-conv', 'cv.title', id) : ''}${prbButton('prb-send', 'fl.share', id)}${canEdit() ? `${prbButton('prb-edit', 'prb.edit', id)}${S.mode === 'cloud' && (row.shared || !isStaff()) ? prbButton(row.shared ? 'prb-unshare' : 'prb-share', row.shared ? 'prb.unshare' : 'prb.share', id) : ''}${isAdmin() ? prbButton('prb-delete', 'btn.delete', id, 'danger') : ''}` : ''}` });
   const target = $('#prbFilePreview'), store = S.store;
   const blob = await store.prbGetBlob(id);
   if (target.isConnected && store === S.store) prbPreviewHtml(blob, target);
@@ -3529,8 +3559,11 @@ async function prbDownload(id, share = false) {
   if (share) await shareBlob(blob, row.fileName || row.name); else download(blob, row.fileName || row.name);
 }
 
+const fieldLabel = k => { const s = t('cf.' + k); return s === 'cf.' + k ? k : s; };
 /* ================= actions ================= */
 const EDIT_ACTS = new Set(['ae-file', 'ae-cust', 'ae-save', 'ae-undo', 'smart', 'veh-add', 'veh-edit', 'del-vehicle', 'mv-slot', 'share-link', 'share-stop', 'upload', 'camera', 'add-file', 'do-upload', 'up-more', 'new-customer', 'edit-customer', 'del-file', 'del-customer', 'as-new', 'ai-new', 'up-ai-retry', 'new-invoice', 'inv-paid', 'dup-update', 'dup-apply', 'dup-create', 'pick-customer', 'add']);
+/** v6.0: buttons a Staff user never gets (public links, Edit with AI); Code.gs refuses them too (STAFF_DENY) */
+const STAFF_NO = new Set(['ae-file', 'ae-cust', 'ae-save', 'ae-undo', 'share-link', 'prb-share']);
 const ACT = {
   'prb-save-all': () => prbSaveAll(),
   'prb-accept'(el) {
@@ -3920,9 +3953,10 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
     return r.id;
   },
   }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
-    owner: isOwner, admin: isAdmin, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
+    owner: isOwner, admin: isAdmin, staffOn: staffOk, staffSeen, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
-    slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel: k => { const s = t('cf.' + k); return s === 'cf.' + k ? k : s; } }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
+    slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel }), initBackups({ t, esc, icon, sheet, toast, confirm: confirmBox, onClose: f => { sheetClose = f; },
+    store: () => S.store, owner: isOwner, fmtDay, handleError, reload: () => reload(), fieldLabel }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
 
 /* ================= events ================= */
 document.addEventListener('click', e => {
@@ -3931,6 +3965,7 @@ document.addEventListener('click', e => {
   const act = el.dataset.act, fn = ACT[act];
   if (!fn) return;
   if (EDIT_ACTS.has(act) && !canEdit()) return toast(t('err.role'), 'err');
+  if (STAFF_NO.has(act) && isStaff()) return toast(t('err.role'), 'err');
   run(() => fn(el, e));
 });
 
@@ -3992,7 +4027,7 @@ document.addEventListener('submit', e => {
       else if (kind === 'file') {
         const d = Object.fromEntries(new FormData(form));
         const f = S.files.find(x => x.id === form.dataset.id);
-        const r = await S.store.updateFile({ ...f, name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: d.note.trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' });
+        const r = await S.store.updateFile({ ...f, name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: (d.note ?? f.note ?? '').trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' });
         // a backend before Version 21 saves the rest but not the insurance type: say so instead of "Saved"
         const lost = (d.ptype || d.nmtype || f.ptype || f.nmtype) && r && typeof r === 'object' && !('ptype' in r);
         closeSheet(); await reload(); toast(t(lost ? 'fl.tagsOld' : 't.saved'), lost ? 'err' : '');
@@ -4031,6 +4066,10 @@ document.addEventListener('input', e => {
     S.sec[kind].q = el.value; clearTimeout(qT); qT = setTimeout(() => drawSection(false), 120); return;
   }
   if (el.id === 'langSel') changeLang(el.value);
+  else if (el.dataset.stHide) {
+    const hide = [...document.querySelectorAll('[data-st-hide]')].filter(x => x.checked).map(x => x.dataset.stHide);
+    run(async () => { drawStaffHide(await S.store.staffHideSave(hide)); toast(t('st.saved')); });
+  }
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
     S.filters[el.dataset.f] = el.value;
@@ -4073,6 +4112,7 @@ document.addEventListener('input', e => {
 });
 // checkboxes fire "change" (not always "input") in older Safari
 document.addEventListener('change', e => {
+  if (backupChange(e.target)) return;   // v6.0 backup preview ticks
   if (e.target.dataset?.gk) { saveLookSoon(); return; }   // v5.1.3: a glass slider is saved when it is released
   if (e.target.matches?.('input[data-bg-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => bgUpload(f)); return; }
   if (e.target.matches?.('input[data-av-file]')) { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(() => avatarUpload(e.target.dataset.id, f)); return; }

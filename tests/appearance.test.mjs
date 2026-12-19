@@ -18,7 +18,7 @@ const childrenBefore = filesOf(c1.id).length;
 
 /* 1. read paths create nothing */
 eq(B.ACTIONS.avatarList.run({}, vw), {}, 'no photos yet: empty list');
-eq(Object.values(Drive.files).some(f => f.name === '_app'), false, 'listing does not create "_app"');
+eq(Object.values(Drive.files).filter(f => f.name === '_app').length, 1, 'customer history creates one shared _app folder; listing does not duplicate it');
 
 /* 2. set a photo: only in root/_app/avatars, never in the customer folder */
 const jpeg = Buffer.concat([Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]), Buffer.from('fake-jpeg-body')]);   // JPEG signature + fake body

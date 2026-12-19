@@ -9,7 +9,7 @@ import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 import { noOf } from './custno.js';
 import { diffChanges, restoreChanges, historyPage } from './history.js';
 
-const CUSTOMER_FIELDS = ['name', 'phone', 'plate', 'car', 'nameEn', 'idNo', 'address', 'dob', 'brand', 'model', 'year', 'color', 'province', 'vin', 'engineNo',
+const CUSTOMER_FIELDS = ['name', 'phone', 'email', 'lineId', 'contact2', 'plate', 'car', 'nameEn', 'idNo', 'address', 'dob', 'brand', 'model', 'year', 'color', 'province', 'vin', 'engineNo',
   'insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'policyStart', 'policyExpiry', 'note', 'nick', 'contractDate'];
 const HISTORY_STORES = { customer: 'customers', vehicle: 'vehicles', file: 'files', legacy: 'customers' };
 const fileParent = f => JSON.stringify([f.customerId || '', f.vehicleId || '', f.vslot || '', f.folder || '', f.cslot || '']);
@@ -43,7 +43,7 @@ export class LocalStore {
     lock.tail = pending.catch(() => {});
     return pending;
   }
-  me = { email: 'demo', name: 'Demo', role: 'admin', owner: true };
+  me = { email: 'demo', name: 'Demo', role: 'admin', owner: true, staff: 1 };
   async _assert(type, id) {
     const f = await this._historyGet(type, id);
     if (!f) throw this._billError('not_found');
@@ -106,7 +106,14 @@ export class LocalStore {
     Object.assign(f, { del: '1', delAt: h.at, delH: h.id });
     await this._historyPut(type, f); this._historyAppend(h); return true;
   }
-  async histList(q = '', before = '') { return historyPage(this._historyRead(), q, before); }
+  async histList(q = '', before = '', role = '') { const page = historyPage(this._historyRead(), q, before); if (role) page.items = page.items.filter(h => h.role === role); return page; }
+  async staffHideGet() { return { hide: [], keys: ['phone','email','lineId','contact2','idNo','address','note'] }; }
+  async staffHideSave(hide) { return { hide: [], keys: ['phone','email','lineId','contact2','idNo','address','note'] }; }
+  async backupStatus() { return { on: false, last: null, list: [] }; }
+  async backupSet(on) { return { on: false, last: null, list: [] }; }
+  async backupNow() { return { on: false, last: null, list: [] }; }
+  async backupPreview() { return { items: [], missing: [], more: false }; }
+  async backupRestore() { return { restored: 0, conflicts: [] }; }
   async histRestore(id, pick = {}) {
     const entry = this._historyRead().find(h => h.id === id);
     if (!entry) throw this._billError('not_found');

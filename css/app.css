@@ -509,6 +509,7 @@ body.gated .tabbar, body.gated .nav, body.gated .pills, body.gated .tools [data-
 .role-chip { font-style: normal; font-size: 11px; font-weight: 700; padding: 2px 10px; border-radius: var(--r-pill); background: var(--acc-soft); color: var(--acc-text); white-space: nowrap; }
 .role-chip.r-editor { background: var(--ok-soft); color: var(--ok-ink); }
 .role-chip.r-viewer { background: var(--s2); color: var(--ink-2); }
+.role-chip.r-staff { background: var(--warn-soft); color: var(--warn-ink); }
 .spin { width: 30px; height: 30px; border-radius: 50%; border: 3px solid rgba(var(--acc-rgb), .2); border-top-color: var(--acc); animation: spin .8s linear infinite; }
 .spin.sm { width: 16px; height: 16px; border-width: 2px; display: inline-block; vertical-align: -3px; margin-inline-end: 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -766,6 +767,15 @@ input[type=checkbox], input[type=radio] { accent-color: var(--acc); }
 .team-add select { width: auto; }
 .roles { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 2px 6px; font-size: 12px; color: var(--ink-2); }
 .roles span { display: inline-flex; gap: 6px; align-items: center; }
+/* v6.0 Team & access: fields Staff never receives (ticked = hidden) */
+.st-hide { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.st-keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.st-key { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: var(--r-pill); background: var(--s1); border: 1px solid var(--line); cursor: pointer; font-size: 14px; }
+.st-key input { width: 18px; height: 18px; margin: 0; accent-color: var(--acc); }
+.st-key svg { color: var(--ink-3); }
+.st-key:has(input:checked) { background: var(--warn-soft); border-color: var(--warn-line); }
+.st-key:has(input:checked) svg { color: var(--warn-ink); }
+.st-key:focus-within { outline: 2px solid var(--acc-line); outline-offset: 2px; }
 .team-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; min-height: 80px; }
 .team-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 20px; background: var(--s1); border: 1px solid var(--line); animation: rise var(--t-slow) var(--out) both; animation-delay: calc(var(--i) * 35ms); }
 .team-row .ava { width: 36px; height: 36px; }
@@ -1662,6 +1672,15 @@ html[data-fs=s] #ask-root { zoom: .92; } html[data-fs=l] #ask-root { zoom: 1.1; 
 .hs-ic { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--s2); color: var(--ink-2); }
 .hs-ic.k-delete { background: var(--bad-soft); color: var(--bad-ink); }
 .hs-ic.k-restore { background: var(--ok-soft); color: var(--ok-ink); }
+.staff-new { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 10px; padding: 0 14px; border-radius: var(--r-pill); background: var(--warn-soft); color: var(--warn-ink); border: 1px solid var(--warn-line); font-weight: 600; font-size: 13.5px; }
+.staff-new i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 3px rgba(255, 159, 10, .25); }
+.staff-new:hover { filter: brightness(1.08); }
+[dir=rtl] .staff-new > svg:last-child { transform: scaleX(-1); }
+.hs-ic.k-create { background: var(--ok-soft); color: var(--ok-ink); }
+.hs-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.hs-bar .hs-search { flex: 1 1 240px; }
+.hs-who button { min-height: 44px; }
+.hs-txt .role-chip { padding: 1px 8px; font-size: 10.5px; vertical-align: 1px; }
 .hs-ic.k-edit, .hs-ic.k-plate { background: rgba(var(--acc-rgb), .16); color: var(--acc-text); }
 .hs-txt { min-width: 0; }
 .hs-txt p { font-size: 14px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
@@ -1767,4 +1786,30 @@ html[dir=rtl] .cv-q { padding: 4px 12px 4px 4px; }
 @media (prefers-reduced-motion: reduce) {
   .cv, .cv-layer.out .cv { transform: none !important; transition: opacity 150ms; }
   .cv-bar.indef i { animation-duration: 3s; }
+}
+
+/* ==== v6.0 Backup (owner): list + preview of differences ==== */
+.bk-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; }
+.bk-head .dv-h { margin: 0; }
+.bk-auto .seg { max-width: 320px; }
+.bk-tools { display: flex; gap: 8px; margin: 10px 0 8px; }
+.bk-list { display: grid; gap: 8px; }
+.bk-diff { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 56px; padding: 10px 14px; border-radius: var(--r-md); background: var(--s1); border: 1px solid var(--line); cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }
+.bk-diff input { width: 20px; height: 20px; margin: 0; accent-color: var(--acc); }
+.bk-diff.on { background: rgba(var(--acc-rgb), .1); border-color: var(--acc-line); }
+.bk-diff:focus-within { outline: 2px solid var(--acc-line); outline-offset: 2px; }
+.bk-txt { display: grid; gap: 2px; min-width: 0; }
+.bk-txt b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bk-txt small { color: var(--ink-2); font-size: 12px; }
+.bk-vals { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.bk-vals svg { color: var(--ink-3); flex: none; }
+[dir=rtl] .bk-vals svg { transform: scaleX(-1); }
+.bk-now { color: var(--ink-2); text-decoration: line-through; text-decoration-color: var(--ink-3); overflow-wrap: anywhere; }
+.bk-then { color: var(--ok-ink); font-weight: 600; overflow-wrap: anywhere; }
+.bk-missing { margin-top: 12px; font-size: 13px; color: var(--ink-2); }
+.bk-missing summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+.bk-missing ul { margin: 4px 0 0; padding-inline-start: 20px; }
+@media (max-width: 600px) {
+  .bk-diff { grid-template-columns: auto minmax(0, 1fr); }
+  .bk-diff .role-chip { grid-column: 2; justify-self: start; }
 }

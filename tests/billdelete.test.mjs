@@ -64,7 +64,7 @@ const related = (Drive, r) => Object.values(Drive.files).filter(f => f.id === r.
   throws(() => run('billStatus', { id: r.id, paid: { main: '2026-12-01' } }), 'deleted');
   throws(() => run('billSave', { id: r.id, reqId: 'x_retry_1', view: 'main', name: 't', pdf: '', bill: B.billRead(other.id) }), 'deleted');
   throws(() => run('billDelete', { id: r.id }), 'deleted');
-  const hist = run('histList').items.filter(h => h.type === 'bill');
+  const hist = run('histList').items.filter(h => h.type === 'bill' && h.kind === 'delete');
   eq(hist.length, 1);
   eq([hist[0].kind, hist[0].target.label, hist[0].target.cid, hist[0].extra.ops.length], ['delete', r.no, c.id, 3]);
   Drive.Files.update = update;

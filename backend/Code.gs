@@ -51,8 +51,11 @@ const ROOT_NAME = 'Bimeyar';
 const FOLDER = 'application/vnd.google-apps.folder';
 const FIELDS = 'id,name,mimeType,size,createdTime,parents,appProperties,description';
 const MAX_BYTES = 25 * 1024 * 1024;
-const ROLES = ['admin', 'editor', 'viewer'];
-const RANK = { viewer: 1, editor: 2, admin: 3 };
+const ROLES = ['admin', 'editor', 'staff', 'viewer'];
+const RANK = { viewer: 1, staff: 2, editor: 2, admin: 3 };
+const STAFF_DENY = new Set(['shareFile', 'prbShare', 'aiEditApply', 'aiEditUndo']);
+const HIDE_KEYS = ['phone', 'email', 'lineId', 'contact2', 'idNo', 'address', 'note'];
+const STAFF_HIDE_DEFAULT = ['phone', 'email', 'lineId', 'contact2', 'idNo'];
 /** Device sessions (v3.3): 30 days, 5 devices per person, 5 wrong passwords, "last used" written at most every 10 min.
  *  v4.8: sliding renewal: every use moves the expiry to 30 days after that use, at most 180 days after creation. */
 const DS_KEY = 'DEVICE_SESSIONS';
@@ -158,6 +161,7 @@ const CFIELDS = {
   brand: 40, model: 60, year: 4, color: 30, province: 60, vin: 40, engineNo: 40,
   insurer: 80, policyNo: 60, policyType: 60, coverage: 20, premium: 20,
   policyStart: 'date', policyExpiry: 'date', note: 500,
+  email: 120, lineId: 60, contact2: 120,
   nick: 40, contractDate: 'date',                                       // v3.2: nickname for file names, contract date (วันทำสัญญาประกันภัย)
 };
 
@@ -165,6 +169,206 @@ const CFIELDS = {
 
 function doGet() {
   return json({ ok: true, app: 'bimeyar', hint: 'POST only' });
+}
+
+/* v6.0 records-only daily backup. File bytes, credentials and per-user preferences never enter this snapshot. */
+function backupDir(create) {
+  const root = rootId(), app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'backups', 'backups', create) : '';
+}
+function backupItems() {
+  liveReset();
+  const root = rootId();
+  const folders = liveIndex();
+  const cidMemo = {};
+  function customerOf(folderId) {
+    if (!folderId) return '';
+    if (Object.prototype.hasOwnProperty.call(cidMemo, folderId)) return cidMemo[folderId];
+    const seen = new Set();
+    const path = [];
+    let id = folderId;
+    let cid = '';
+    while (id && !seen.has(id)) {
+      if (Object.prototype.hasOwnProperty.call(cidMemo, id)) {
+        cid = cidMemo[id];
+        break;
+      }
+      seen.add(id);
+      path.push(id);
+      const folder = folders[id];
+      if (!folder) break;
+      if (tagOf(folder, 'bimeyar') === 'item' && (folder.parents || []).includes(root)) {
+        cid = folder.id;
+        break;
+      }
+      const pid = (folder.parents || [])[0] || '';
+      if (pid === root) break;
+      id = pid;
+    }
+    path.forEach(p => { cidMemo[p] = cid; });
+    return cid;
+  }
+
+  const items = [];
+  const all = listAll(tagQuery('item'), true);
+  const customers = all.filter(f => f.mimeType === FOLDER && (f.parents || []).includes(root));
+  customers.forEach(f => items.push({
+    type: 'customer', id: f.id, cid: f.id, name: f.name, json: parseObj(f.description), del: tagOf(f, 'del') || '',
+  }));
+
+  const vehicles = listAll(tagQuery('vehicle'), true);
+  vehicles.forEach(f => {
+    if (f.mimeType !== FOLDER) return;
+    const cid = customerOf((f.parents || [])[0]);
+    if (!cid) return;
+    items.push({
+      type: 'vehicle', id: f.id, cid, json: parseObj(f.description), del: tagOf(f, 'del') || '',
+    });
+  });
+
+  all.filter(f => f.mimeType !== FOLDER && (f.parents || []).length).forEach(f => {
+    const cid = customerOf(f.parents[0]);
+    if (!cid) return;
+    items.push({
+      type: 'file',
+      id: f.id,
+      cid,
+      name: f.name,
+      props: Object.fromEntries(['type', 'expiry', 'ptype', 'nmtype', 'kind', 'status', 'invNo', 'del'].filter(k => tagOf(f, k)).map(k => [k, tagOf(f, k)])),
+      description: f.description || '',
+      del: tagOf(f, 'del') || '',
+    });
+  });
+
+  const dir = billSetDir(false, root);
+  if (dir) listAll("'" + dir + "' in parents and " + tagQuery('bill'), true).forEach(f => {
+    try {
+      items.push({
+        type: 'bill',
+        id: f.id,
+        cid: tagOf(f, 'cid'),
+        json: JSON.parse(DriveApp.getFileById(f.id).getBlob().getDataAsString('UTF-8')),
+        del: tagOf(f, 'del') || '',
+      });
+    } catch (e) { }
+  });
+
+  const pr = prbRoot(false);
+  if (pr) {
+    listAll("'" + pr + "' in parents and " + tagQuery('prbins'), true).forEach(f => items.push({
+      type: 'prbins', id: f.id, name: f.name, json: parseObj(f.description), del: tagOf(f, 'del') || '',
+    }));
+    listAll(tagQuery('prb'), true).filter(f => f.mimeType !== FOLDER).forEach(f => items.push({
+      type: 'prb', id: f.id, cid: (f.parents || [])[0], json: parseObj(f.description), del: tagOf(f, 'del') || '',
+    }));
+  }
+
+  const setFile = billSetFile(dir);
+  if (setFile) items.push({ type: 'billsettings', id: setFile.id, json: billSetRead(setFile) });
+  items.push({ type: 'acl', id: 'ACL', json: aclGet() });
+  const p = PropertiesService.getScriptProperties(), seq = {};
+  ['CNO_SEQ', 'INV_SEQ', 'BL_SEQ', 'PRB_SEQ'].forEach(k => { if (p.getProperty(k) != null) seq[k] = p.getProperty(k); });
+  items.push({ type: 'counters', id: 'sequences', json: seq });
+  return items;
+}
+function backupFileList(dir) {
+  return dir
+    ? listAll("'" + dir + "' in parents and " + tagQuery('backup'), true)
+      .filter(f => f.mimeType !== FOLDER)
+      .sort((a, b) => String(b.appProperties.day).localeCompare(String(a.appProperties.day)))
+    : [];
+}
+function backupMeta(f) {
+  return {
+    id: f.id,
+    day: tagOf(f, 'day'),
+    at: tagOf(f, 'at') || f.createdTime || '',
+    size: +f.size || 0,
+  };
+}
+function backupTrash(id, dir) {
+  let f; try { f=Drive.Files.get(id,{fields:'id,mimeType,parents,appProperties'}); } catch(e) { return false; }
+  if (!dir || tagOf(f,'bimeyar')!=='backup' || f.mimeType===FOLDER || (f.parents||[]).length!==1 || f.parents[0]!==dir) return false;
+  try { Drive.Files.update({ trashed: true }, id); } catch (e) { return false; } return true;
+}
+function backupRun() {
+  return withLock(() => {
+    const dir = backupDir(true);
+    const day = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+    const files = backupFileList(dir);
+    const old = files.find(f => tagOf(f, 'day') === day);
+    const at = new Date().toISOString();
+    const content = { v: 1, at, items: backupItems() };
+    const blob = Utilities.newBlob(JSON.stringify(content), 'application/json', 'backup-' + day + '.json');
+    const appProperties = { bimeyar: 'backup', day, at };
+    const f = old
+      ? Drive.Files.update({ name: 'backup-' + day + '.json', appProperties }, old.id, blob, { fields: FIELDS })
+      : Drive.Files.create({ name: 'backup-' + day + '.json', mimeType: 'application/json', parents: [dir], appProperties }, blob, { fields: FIELDS });
+    const newest = backupFileList(dir);
+    newest.slice(30).forEach(x => backupTrash(x.id, dir));
+    return backupMeta(f);
+  });
+}
+function dailyBackup() { return backupRun(); }
+function backupStatus() {
+  const dir = backupDir(false);
+  const list = backupFileList(dir).map(backupMeta);
+  const triggers = typeof ScriptApp !== 'undefined' ? ScriptApp.getProjectTriggers() : [];
+  return { on: triggers.some(t => t.getHandlerFunction() === 'dailyBackup'), last: list[0] || null, list };
+}
+function backupSet(on) {
+  if (typeof ScriptApp==='undefined') throw err('server','Triggers unavailable');
+  ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='dailyBackup').forEach(t=>ScriptApp.deleteTrigger(t));
+  if (on) ScriptApp.newTrigger('dailyBackup').timeBased().everyDays(1).atHour(3).inTimezone('Asia/Bangkok').create();
+  return backupStatus();
+}
+function backupRead(id) {
+  const dir=backupDir(false), f=Drive.Files.get(String(id||''),{fields:FIELDS+',trashed'});
+  if (!dir || f.trashed || tagOf(f,'bimeyar')!=='backup' || (f.parents||[]).length!==1 || f.parents[0]!==dir) throw err('not_found','Backup not found');
+  const o=JSON.parse(DriveApp.getFileById(f.id).getBlob().getDataAsString('UTF-8'));
+  if (!o || o.v!==1 || !Array.isArray(o.items)) throw err('bad_data','Backup is unreadable'); return o;
+}
+function backupFields(item) {
+  if (item.type==='customer') return ['name',...Object.keys(CFIELDS),'del'];
+  if (item.type==='vehicle') return [...Object.keys(VFIELDS),'del'];
+  if (item.type==='file') return ['name','type','expiry','note','ptype','nmtype','del'];
+  if (item.type==='prbins' || item.type==='prb') return [...Object.keys(item.json||{}),'del'];
+  return [];
+}
+function backupValue(item, field) {
+  if (field==='del') return item.del||'';
+  if (field==='name') return item.name||'';
+  if (item.type==='file') return field==='note' ? descSplit(item.description).note : (item.props||{})[field]||'';
+  return (item.json||{})[field] == null ? '' : (item.json||{})[field];
+}
+function backupNowItems() { return backupItems(); }
+function backupPreview(id,cursor) {
+  const then=backupRead(id).items, now=backupNowItems(), idx=new Map(now.map(x=>[x.type+':'+x.id,x])), rows=[];
+  then.forEach(old=>{ const cur=idx.get(old.type+':'+old.id); if(!cur){rows.push({key:old.type+':'+old.id+':missing',type:old.type,id:old.id,cid:old.cid||'',label:old.name||old.json?.name||old.id,field:'missing',now:'',then:true});return;}
+    backupFields(old).forEach(field=>{const a=backupValue(cur,field),b=backupValue(old,field); if(JSON.stringify(a)!==JSON.stringify(b)) rows.push({key:old.type+':'+old.id+':'+field,type:old.type,id:old.id,cid:old.cid||cur.cid||'',label:old.name||cur.name||old.json?.name||old.id,field,now:a,then:b,...(field==='plate'?{flag:'plate_change'}:{})});});
+  });
+  const off=Math.max(0,+cursor||0), page=rows.slice(off,off+200); return {items:page,missing:page.filter(x=>x.field==='missing'),more:off+200<rows.length?String(off+200):false};
+}
+function backupRestore(req,user) {
+  return withLock(()=>{
+    const data=backupRead(req.id), selected=new Set(Array.isArray(req.keys)?req.keys:[]), current=backupNowItems(), currentMap=new Map(current.map(x=>[x.type+':'+x.id,x])), backupMap=new Map(data.items.map(x=>[x.type+':'+x.id,x])), conflicts=[], ops=[];
+    selected.forEach(key=>{const parts=key.split(':'),type=parts.shift(),id=parts.shift(),field=parts.join(':'),old=backupMap.get(type+':'+id),cur=currentMap.get(type+':'+id); if(!old||!cur||!backupFields(old).includes(field))return;
+      const now=backupValue(cur,field), expected=req.now&&Object.prototype.hasOwnProperty.call(req.now,key)?req.now[key]:undefined;
+      if(expected===undefined||JSON.stringify(now)!==JSON.stringify(expected)){conflicts.push({key,now,then:backupValue(old,field)});return;}
+      const value=backupValue(old,field); if(JSON.stringify(now)===JSON.stringify(value))return;
+      let change;
+      if(field==='del') change={k:'del',old:now,new:value};
+      else if(type==='file') change={k:field,old:now,new:value};
+      else change={k:field,old:now,new:value};
+      const opType=type==='prbins'?'prbins':type==='bill'?'bill':type;
+      ops.push({type:opType,id,cid:old.cid||cur.cid||'',changes:[change]});
+    });
+    if(conflicts.length)return {conflicts};
+    if(!ops.length)return {restored:0,conflicts:[]};
+    const h=histEntry('restore','backup',{id:req.id,cid:'',label:'Backup '+tagOf(Drive.Files.get(req.id),'day')},[],{ops},user);
+    histAppend(h,true); ops.forEach(op=>histApply(op,op.changes,h.id));
+    return {id:h.id,restored:ops.length,conflicts:[]};
+  });
 }
 
 let historyUser = null;
@@ -184,13 +388,18 @@ function doPost(e) {
     return fail('forbidden', 'No access', { email: user.email });
   }
 
+  if (!RANK[role]) return fail('forbidden', 'No access', { email: user.email });   // v6.0: an unknown role never passes a rank check
   const fn = ACTIONS[req.action];
   if (!fn) return fail('bad_request', 'Unknown action');
   if (fn.need === 'owner' ? user.email !== ownerEmail() : RANK[role] < RANK[fn.need]) return fail('role', 'Not allowed for role ' + role);
+  if (role === 'staff' && STAFF_DENY.has(req.action)) return fail('role', 'Not allowed for role ' + role);
 
   try {
+    user.role = role;
     historyUser = user;
-    return json({ ok: true, data: fn.run(req, user, role) });
+    let data = fn.run(req, user, role);
+    if (role === 'staff' && !['me', 'billSettingsGet', 'getSettings', 'listMySessions', 'prefsGet'].includes(req.action)) data = staffRedact(req.action, data, staffHide());
+    return json({ ok: true, data });
   } catch (err) {
     console.error(req.action, err && err.stack || err);
     return fail(err.code || 'server', String(err.message || err), err.extra);
@@ -200,6 +409,13 @@ function doPost(e) {
 /* ============================ actions ============================ */
 
 const ACTIONS = {
+  staffHideGet: { need: 'admin', run: () => ({ hide: staffHide(), keys: HIDE_KEYS }) },
+  staffHideSave: { need: 'admin', run: req => ({ hide: staffHideSave(req.hide), keys: HIDE_KEYS }) },
+  backupStatus: { need: 'owner', run: () => backupStatus() },
+  backupSet: { need: 'owner', run: req => backupSet(req.on) },
+  backupNow: { need: 'owner', run: () => backupRun() },
+  backupPreview: { need: 'owner', run: req => backupPreview(req.id, req.cursor) },
+  backupRestore: { need: 'owner', run: (req, user) => backupRestore(req, user) },
   histList: { need: 'owner', run: req => histList(req) },
   histRestore: { need: 'owner', run: (req, user) => histRestore(req, user) },
   vehMerge: { need: 'admin', run: (req, user) => vehMerge(req, user) },
@@ -208,7 +424,9 @@ const ACTIONS = {
   prbUpload: { need: 'editor', run: (req, user) => prbUpload(req, user) },
   prbUpdate: { need: 'editor', run: (req, user) => withLock(() => {
     const f = prbAssertFile(req.id, 'prb');
-    const row = Object.assign({}, parseObj(f.description), prbFields(req.row || {}));
+    const patch = Object.assign({}, req.row || {});
+    if (roleOf(user.email) === 'staff') staffHide().forEach(k => delete patch[k]);
+    const row = Object.assign({}, parseObj(f.description), prbFields(patch));
     prbDuplicate(row, f.id);
     const out = prbToRow(Drive.Files.update({ description: JSON.stringify(row), appProperties: prbRowProps(row) }, f.id, null, { fields: FIELDS }));
     histEdit('prb', f.id, '', f.name, parseObj(f.description), row, Object.keys(PRB_FIELDS), user);
@@ -241,7 +459,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -337,7 +555,8 @@ const ACTIONS = {
   saveCustomer: {
     need: 'editor',
     run: (req, user) => {
-      const c = req.customer || {};
+      const c = Object.assign({}, req.customer || {});
+      if (roleOf(user.email) === 'staff' && c.id) staffHide().forEach(k => delete c[k]);
       const name = clean(c.name, 120);
       if (!name) throw err('bad_request', 'Name is required');
       // Merge: fields not sent by the client keep their old value; unknown old keys (incl. the v5.4 number `no`) are kept.
@@ -380,6 +599,7 @@ const ACTIONS = {
       });
       const out = toCustomer(f);
       out.folders = {};   // v4: folders are made per vehicle (saveVehicle), not the 4 old v3 folders
+      histRecord('create', 'customer', { id: out.id, cid: out.id, label: out.name }, [], { ops: [{ type: 'customer', id: out.id, cid: out.id, changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
       return out;
     },
   },
@@ -395,7 +615,9 @@ const ACTIONS = {
     need: 'editor',
     run: (req, user) => withLock(() => {
       const v = req.vehicle || {};
-      const fields = vehicleFields(v);
+      const input = Object.assign({}, v);
+      if (user && roleOf(user.email) === 'staff' && staffHide().includes('note')) delete input.note;
+      const fields = vehicleFields(input);
       if (v.id) {
         const own = assertVehicle(v.id);
         const cur = Drive.Files.get(v.id, { fields: FIELDS });
@@ -509,17 +731,20 @@ const ACTIONS = {
       if (ptypeOf(m.ptype)) props.ptype = ptypeOf(m.ptype);      // v5.2, optional
       if (nmtypeOf(m.nmtype)) props.nmtype = nmtypeOf(m.nmtype);
       const f0 = Drive.Files.create({
-        name, mimeType: mime, parents: [parent], description: descJoin(clean(m.note, 2000), orig ? [ORIG + orig] : []),
+        name, mimeType: mime, parents: [parent], description: descJoin(clean(roleOf(user.email) === 'staff' && staffHide().includes('note') ? '' : m.note, 2000), orig ? [ORIG + orig] : []),
         appProperties: props,
       }, blob, { fields: FIELDS });
-      return toFileOf(settleName(f0, parent), own);
+      const saved = settleName(f0, parent);
+      histRecord('create', 'file', { id: saved.id, cid: m.customerId, label: saved.name }, [], { ops: [{ type: 'file', id: saved.id, cid: m.customerId, changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
+      return toFileOf(saved, own);
     },
   },
 
   updateFile: {
     need: 'editor',
     run: (req, user) => withLock(() => {
-      const f = req.file || {};
+      const f = Object.assign({}, req.file || {});
+      if (user && roleOf(user.email) === 'staff' && staffHide().includes('note')) delete f.note;
       const m = assertFile(f.id);
       const own = ownerOf(m);
       const res = { name: clean(f.name, 200) || undefined, appProperties: { type: type(f.type), expiry: date(f.expiry) } };
@@ -532,7 +757,8 @@ const ACTIONS = {
       // An invoice keeps its data in the description; never overwrite it with a note.
       // The original-name / rename lines of the description are kept (the app shows only the note).
       if (!isInv) {
-        res.description = descJoin(clean(f.note, 2000), descSplit(Drive.Files.get(f.id, { fields: 'description' }).description).meta);
+        const cur = descSplit(Drive.Files.get(f.id, { fields: 'description' }).description);
+        res.description = descJoin(f.note === undefined ? cur.note : clean(f.note, 2000), cur.meta);   // v6.0: no note sent (hidden from Staff) = keep it
       }
       const out = toFileOf(Drive.Files.update(res, f.id, null, { fields: FIELDS }), own);
       histEdit('file', f.id, own.customer, out.name, toFileOf(m, own), out, ['name', 'type', 'expiry', 'note', 'ptype', 'nmtype'], user);
@@ -992,7 +1218,14 @@ const ACTIONS = {
       if (!(m.appProperties && m.appProperties.kind === 'invoice')) throw err('not_found', 'Invoice not found');
       let old = {};
       try { old = JSON.parse(Drive.Files.get(req.id, { fields: 'description' }).description || '{}'); } catch (e) { }
-      const inv = invoiceClean(Object.assign({}, old, req.invoice || {}, { customerId: old.customerId || ownerOf(m).customer }));
+      const patch = Object.assign({}, req.invoice || {});
+      if (roleOf(user.email) === 'staff') {   // v6.0: a staff save never clears or changes a hidden customer value
+        const oc = old.cust || {}, cust = Object.assign({}, oc, patch.cust || {});
+        staffHide().forEach(k => { if (k in oc) cust[k] = oc[k]; else delete cust[k]; });
+        patch.cust = cust;
+        staffHide().forEach(k => { if (k in old) patch[k] = old[k]; else delete patch[k]; });
+      }
+      const inv = invoiceClean(Object.assign({}, old, patch, { customerId: old.customerId || ownerOf(m).customer }));
       inv.no = old.no; inv.createdBy = old.createdBy; inv.createdAt = old.createdAt; inv.updatedAt = new Date().toISOString(); inv.updatedBy = user.email;
       const pdf = invoicePdf(inv, req.dateFmt);
       const f = Drive.Files.update({ description: JSON.stringify(inv), appProperties: invoiceProps(inv, user) }, req.id, pdf, { fields: FIELDS });
@@ -1459,6 +1692,44 @@ function roleOf(email) {
   return aclGet()[email] || null;
 }
 
+function staffHide() {
+  const raw = PropertiesService.getScriptProperties().getProperty('STAFF_HIDE');
+  if (raw == null) return STAFF_HIDE_DEFAULT.slice();
+  try { return staffHideClean(JSON.parse(raw)); } catch (e) { return STAFF_HIDE_DEFAULT.slice(); }
+}
+function staffHideClean(value) {
+  const a = Array.isArray(value) ? value : [];
+  return [...new Set(a.filter(k => HIDE_KEYS.includes(k)))];
+}
+function staffHideSave(value) {
+  const hide = staffHideClean(value);
+  PropertiesService.getScriptProperties().setProperty('STAFF_HIDE', JSON.stringify(hide));
+  return hide;
+}
+/** v6.0: the insurer / issuer / company objects inside bills and settings hold the COMPANY's own address, tax ID and
+ *  phone (printed on every bill): never redacted. Everything else is a customer or an insured person. */
+const STAFF_COMPANY_KEYS = new Set(['insurer', 'insurers', 'issuer', 'company', 'co']);
+function staffRedact(action, data, hide) {
+  const keys = new Set(hide || STAFF_HIDE_DEFAULT);
+  if (keys.has('idNo')) keys.add('taxId');   // a พ.ร.บ. insured's / customer's tax ID is their ID number
+  const walk = value => {
+    if (Array.isArray(value)) return value.map(walk);
+    if (value && typeof value === 'object') {
+      const out = {};
+      Object.keys(value).forEach(k => { if (STAFF_COMPANY_KEYS.has(k)) out[k] = value[k]; else if (!keys.has(k)) out[k] = walk(value[k]); });
+      return out;
+    }
+    if (typeof value === 'string') {
+      const s = value.trim();
+      if ((s[0] === '{' || s[0] === '[') && s.length < 500000) {
+        try { return JSON.stringify(walk(JSON.parse(s))); } catch (e) { }
+      }
+    }
+    return value;
+  };
+  return walk(data);
+}
+
 function aclGet() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('ACL') || '{}'); } catch (e) { return {}; }
 }
@@ -1565,11 +1836,12 @@ function histWrite(f, a) {
 function histEntry(kind, type, target, changes, extra, user) {
   const at = new Date().toISOString();
   return { id: at.slice(0, 7) + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12), at,
-    by: user && user.email || '', byName: user && user.name || '', kind, type,
+    by: user && user.email || '', byName: user && user.name || '', role: user && (user.role || (user.email ? roleOf(user.email) : '')) || '', kind, type,
     target: { id: target.id, cid: target.cid || '', label: String(target.label || '').slice(0, 200) },
     changes, extra: extra || {}, undoOf: '', undone: '' };
 }
 function histAppend(entry, strict) {
+  if (entry.role === 'staff') PropertiesService.getScriptProperties().setProperty('STAFF_LAST', entry.at);
   try {
     withLock(() => {
       const dir = histDir(true), ym = entry.at.slice(0, 7);
@@ -1616,6 +1888,7 @@ function histList(req) {
     for (const h of a) {
       if (cursor && (h.at + '|' + h.id) >= cursor) continue;
       if (h.extra && h.extra.internal) continue;   // replaced photos / backgrounds / layouts: kept in the file, not shown
+      if (req.role && h.role !== req.role) continue;
       if (q && !JSON.stringify([h.target.label, h.by, h.byName, h.changes]).toLowerCase().includes(q)) continue;
       items.push(h);
     }
@@ -1693,6 +1966,16 @@ function histRestore(req, user) {
     histEach((f, a) => { entry = a.find(h => h.id === req.id); return !!entry; });
     if (!entry) throw err('not_found', 'History entry not found');
     if (entry.undone) throw err('undo_unavailable', 'Entry already restored');
+    if (entry.extra && entry.extra.norestore) throw err('not_restorable', 'This edit cannot be restored');
+    if (entry.type === 'bill' && entry.extra && entry.extra.billStatus) {
+      const b = entry.extra.billStatus, rec = billRead(entry.target.id), current = billSummary(rec).status;
+      if (current !== b.newStatus) return { conflict: [{ k: 'status', old: b.oldStatus, new: b.newStatus, current }] };
+      const h = histEntry('restore', 'bill', entry.target, [{ k: 'status', old: current, new: b.oldStatus }],
+        { billStatus: { oldStatus: current, newStatus: b.oldStatus, oldPaid: b.newPaid, newPaid: b.oldPaid } }, user);
+      h.undoOf = entry.id; histAppend(h, true); billSetPaid(entry.target.id, b.oldPaid, user, false, true);
+      histEach((f, a) => { const x = a.find(z => z.id === entry.id); if (x) { x.undone = h.id; histWrite(f, a); return true; } });
+      return { id: h.id, entry: h };
+    }
     const ops = entry.extra.ops || [{ type: entry.type, id: entry.target.id, cid: entry.target.cid, changes: entry.changes }];
     const conflict = [], plans = [];
     for (const op of ops) {
@@ -2825,7 +3108,9 @@ function prbRowProps(row) {
   return { bimeyar: 'prb', kind: 'prb', prbNo: row.prbNo || '', barcode: row.barcode || '', plate: tagVal(row.plate), end: row.end || '' };
 }
 function prbUpload(req, user) {
-  const insured = prbInsuredFields(req.insured || {}), row = prbFields(req.row || {}), m = req.meta || {};
+  const insuredInput = Object.assign({}, req.insured || {}), rowInput = Object.assign({}, req.row || {});
+  if (roleOf(user.email) === 'staff') { const h = staffHide(); if (h.includes('idNo')) h.push('taxId'); h.forEach(k => { delete insuredInput[k]; delete rowInput[k]; }); }
+  const insured = prbInsuredFields(insuredInput), row = prbFields(rowInput), m = req.meta || {};
   if (!req.data || typeof req.data !== 'string') throw err('bad_request', 'No file data');
   const bytes = Utilities.base64Decode(req.data);
   if (bytes.length > MAX_BYTES) throw err('too_big', 'File is larger than 25 MB');
@@ -4229,6 +4514,8 @@ function billSave(req, user) {
       if (found) id = found.id;
     }
     const old = id ? billRead(id) : null;
+    // v6.0: with the address hidden, a Staff re-save keeps the stored address (a NEW bill keeps what Staff typed)
+    if (old && roleOf(user.email) === 'staff' && staffHide().includes('address')) rec.cust.address = (old.cust && old.cust.address) || '';
     if (old && old.customerId !== rec.customerId) throw err('bad_request', 'Bill customer cannot change');
     assertCustomer(rec.customerId);
     billVehicles(rec); // Recheck ownership after waiting for the lock.
@@ -4277,6 +4564,14 @@ function billSave(req, user) {
           shortcutDetails: { targetId: rec.pdf.main }, appProperties: { bimeyar: 'billsc', invNo: rec.no, blid: id, pid: rec.pdf.main } }, null, { fields: 'id' });
       }
     }
+    if (!old) {
+      const del = [{ k: 'del', old: '1', new: '' }], targets = [{ type: 'bill', id }];
+      Object.values(rec.pdf || {}).forEach(pid => { if (pid && !targets.some(t => t.id === pid)) targets.push({ type: 'file', id: pid }); });
+      listAll(tagQuery('billsc') + " and appProperties has { key='blid' and value='" + id + "' }").forEach(f => { if (!targets.some(t => t.id === f.id)) targets.push({ type: 'file', id: f.id }); });
+      histRecord('create','bill',{id,cid:rec.customerId,label:rec.no},[],{ops:targets.map(t=>({type:t.type,id:t.id,cid:rec.customerId,changes:del}))},user);
+    } else {
+      histRecord('edit','bill',{id,cid:rec.customerId,label:rec.no},[],{norestore:1},user);
+    }
     return { id, no: rec.no, pdfId: rec.pdf[view] || '', view, summary };
   });
 }
@@ -4287,15 +4582,18 @@ function billStatus(req, user) {
     if (!/^(main|[1-6])$/.test(k) || typeof paid[k] !== 'string' || (paid[k] !== '' && !date(paid[k]))) throw err('bad_request', 'Invalid payment date');
   }
   return withLock(() => {
-    const rec = billRead(req.id);
-    rec.paid = { ...rec.paid, ...paid };
-    rec.updatedAt = new Date().toISOString(); rec.updatedBy = clean(user.email, 200);
-    const summary = billWrite(req.id, rec);
-    for (const [view, id] of Object.entries(rec.pdf)) {
-      if (billPdfFile(id, req.id, rec.no + (view === 'main' ? '' : '-' + view), rec.customerId)) Drive.Files.update({ appProperties: { status: summary.status } }, id);
-    }
-    return summary;
+    return billSetPaid(req.id, paid, user, true);
   });
+}
+function billSetPaid(id, paid, user, recordHistory, replace) {
+  const rec = billRead(id), oldPaid = { ...(rec.paid || {}) }, oldStatus = billSummary(rec).status;
+  rec.paid = replace ? { ...(paid || {}) } : { ...rec.paid, ...paid };
+  rec.updatedAt = new Date().toISOString();
+  rec.updatedBy = clean(user.email, 200);
+  const summary = billWrite(id, rec);
+  for (const [view, pid] of Object.entries(rec.pdf || {})) if (billPdfFile(pid, id, rec.no + (view === 'main' ? '' : '-' + view), rec.customerId)) Drive.Files.update({ appProperties: { status: summary.status } }, pid);
+  if (recordHistory && oldStatus !== summary.status) histRecord('edit', 'bill', { id, cid: rec.customerId, label: rec.no }, [{ k: 'status', old: oldStatus, new: summary.status }], { billStatus: { oldStatus, newStatus: summary.status, oldPaid, newPaid: { ...rec.paid } } }, user);
+  return summary;
 }
 /** v5.8.1 (admin): soft delete of ONE bill = its record + every PDF of its number + the shortcuts in other vehicles.
  *  Only tags `del` (never the Drive trash), ONE history line written first (the owner restores all of it in one go).
