@@ -1465,6 +1465,7 @@ function drawInv() {
     .map(b => `<div class="erow card inv-row" style="--i:${Math.min(n++, 14)}"><span class="ft">${icon('invoice', 20)}</span>
       <button class="emain" data-act="open-bill" data-id="${esc(b.id)}"><b dir="ltr">${esc(b.no)}</b><small>${[esc(cust(b.cid)?.name || b.name || '—'), fmtDay(b.issue), b.n > 1 ? `${num(b.n)} ×` : ''].filter(Boolean).join(' · ')}</small></button>
       <span class="edate"><small>${t('bill.payable')}</small><b class="amt">${baht((+b.payable || 0) / 100)}</b></span>${invPill(b.status || 'unpaid')}
+      ${billDelOk() ? `<button class="icon-btn danger inv-del" data-act="bill-del" data-id="${esc(b.id)}" data-no="${esc(b.no)}" data-amt="${esc(String(+b.payable || 0))}" data-st="${esc(b.status || 'unpaid')}" title="${t('bill.del')}" aria-label="${esc(t('bill.del') + ' ' + b.no)}">${icon('trash', 17)}</button>` : ''}
       <button class="icon-btn" data-act="open-bill" data-id="${esc(b.id)}" title="${t('bill.open')}" aria-label="${t('bill.open')}">${icon('chev', 17)}</button></div>`).join('');
   const rows = billRows + riRows.map(i => row(i, false)).join('') + prbRowsL.map(i => row(i, true)).join('');
   const empty = () => {
@@ -1475,6 +1476,8 @@ function drawInv() {
   };
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
 }
+/** v5.8.1: delete a bill = admin only, and on the cloud only with backend Version 31 (me.bdel); Code.gs checks the role again */
+const billDelOk = () => isAdmin() && !!S.store?.billDelete && (S.store.kind === 'local' || !!S.me?.bdel);
 /** v5.5 bills (BL-…): summaries only; an older backend without billList simply shows none */
 /* v5.7: one request per store; a change (force) starts a new one and any older answer is ignored */
 let billsGen = 0, billsReq = null;
@@ -3908,7 +3911,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
   allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids).then(r => { for (const [id, url] of Object.entries(r || {})) { const f = url && S.files.find(z => z.id === id); if (f) f.thumb = url; } return r; }) : Promise.resolve({}),
   preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id), convert: it => downloadAs(it), canConvert: convOk }); },
-  customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr,
+  customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr, canDelete: billDelOk, delTip,
   realVid: async (vid, cid) => {
     if (!String(vid).startsWith('L:')) return vid;
     const r = await realVehicle(vehById(vid), cid), c = cust(cid);

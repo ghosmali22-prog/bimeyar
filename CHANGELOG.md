@@ -1,5 +1,27 @@
 # Changelog
 
+## v5.8.1 (2026-12-19) — delete a bill (admin), backend Version 31
+
+- **New: "Delete bill"** (admin only) in the saved-bill window (footer, next to the number; icon only on phones) and
+  as a trash button on each bill row of Invoices & Receipts. The confirm shows the bill number and the net payable;
+  a Paid bill gets a red warning ("delete it only if it was made by mistake"), a partly paid bill a softer one.
+- **Soft delete only (v5.6 rule)**: `billDelete` (admin, enforced in Code.gs) tags `del='1'` on the bill record JSON,
+  every PDF of its number (main + instalments) and its `billsc` shortcuts. Never the Drive trash, nothing removed.
+  The bill disappears from Invoices & Receipts, the customer panel and the vehicle files; `billGet` / `billStatus` /
+  `billSave` refuse it (`deleted`). PDF links shared "anyone with the link" are switched off.
+- **History**: ONE line "Bill BL-… deleted" (written before anything is hidden) holds every hidden item in
+  `extra.ops`; one Restore in Trash & History (owner) brings the record, PDFs and shortcuts back together.
+  The PDFs/shortcuts are tagged first and the record last, so a Drive failure halfway leaves the bill listed and a
+  second Delete finishes it.
+- **Numbers are never reused**: deleted bills still count (`billRecordsAll` includes them) in `BL_SEQ` and
+  `BL_TEST_SEQ`; `blSeqReset` stays refused while a deleted BL bill exists.
+- `me.bdel = 1` (Version 31): the app shows Delete only when the backend has `billDelete`; with Version 30 it is hidden.
+  Demo mode ("This device only") has the same delete + restore.
+- Tests: `node tests/billdelete.test.mjs` (admin-only via the API, soft delete, hidden in lists, restore, numbering in
+  both series, history-first, failure halfway) + `node tests/billdelete-local.test.mjs` (demo store).
+- **Rollback**: tag **`v5.8.0-stable`** + backend **Version 30** (bills hidden by v5.8.1 stay hidden in lists, since
+  `listAll` already skips `del`; restore them first in Trash & History if needed).
+
 ## v5.8.0 (2026-12-18) — "Download as…" on every file, backend Version 30
 
 - **New: "Download as…"** in the full-screen / docked viewer toolbar, the file window (next to Download), the พ.ร.บ.

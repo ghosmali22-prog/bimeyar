@@ -233,3 +233,13 @@
 }
 
 .bl-saving { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--ink-2); }
+
+/* v5.8.1 delete a saved bill (admin): small red-tinted button next to the number; the confirm shows the amount and a Paid warning */
+.sheet.bill .foot .bl-del { min-height: 40px; padding-inline: 12px; }
+.bl-delwarn { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: var(--r-md); background: var(--bad-soft); color: var(--bad-ink); font-weight: 600; }
+.bl-delwarn svg { flex: none; margin-top: 2px; }
+.bl-delsoft { display: block; margin-top: 10px; color: var(--ink-2); font-size: .92em; }
+@media (max-width: 560px) {
+  .sheet.bill .foot .bl-del span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* phone: icon only (aria via title + hidden text) */
+  .sheet.bill .foot .bl-del { width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+}

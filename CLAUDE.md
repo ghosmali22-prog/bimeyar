@@ -177,6 +177,12 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v5.8.1 (PR on `feature/v5.8.1`, after v5.8.0; needs backend Version 31)**: `APP_VERSION` 5.8.1, SW cache
+  `bimeyar-v5.8.1`. Delete a bill (admin): `billDelete` soft-deletes the record + every PDF of its number + `billsc`
+  shortcuts with ONE history line (`type:'bill'`, `extra.ops`, written first; record tagged LAST); `histRestore`
+  restores all. `billRead` → `meta()` refuses deleted bills. Numbers never reused (`billRecordsAll` counts deleted).
+  `me.bdel = 1` shows the button (`billDelOk` in app.js; `deleteBill` in billui.js). Tests `billdelete`,
+  `billdelete-local`. **Rollback**: tag **`v5.8.0-stable`** + backend **Version 30**.
 - **v5.8.0 (PR on `feature/v5.8.0`; needs backend Version 30)**: `APP_VERSION` 5.8.0, SW cache `bimeyar-v5.8.0`, shell
   adds `js/convert.js` + `js/convertui.js`. "Download as…" (viewer toolbar `.vw-conv`, file window, พ.ร.บ. window, tile
   button `.tile-cv` = a sibling of the tile `<button>` inside `.tile-w`, never nested). Browser only: PDF → JPG/PNG
