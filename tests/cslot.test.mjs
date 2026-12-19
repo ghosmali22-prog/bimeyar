@@ -181,7 +181,7 @@ eq(Drive.Files.get(otherFile.id).trashed, false, 'another customer remains intac
       ? actions.upload.run({ data: 'eA==', meta: { customerId: customer.id, cslot: 'id', name: 'scan.pdf' } }, user)
       : actions.moveFile.run({ id: source.id, cslot: 'nm' }, user);
     eq(result.cslot, action === 'upload' ? 'id' : 'nm', action + ' succeeds with a non-reentrant lock');
-    eq(acquisitions, action === 'upload' ? 3 : 1, action + ' serializes mutations without reacquiring the script lock');
+    eq(acquisitions, action === 'upload' ? 4 : 1, action + ' serializes the mutation and required history write');
     eq(held, false, action + ' releases its locks');
   }
 }

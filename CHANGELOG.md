@@ -1,5 +1,33 @@
 # Changelog
 
+## v6.0.0 (2026-12-19) — Staff role, Staff history, daily backup; needs backend Version 32
+
+- **New role "Staff"** (Settings → Team & access). Same rights as Editor (view, upload incl. Smart upload, edit
+  customer / vehicle info, move or rename ONE file, พ.ร.บ. upload / edit / invoice, make bills fully incl. Paid), but:
+  no public share links (`shareFile`, `prbShare`) and no Edit with AI (`aiEditApply`, `aiEditUndo`): `STAFF_DENY` in
+  Code.gs. Admin-only stays admin-only (delete / restore, move / rename tools, number swap, Team, bank & bill
+  settings, counter resets). Admin / Editor / Viewer are unchanged.
+- **Hidden fields are never sent to Staff**: `doPost` passes every Staff response (except `me`, `billSettingsGet`,
+  `getSettings`, `listMySessions`, `prefsGet` = the company's / caller's own data) through `staffRedact`, a deep walk
+  that also opens JSON strings. Script property `STAFF_HIDE` (admin checkboxes, `staffHideGet` / `staffHideSave`):
+  default hidden = phone, email, LINE ID, other contact, ID number; visible = address, note.
+  Staff writes drop hidden keys (a Staff save can never clear a value they cannot see); only a NEW customer may be
+  created with them (write-only). Files and ID-card scans stay visible.
+- **New optional customer fields** `email`, `lineId`, `contact2` (form group "Contact"; not read by the AI).
+- **Bills**: the bill paper prints only the customer's name + address; the phone on it is the company's own (Bill
+  settings), so a Staff bill shows no customer contact data. Old RI invoice JSON is redacted like everything else.
+- **Trash & History**: new lines for uploads, new customers, new bills (Restore = soft delete) and Paid / Unpaid
+  (Restore = the old status, exactly); every line carries `role`; "Everyone / Staff only" filter; Staff chip.
+  `STAFF_LAST` → owner's dashboard button "New work by Staff" until History is opened (per device).
+- **Daily backup (owner)**: Settings → Backup. Trigger `dailyBackup` 03:00 Bangkok (on/off from the app, no new
+  scope), root/_app/backups/backup-YYYY-MM-DD.json (`bimeyar='backup'`, `day`, `at`): customers, vehicles, file
+  details, bill records, พ.ร.บ., bill settings, ACL, counters. Never file bytes, keys, sessions, prefs. Newest 30
+  kept; older backup files go to the Drive trash (`backupTrash` checks tag + parent; the only new trash exception).
+  "Preview & restore": per-field differences now → backup; Restore merges only ticked fields (never `no`, bills,
+  settings, counters, never moves files), all or nothing when something changed meanwhile, ONE history line (undo).
+- Tests: `staff` (canary over EVERY action as Staff, role matrix, crafted writes, history, backup), `billstatus`
+  (Paid restore), `billdelete`. **Rollback**: FIRST set every Staff person to Viewer (Version 31 does not know `staff` and would let it pass every role check), then tag `v5.8.1-stable` + backend Version 31. Version 32 refuses any unknown role.
+
 ## v5.8.1 (2026-12-19) — delete a bill (admin), backend Version 31
 
 - **New: "Delete bill"** (admin only) in the saved-bill window (footer, next to the number; icon only on phones) and

@@ -119,7 +119,7 @@ eq(f3.name, '99-0016 - สมมติชัย(11) - กรมธรรม์ (
 eq(Drive.files[f1.id].name, '99-0016 - สมมติชัย(11) - กรมธรรม์.pdf', 'first file was not overwritten or renamed');
 eq(upload('a/b:c*?.pdf', 'x.pdf').name, 'abc.pdf', 'forbidden characters removed by the backend');
 eq(upload('ไม่มีนามสกุล', 'photo.jpg').name, 'ไม่มีนามสกุล.jpg', 'missing extension added from the original name');
-eq(Object.keys(Drive.files).length, 1 + 1 + 4 + 5, 'nothing was deleted');
+eq(Object.keys(Drive.files).length, 1 + 1 + 4 + 5 + 3, 'files plus shared create history records');
 
 // updateFile keeps the original-name line
 B.ACTIONS.updateFile.run({ file: { id: f1.id, name: f1.name, type: 'policy', expiry: '', note: 'จ่ายแล้ว' } });

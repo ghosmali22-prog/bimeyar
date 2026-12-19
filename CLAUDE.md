@@ -129,14 +129,20 @@ to a production system. Talk to the owner (Pejman) in Persian.
   the wrapping key extractable, never remember a key the server has not accepted.
   Code: `js/device.js`, `sessionAuth` / `dsEdit` in `backend/Code.gs`. Tests: `node tests/device-session.test.mjs`
   (server) + `node tests/device-stay.test.mjs` (stay unlocked, real WebCrypto, fake IndexedDB).
-- **Access list**: Script Properties key `ACL` = `{ "email": "admin" | "editor" | "viewer" }`. The script owner is always admin.
+- **Access list**: Script Properties key `ACL` = `{ "email": "admin" | "editor" | "staff" | "viewer" }`. The script owner is always admin.
+  **v6.0 Staff** = editor rank minus `STAFF_DENY` (public links, Edit with AI); every Staff response goes through
+  `staffRedact` (keys in Script property `STAFF_HIDE`, default phone/email/lineId/contact2/idNo); Staff writes drop
+  hidden keys except when creating a customer. New actions that return customer data need NO extra code, but an
+  action that returns the company's own contact data must be added to the exemption list in `doPost` on purpose.
+  Never return customer data inside a binary/base64 string. Test: `node tests/staff.test.mjs` (canary over ALL actions).
 
 ## Hard rules
 
 1. **Never delete or rewrite customer data in a migration.** Never permanently delete anything. Since v5.6 deletes
    never use the Drive trash either: admin-only soft delete (tag `del`), restorable by the owner in Trash & History.
    Only exceptions (temporary copies made by the app, never customer data): the two temp Google Docs of the old invoice
-   builder and v5.8 `convTrash` (only files tagged `bimeyar='tmp'` + `conv='1'` directly in root/_app/tmp).
+   builder and v5.8 `convTrash` (only files tagged `bimeyar='tmp'` + `conv='1'` directly in root/_app/tmp), and v6.0
+   `backupTrash` (only backup files tagged `bimeyar='backup'` directly in root/_app/backups, beyond the newest 30).
 2. **Keep the data format backwards compatible.** Do not rename or remove `appProperties` keys, folder-description
    fields, file types (`policy, car, id, claim, payment, other`) or action names. Only add new optional fields,
    and make the code work when they are missing on old items.
@@ -177,6 +183,13 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
+- **v6.0.0 (branch `feature/v6.0.0-staff`, PR pending; needs backend Version 32)**: Staff role, hidden contact fields,
+  Staff lines in Trash & History, daily records backup + owner restore with preview (see CHANGELOG). `APP_VERSION`
+  6.0.0, SW cache `bimeyar-v6.0.0`, shell adds `js/backupui.js`. Order: deploy Version 32 first (works with v5.8.1:
+  `staff` is just unknown to the old app), then merge. After deploy the owner turns on Settings → Backup → Daily.
+  **Rollback**: tag **`v5.8.1-stable`** + backend **Version 31**. ⚠ FIRST change every Staff person to Viewer (or
+  remove them) in Team & access: Version 31 has no rank for `staff` (`undefined < n` is false), so a Staff entry
+  would pass EVERY role check there, admin ones included. Version 32 refuses unknown roles. Backups stay, unused.
 - **v5.8.1 (PR #41 merged 19 Dec 2026; backend Version 31 DEPLOYED 19 Dec 2026 22:47, Code.gs from ea9b8d1)**: real test on
   "ทดสอบ TEST" passed (delete with Paid warning, restore from Trash & History). `APP_VERSION` 5.8.1, SW cache
   `bimeyar-v5.8.1`. Delete a bill (admin): `billDelete` soft-deletes the record + every PDF of its number + `billsc`

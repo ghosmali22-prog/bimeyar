@@ -111,7 +111,14 @@ export class ApiStore {
     return call('saveVehicle', { vehicle: out, confirmPlate, fromLegacy });
   }
   async deleteVehicle(id) { const r = await call('deleteVehicle', { id }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
-  histList(q = '', before = '') { return call('histList', { q, before }); }
+  histList(q = '', before = '', role = '') { return call('histList', { q, before, ...(role ? { role } : {}) }); }
+  staffHideGet() { return call('staffHideGet'); }
+  staffHideSave(hide) { return call('staffHideSave', { hide }); }
+  backupStatus() { return call('backupStatus'); }
+  backupSet(on) { return call('backupSet', { on }); }
+  backupNow() { return call('backupNow'); }
+  backupPreview(id, cursor = '') { return call('backupPreview', { id, cursor }); }
+  backupRestore(id, keys, now) { return call('backupRestore', { id, keys, now }); }
   async histRestore(id, pick) { const r = await call('histRestore', { id, pick }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
   async vehMerge(o) { const r = await call('vehMerge', o); this.blobCache.clear(); this.thumbCache.clear(); return r; }
 
