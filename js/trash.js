@@ -11,7 +11,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const HIDDEN_KEYS = new Set(['del', 'legacyHidden', 'parent']);   // technical: the verb already says it
 
 /* ---------- Trash & History ---------- */
-const KIND_ICON = { edit: 'edit', delete: 'trash', restore: 'history', move: 'move', month: 'calendar', plate: 'car', merge: 'move', create: 'plus' };
+const KIND_ICON = { edit: 'edit', delete: 'trash', restore: 'history', move: 'move', month: 'calendar', plate: 'car', merge: 'move', create: 'plus', unshare: 'link' };
 function val(v) {
   const s = v == null ? '' : String(v);
   if (!s) return '—';

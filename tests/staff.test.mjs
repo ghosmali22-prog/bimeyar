@@ -109,4 +109,19 @@ for (const action of ['shareFile','prbShare','aiEditApply','aiEditUndo']) assert
   for (const action of ['me', 'list', 'deleteCustomer', 'aclSet']) assert.equal(post('odd@example.com', action, { id: 'missing' }).error, 'forbidden', 'unknown role ' + action);
   props.ACL = keep;
 }
+// v6.0: Staff may remove a public link (it only reduces exposure); it is logged with role staff, not restorable
+{
+  const up = B.ACTIONS.upload.run({ meta: { customerId: customer.id, name: 'shared.pdf', mime: 'application/pdf' }, data: 'VEVTVA==' }, owner, 'admin');
+  post('owner@example.com', 'shareFile', { id: up.id });
+  assert.equal(post('staff@example.com', 'unshareFile', { id: up.id }).ok, true, 'staff may unshare');
+  assert.equal(Drive.Permissions.list(up.id).permissions.some(p => p.type === 'anyone'), false, 'public link removed');
+  const h = post('owner@example.com', 'histList', { role: 'staff' }).data;
+  const line = (h.items || h).find(e => e.kind === 'unshare' && e.target.id === up.id);
+  assert.ok(line, 'unshare is in the Staff history');
+  assert.equal(line.role, 'staff'); assert.equal(line.by, 'staff@example.com'); assert.equal(line.target.label, 'shared.pdf');
+  assert.equal(post('owner@example.com', 'histRestore', { id: line.id }).error, 'not_restorable', 'an unshare is never re-shared from history');
+  const before = JSON.stringify(post('owner@example.com', 'histList', {}).data).split('"unshare"').length;
+  post('staff@example.com', 'unshareFile', { id: up.id });   // nothing to remove: no extra line
+  assert.equal(JSON.stringify(post('owner@example.com', 'histList', {}).data).split('"unshare"').length, before, 'no line when there was no link');
+}
 console.log('staff: role gates, hide settings, output redaction, and protected writes passed');

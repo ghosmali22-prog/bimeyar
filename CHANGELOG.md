@@ -1,5 +1,12 @@
 # Changelog
 
+## v6.0.1 (2026-12-20) — "public link removed" in Trash & History; needs backend Version 33
+
+- `unshareFile` writes one history line (kind `unshare`, type `file`, with the caller's role) whenever a public link
+  was really removed, so a Staff person removing a link shows up in the owner's Staff history. The line has no
+  Restore (`extra.norestore`): making a file public again is done on purpose with "Share link". Staff may still
+  remove a link (it only reduces exposure); creating one stays refused (`STAFF_DENY`).
+
 ## v6.0.0 (2026-12-19) — Staff role, Staff history, daily backup; needs backend Version 32
 
 - **New role "Staff"** (Settings → Team & access). Same rights as Editor (view, upload incl. Smart upload, edit
