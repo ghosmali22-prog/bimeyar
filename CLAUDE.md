@@ -183,7 +183,10 @@ to a production system. Talk to the owner (Pejman) in Persian.
 
 ## Current deployment
 
-- **v6.0.0 (branch `feature/v6.0.0-staff`, PR pending; needs backend Version 32)**: Staff role, hidden contact fields,
+- **v6.0.1 (branch `feature/v6.0.1-unshare-log`, PR pending; needs backend Version 33)**: `unshareFile` writes a
+  history line (kind `unshare`, no Restore). `APP_VERSION` 6.0.1, SW cache `bimeyar-v6.0.1`. Order: deploy Version 33
+  first (the v6.0.0 app shows the new line with the plain verb key), then merge. Rollback: v6.0.0 + Version 32.
+- **v6.0.0 (PR #43 merged; backend Version 32)**: Staff role, hidden contact fields,
   Staff lines in Trash & History, daily records backup + owner restore with preview (see CHANGELOG). `APP_VERSION`
   6.0.0, SW cache `bimeyar-v6.0.0`, shell adds `js/backupui.js`. Order: deploy Version 32 first (works with v5.8.1:
   `staff` is just unknown to the old app), then merge. After deploy the owner turns on Settings → Backup → Daily.

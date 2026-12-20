@@ -825,7 +825,7 @@ const ACTIONS = {
   /** Makes the file private again: removes only the "anyone with the link" permission. */
   unshareFile: {
     need: 'editor',
-    run: req => {
+    run: (req, user) => {
       const m = assertFile(req.id), own = ownerOf(m);
       const anyone = [];
       let page;
@@ -834,6 +834,9 @@ const ACTIONS = {
         (r.permissions || []).forEach(p => { if (p.type === 'anyone') anyone.push(p); });
         page = r.nextPageToken;
       } while (page);
+      // v6.0: a removed public link is one line in Trash & History (who, when, which file). Not restorable from
+      // there: making a file public again is done on purpose with "Share link" (never by Staff).
+      if (anyone.length || tagOf(m, 'link')) histRecord('unshare', 'file', { id: req.id, cid: own.customer || '', label: m.name }, [], { norestore: 1 }, user);
       anyone.forEach(p => Drive.Permissions.remove(req.id, p.id));
       const f = Drive.Files.update({ appProperties: { link: null } }, req.id, null, { fields: FIELDS });
       return toFileOf(f, own);
