@@ -1401,7 +1401,20 @@ const CV_TEXT = {
 // v6.1: plate search, separate dates per insurance, instant saving, live updates
 const V61_TEXT = {
   'vh.showAll': ['Show all {n} vehicles', 'แสดงรถทั้งหมด {n} คัน', 'نمایش همهٔ {n} ماشین'],
+  'su.askRenew': ['Same plate, but it is not clear if this is a renewal. Where does it belong?', 'ทะเบียนเดียวกัน แต่ไม่ชัดเจนว่าเป็นการต่ออายุหรือไม่ เอกสารนี้อยู่ที่ไหน?', 'همان پلاک است، ولی معلوم نیست تمدید است یا نه. مال کجاست؟'],
+  'su.askSame': ['Put it in {x}', 'ใส่ใน {x}', 'بگذار در {x}'],
+  'su.askNew': ['Renewal: new record ({x})', 'ต่ออายุ: สร้างรายการใหม่ ({x})', 'تمدید است: پروندهٔ جدید ({x})'],
+  'su.otherYear': ['This vehicle already has a policy of this kind with another number or period. The old data stays as it is; only the file is saved here.', 'รถคันนี้มีกรมธรรม์ประเภทนี้อยู่แล้ว (เลขที่หรือช่วงเวลาอื่น) ข้อมูลเดิมจะไม่ถูกแก้ไข บันทึกเฉพาะไฟล์', 'این ماشین از همین نوع بیمه یکی با شماره یا دورهٔ دیگر دارد. اطلاعات قبلی دست نمی‌خورد؛ فقط فایل ذخیره می‌شود.'],
+  'vh.from.prb': ['from the พ.ร.บ.', 'จาก พ.ร.บ.', 'از พ.ร.บ.'],
+  'vh.from.nonmotor': ['from the Non-Motor policy', 'จากกรมธรรม์ Non-Motor', 'از بیمهٔ Non-Motor'],
+  'cf.basicFrom': ['Source of the basic data', 'ที่มาของข้อมูลพื้นฐาน', 'منبع اطلاعات پایه'],
 };
+// labels of the separate policy fields (js/vehicles.js POLICY_FIELDS)
+{
+  const part = { No: ['number', 'เลขที่', 'شماره'], Insurer: ['insurer', 'บริษัทประกัน', 'شرکت بیمه'], Start: ['start', 'วันเริ่ม', 'شروع'], End: ['end', 'วันสิ้นสุด', 'پایان'], Premium: ['premium', 'เบี้ย', 'حق بیمه'] };
+  const kind = { prb: ['พ.ร.บ.', 'พ.ร.บ.', 'พ.ร.บ.'], nmCarrier: ['Carrier', 'ขนส่ง (Carrier)', 'Carrier'], nmCargo: ['Cargo', 'สินค้า (Cargo)', 'Cargo'], nmFire: ['Fire', 'อัคคีภัย', 'آتش‌سوزی'], nmPa: ['PA', 'อุบัติเหตุ (PA)', 'PA'], nmLiability: ['Liability', 'ความรับผิด', 'مسئولیت'], nmOther: ['Non-Motor', 'Non-Motor', 'Non-Motor'] };
+  for (const [k, a] of Object.entries(kind)) for (const [p, b] of Object.entries(part)) V61_TEXT[`cf.${k}${p}`] = a.map((x, i) => `${x} · ${b[i]}`);
+}
 Object.assign(V5_TEXT, V61_TEXT);
 Object.assign(V5_TEXT, CV_TEXT);
 Object.assign(V5_TEXT, V53_TEXT);

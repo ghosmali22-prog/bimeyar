@@ -11,7 +11,7 @@ import { baht, invoiceHtml, INVOICE_CSS } from './invoice.js';
 import { prepare, normalize, diff, fileNote, FIELD_GROUPS, DATE_FIELDS } from './ai.js';
 import { checkCustomer, findDuplicates, thaiPhone, money, latinDigits } from './validate.js';
 import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, monthOf, extOf, withExt, safeName, uniqueIn } from './naming.js';
-import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, monthMismatches, batchHint, searchVehicles, plateHits, plateQuery, plateHas, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
+import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, allVehicles, monthMismatches, searchVehicles, plateHits, plateQuery, plateHas, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
@@ -19,6 +19,7 @@ import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expirin
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
+import { docKind, policyDiff, bestDiff, fieldsToSave, composeVehicle, planBatch, newVehicle, choices, rowConf, isC, BASICS } from './policies.js';
 import { PTYPES, aiTypeOf, NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
 import { openViewer, closeViewer, viewerOpen, viewerDocked, pdfjs } from './viewer.js';
 import { openConvert } from './convertui.js';
@@ -1896,29 +1897,14 @@ function sizeFilter(files) {
   }
   return ok;
 }
-const CONF_RANK = { none: 0, hint: 1, low: 1, new: 2, mid: 2, high: 3 };
 /** Customer of a row: an existing id or "C:<key>" (a new customer the user still has to confirm) */
 const rowCust = it => it.cid?.startsWith('C:') ? { id: it.cid, name: U.newCust[it.cid.slice(2)]?.data.name || '', nick: '', isNew: true } : cust(it.cid);
 /** Vehicle choices for a customer: records + legacy + new ones of this upload ("N:<key>") */
-function vehChoices(cid) {
-  if (!cid) return [];
-  const list = cid.startsWith('C:') ? [] : vehOf(cid).map(v => ({ ...v }));
-  for (const nv of Object.values(U.newVeh)) if (nv.cid === cid) list.push({ ...nv.data, id: 'N:' + nv.key, ym: nv.ym, isNew: true });
-  return list;
-}
+const vehChoices = cid => choices(U, cid, S.customers, S.vehicles);
 const rowVeh = it => it.vkey ? vehChoices(it.cid).find(v => v.id === it.vkey) || null : null;
 /* v5.1 customer-level folders (saved once for all vehicles): row slot 'c:id' | 'c:cert' | 'c:nm', no vehicle needed */
-const isC = s => /^c:(id|cert|nm)$/.test(String(s || ''));
 const CSLOT = Object.fromEntries(CSLOTS.map(x => [x.slot, x]));
 const CSLOT_LABEL = { id: 'บัตรประชาชน · ID card', cert: 'หนังสือรับรองบริษัท', nm: 'Non‑Motor (customer)' };
-/** ID card / company certificate read by the AI → the customer-level folder (shown on the review screen first) */
-function cslotFromAi(n) {
-  if (!n) return '';
-  if (['id', 'cert'].includes(n.cslot)) return 'c:' + n.cslot;
-  if (n.docType === 'id_card') return 'c:id';
-  if (/หนังสือรับรอง|company certificate|certificate of (incorporation|registration)|DBD/i.test(`${n.docName || ''} ${n.values?.docName || ''}`)) return 'c:cert';
-  return '';
-}
 const slotText = s => isC(s) ? CSLOT_LABEL[s.slice(2)] : VSLOT[s]?.th || '';
 function newRow(file, { cid = '', vid = '', slot = '' } = {}) {
   return { file, name: file.name, cid, vkey: vid, slot, touched: !!vid, picked: { cid: !!cid, veh: !!vid, slot: !!slot },
@@ -1932,64 +1918,11 @@ function autoName(it) {
   if (isC(it.slot)) { it.name = c?.name ? withExt(safeName(`${c.name} - ${CSLOT[it.slot.slice(2)].th}`), extOf(it.file.name)) : it.file.name; return; }
   it.name = c && v && it.slot ? vehicleFileName({ vehicle: v, customer: c, slot: it.slot, ext: extOf(it.file.name) }) : it.file.name;
 }
-function rowConf(it) {
-  if (it.conf === 'hint' && !it.picked.cid && !it.picked.veh) return 'hint';
-  const r = Math.min(CONF_RANK[it.picked.cid ? 'high' : it.cconf] ?? 0, CONF_RANK[it.picked.veh || isC(it.slot) ? 'high' : it.vconf] ?? 0, CONF_RANK[it.picked.slot ? 'high' : it.sconf] ?? 0);
-  return ['none', 'low', 'mid', 'high'][r];
-}
-/** A new customer suggested from what the AI read (made only when the user ticks it) */
-function newCustFor(v) {
-  const name = v.name || v.insuredName || '';
-  const key = nameKey(name) || 'x' + Object.keys(U.newCust).length;
-  U.newCust[key] ||= { key, ok: false, data: { name, nameEn: v.nameEn || '', phone: v.phone || '', idNo: v.idNo || '', address: v.address || '' } };
-  return 'C:' + key;
-}
-/** A new vehicle (or a renewal in a new month) suggested from the document */
-function newVehFor(cid, v, ym) {
-  const plate = plateOnly(v.plate, v.province);
-  const key = cid + '|' + (plateKey(plate) || 'np' + Object.keys(U.newVeh).length) + '|' + ym;
-  if (!U.newVeh[key]) {
-    const data = {};
-    for (const k of VFIELDS) if (v[k]) data[k] = v[k];
-    data.plate = plate;
-    U.newVeh[key] = { key, cid, ym, ok: false, data };
-  }
-  return 'N:' + key;
-}
-/** Customer, vehicle and folder of a row from the AI answer (only what the user did not choose) */
-function placeRow(it) {
-  if (U.smart && isPrbDoc(it.n) && it.prbRoute === undefined) it.prbRoute = true;
-  if (it.prbRoute) return;
-  const v = it.n?.values || {};
-  if (!it.picked.slot) { const s = cslotFromAi(it.n) || slotFromAi(it.n); if (s) { it.slot = s; it.sconf = FILE_SLOTS.includes(it.n?.slot) ? 'high' : 'mid'; } }
-  // v5.3: the AI's insurance type is only a suggestion on this review row; the user can change it before Save
-  if (!it.picked.ptype && it.n) { const s = aiTypeOf(it.n); it.ptype = s.ptype; it.nmtype = s.nmtype; it.ptAi = !!s.ptype; }
-  if (!it.picked.cid && !U.fixedCid) {
-    const m = findCustomer(v, S.customers, allVehicles(S.customers, S.vehicles));
-    if (m) { it.cid = m.cid; it.cconf = m.conf; it.how = m.how; }
-    else if (v.name || v.insuredName) { it.cid = newCustFor(v); it.cconf = 'new'; it.how = 'new'; }
-    // v4.4.1: found by plate / chassis, but the document names someone else (e.g. a พ.ร.บ. of a company): never silently
-    it.nameDiff = '';
-    const dn = v.insuredName || v.name || '', mc = m && cust(m.cid);
-    if (mc && m.how !== 'name' && nameKey(dn).length >= 3 && ![mc.name, mc.nameEn, mc.nick].some(x => x && nameKey(x) === nameKey(dn))) { it.cconf = 'low'; it.nameDiff = dn; }
-  } else if (U.fixedCid && !it.picked.cid) {
-    // uploading from inside a customer: the files go to that customer, but a different printed name is still shown
-    const dn = v.insuredName || v.name || '', fc = cust(U.fixedCid);
-    it.nameDiff = fc && nameKey(dn).length >= 3 && ![fc.name, fc.nameEn, fc.nick].some(x => x && nameKey(x) === nameKey(dn)) ? dn : '';
-  }
-  if (!it.picked.veh && it.cid && !isC(it.slot)) {
-    const f = findVehicle(v, it.slot, vehChoices(it.cid));
-    if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; }
-    else if (f.add) { it.vkey = newVehFor(it.cid, v, f.ym || ymForVehicle(v, todayIso())); it.vconf = 'new'; it.renew = f.renew || ''; }
-  }
-  it.conf = rowConf(it);
-  autoName(it);
-}
-/** Files dropped together usually belong to the same vehicle */
-function hintRows() {
-  if (!U) return;
-  batchHint(U.items.filter(it => !it.prbRoute).map(it => { it.conf = rowConf(it); return it; }));
-  for (const it of U.items) if (it.conf === 'hint') autoName(it);
+/** Works out customer, vehicle and folder of every row again, from all files together (js/policies.js) */
+function planUpload() {
+  if (!U || U.busy) return;
+  planBatch(U, { customers: S.customers, vehicles: S.vehicles, today: todayIso() });
+  for (const it of U.items) autoName(it);
 }
 
 function startUpload(fileList, { cid = '', vid = '', slot = '', smart = false } = {}) {
@@ -2001,7 +1934,7 @@ function startUpload(fileList, { cid = '', vid = '', slot = '', smart = false } 
   if (vid && !vehOf(cid).some(v => v.id === vid)) vid = '';
   U = { smart, fixedCid: smart ? '' : cid, busy: false, items: [], newCust: {}, newVeh: {}, toggles: {} };
   U.items = files.map(f => newRow(f, { cid: smart ? '' : cid, vid, slot }));
-  if (!smart) for (const it of U.items) { const list = vehOf(cid); if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vkey = list[0].id; it.vconf = 'high'; } it.conf = rowConf(it); autoName(it); }
+  if (!smart) for (const it of U.items) { const list = vehOf(cid); if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vid0 = it.vkey = list[0].id; it.vconf = 'high'; } it.conf = rowConf(it); autoName(it); }
   sheet({ title: smart ? t('su.title') : t('u.title'), sub: smart ? t('su.sub') : esc(cust(cid).name), cls: 'xwide',
     body: `${smart && !aiOn() ? `<p class="note warn">${icon('alert', 15)}<span>${S.mode === 'local' ? t('ai.localOnly') : t('ai.off')} ${t('su.byHand')}</span></p>` : ''}
       <div id="upNew"></div><div class="up-list" id="upList"></div><div id="upDiff"></div>`,
@@ -2026,10 +1959,9 @@ async function aiQueue() {
         if (U !== u) return;
         it.n = normalize(r);
         it.ai = 'done';
-        placeRow(it);
       } catch (e) { it.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; it.err = e.code === 'ai_cancel' ? '' : aiErr(e); it.cancel = e.code === 'ai_cancel'; }
       if (U !== u) return;
-      hintRows();
+      planUpload();
       drawUpload();
     }
   };
@@ -2041,19 +1973,21 @@ function aiErr(e) {
 }
 /** "old -> new" for existing vehicles and customers, from what the AI read (each change can be unticked) */
 function uploadDiff() {
-  const best = {};
-  for (const it of U.items) {
-    if (!it.n || !it.slot || it.done || it.prbRoute) continue;
+  const best = {}, rows = U.items.filter(it => it.n && it.slot && !it.done && !it.prbRoute);
+  const motor = new Set(rows.filter(it => docKind(it.n, it.slot, it).kind === 'motor').map(it => it.vkey));
+  for (const it of rows) {
     const folder = it.slot === '5.2' ? 'prev' : it.slot === '5.4' ? 'pay' : 'policy';
     const v = isC(it.slot) ? null : rowVeh(it);
-    if (v && !v.isNew) for (const d of diff(v, it.n, folder)) if (VFIELDS.includes(d.key) && d.key !== 'plate') {
-      const k = 'V|' + v.id + '|' + d.key;
-      if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: `${v.plate} · ${ymText(v.ym)}` };
+    it.other = false;
+    if (v && !v.isNew) {
+      const list = policyDiff(v, it.n, { slot: it.slot, ptype: it.ptype, nmtype: it.nmtype, motorHere: motor.has(it.vkey) });
+      it.other = !!list.other;   // this vehicle already has the policy of another year: it is never replaced
+      for (const d of list) { const k = 'V|' + v.id + '|' + d.key; bestDiff(best, k, { ...d, k, label: `${v.plate} · ${ymText(v.ym)}` }); }
     }
     const c = rowCust(it);
     if (c && !c.isNew) for (const d of diff(c, it.n, folder)) if (FIELD_GROUPS.customer.includes(d.key) && d.key !== 'name') {
       const k = 'C|' + c.id + '|' + d.key;
-      if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: c.name };
+      bestDiff(best, k, { ...d, rank: 1, k, label: c.name });
     }
   }
   return Object.values(best).map(d => ({ ...d, on: U.toggles[d.k] ?? d.on }));
@@ -2065,14 +1999,18 @@ function aiLine(it) {
   const why = it.how ? ` · ${t('su.by.' + it.how)}` : '';
   const nd = it.nameDiff && !it.picked.cid ? `<p class="ai-line err">${icon('alert', 14)}${esc(t('su.nameDiff', { x: it.nameDiff }))}</p>` : '';
   const pc = it.n?.prb?.check, pb = pc && pc.ok === false ? `<p class="ai-line err">${icon('alert', 14)}${esc(t('su.prbBad', { v: pc.vatExpected.toFixed(2), t: pc.totalExpected.toFixed(2) }))}</p>` : '';
-  return `<p class="hint">${icon('sparkle', 13)} ${t('ai.found', { x: t('dt.' + (it.n?.docType || 'other')) })}${why}</p>${nd}${pb}`;
+  const ask = it.ask && !it.vkey ? `<div class="up-ask"><p class="ai-line err">${icon('alert', 14)}${t('su.askRenew')}</p><div class="up-ask-b">${it.ask.ids.map(id => vehChoices(it.cid).find(v => v.id === id)).filter(Boolean).map(v =>
+    `<button type="button" class="btn ghost sm" data-act="up-ask" data-v="${esc(v.id)}">${icon('car', 15)}<span>${t('su.askSame', { x: `<bdi>${esc(vehLabel(v))}</bdi>` })}</span></button>`).join('')}
+    <button type="button" class="btn ghost sm" data-act="up-ask" data-v="__renew">${icon('plus', 15)}<span>${t('su.askNew', { x: esc(ymText(it.ask.ym)) })}</span></button></div></div>` : '';
+  const other = it.other ? `<p class="ai-line err">${icon('alert', 14)}${t('su.otherYear')}</p>` : '';
+  return `<p class="hint">${icon('sparkle', 13)} ${t('ai.found', { x: t('dt.' + (it.n?.docType || 'other')) })}${why}</p>${nd}${pb}${ask}${other}`;
 }
 const confChip = c => `<em class="conf ${{ high: 'c-hi', mid: 'c-mid', low: 'c-lo', hint: 'c-mid', none: 'c-lo' }[c] || 'c-lo'}">${t('su.conf.' + c)}</em>`;
 const fmtVal = (k, v) => !v ? '' : DATE_FIELDS.has(k) ? fmtDay(v) : v;
 function diffRows(list, attr) {
   return list.map(x => `<label class="drow ${x.conf < 0.6 ? 'lo' : x.conf < 0.85 ? 'mid' : ''}"><input type="checkbox" ${attr}="${esc(x.k || x.key)}" ${x.on ? 'checked' : ''}>
     <span class="d-k">${x.label ? `<bdi>${esc(x.label)}</bdi> · ` : ''}${t('cf.' + x.key)}${x.note ? ` <em class="conf c-lo">${t(x.note)}</em>` : x.conf < 0.85 ? ` <em class="conf c-${x.conf < 0.6 ? 'lo' : 'mid'}">${t(x.conf < 0.6 ? 'conf.lo' : 'conf.mid')}</em>` : ''}</span>
-    <span class="d-v"><s>${esc(fmtVal(x.key, x.old)) || '—'}</s>${icon('chev', 14)}<b>${esc(fmtVal(x.key, x.new))}</b></span></label>`).join('');
+    <span class="d-v"><s>${esc(fmtVal(x.key, x.old)) || '—'}</s>${icon('chev', 14)}<b>${esc(fmtVal(x.key, x.new))}</b>${x.by && BASICS.includes(x.key) ? ` <em class="conf c-mid">${t('vh.from.' + x.by)}</em>` : ''}</span></label>`).join('');
 }
 const opt = (v, l, cur, extra = '') => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''} ${extra}>${esc(l)}</option>`;
 /** New customers / vehicles this upload would make: shown on top, each with its own "make it" box */
@@ -2092,7 +2030,7 @@ function drawPending() {
       <div class="su-f"><label>${t('cf.plate')} *<input data-nv-f="plate" value="${esc(n.data.plate || '')}" maxlength="40"></label>
         <label>${t('vh.monthFolder')}<input type="month" data-nv-f="ym" value="${esc(n.ym)}"></label>
         <label>${t('cf.brand')} / ${t('cf.model')}<input data-nv-f="model" value="${esc([n.data.brand, n.data.model].filter(Boolean).join(' '))}"></label>
-        <label>${t('cf.vin')}<input data-nv-f="vin" value="${esc(n.data.vin || '')}" dir="ltr"></label></div></div>`; }).join('')}</section>` : '';
+        <label>${t('cf.vin')}<input data-nv-f="vin" value="${esc(n.data.vin || '')}" dir="ltr"></label></div>${n.data.basicFrom ? `<p class="hint">${icon('info', 13)} ${t('vh.from.' + n.data.basicFrom.split(':')[0])}: ${n.data.basicFrom.split(':')[1].split(',').map(k => t('cf.' + k)).join(', ')}</p>` : ''}</div>`; }).join('')}</section>` : '';
 }
 function drawUpload() {
   const el = $('#upList'); if (!el || !U) return;
@@ -2146,22 +2084,20 @@ function rowTypes(it) {
 /** A choice in a row changed (customer, vehicle, folder) */
 function rowPick(it, k, val) {
   if (k === 'cid') {
-    if (val === '__new') { it.cid = newCustFor({ name: '' }); }
+    if (val === '__new') { const key = 'x' + Date.now().toString(36); U.newCust[key] = { key, ok: false, edit: {}, data: { name: '', nameEn: '', phone: '', idNo: '', address: '' } }; it.cid = 'C:' + key; }
     else it.cid = val;
     it.picked.cid = true; it.touched = true; it.cconf = 'high';
-    it.vkey = ''; it.picked.veh = false; it.vconf = 'none';
+    it.picked.veh = false; it.vid0 = '';
     const list = vehChoices(it.cid);
-    if (it.n && !isC(it.slot)) { const f = findVehicle(it.n.values, it.slot, list); if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; } else if (f.add) { it.vkey = newVehFor(it.cid, it.n.values, f.ym || ymForVehicle(it.n.values, todayIso())); it.vconf = 'new'; } }
-    if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vkey = list[0].id; it.vconf = 'high'; }
+    if (list.length === 1 && !list[0].isNew && !isC(it.slot)) it.vid0 = list[0].id;
   } else if (k === 'vkey') {
-    if (val === '__new') it.vkey = newVehFor(it.cid, it.n?.values?.plate ? it.n.values : {}, ymForVehicle(it.n?.values || {}, todayIso()));
+    if (val === '__new' || val === '__renew') it.vkey = newVehicle(U, {}, it.cid, it.n?.values || {}, it.ask?.ym || ymForVehicle(it.n?.values || {}, todayIso()), true);
     else it.vkey = val;
     it.picked.veh = true; it.touched = true; it.vconf = 'high';
   } else if (k === 'slot') { it.slot = val; it.picked.slot = true; it.sconf = 'high'; if (isC(val)) { it.vkey = ''; it.picked.veh = false; it.vconf = 'none'; } }
-  else if (k === 'ptype') { it.ptype = PTYPES.includes(val) ? val : ''; if (it.ptype !== 'nonmotor') it.nmtype = ''; it.picked.ptype = true; it.ptAi = false; return drawUpload(); }
-  else if (k === 'nmtype') { it.nmtype = NMTYPES.includes(val) ? val : ''; it.picked.ptype = true; it.ptAi = false; return drawUpload(); }
-  it.conf = rowConf(it);
-  for (const x of U.items) autoName(x);
+  else if (k === 'ptype') { it.ptype = PTYPES.includes(val) ? val : ''; if (it.ptype !== 'nonmotor') it.nmtype = ''; it.picked.ptype = true; it.ptAi = false; }
+  else if (k === 'nmtype') { it.nmtype = NMTYPES.includes(val) ? val : ''; it.picked.ptype = true; it.ptAi = false; }
+  planUpload();
   drawUpload();
 }
 
@@ -2183,6 +2119,8 @@ async function doUpload(btn) {
   u.busy = true; drawUpload();
   u.made ||= {};   // key -> real id, so "Save" again after an error never makes anything twice
   let done = 0, failed = null, firstCid = '', firstVid = '';
+  // what the user saw and ticked, before any row is marked as saved (kept for "Save" again after an error)
+  const ch = u.ch = Object.values(Object.fromEntries([...(u.ch || []), ...uploadDiff().filter(x => x.on)].map(x => [x.k, x])));
   try {
     for (const n of nc) if (!u.made['C:' + n.key]) {
       btn.textContent = t('su.making');
@@ -2217,7 +2155,7 @@ async function doUpload(btn) {
       // a doubtful AI date (end not after start, or years later: BE/CE mix-up) is not used for the file
       const nv = !cs && it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
       let exp = it.n?.notes?.policyExpiry ? '' : vals.policyExpiry || '';
-      if (nv && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
+      if (nv && docKind(it.n, it.slot, it).kind === 'motor' && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
       const note = it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '';
       // v5.1: customer-level folder (ID card, company certificate, Non-Motor of the customer): no vehicle
       const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
@@ -2235,12 +2173,14 @@ async function doUpload(btn) {
       if (U === u) drawUpload();
     }
     // the ticked "old -> new" changes: merged into the vehicle / customer by the backend
-    const ch = uploadDiff().filter(x => x.on), upd = {};
-    for (const x of ch) { const [kind, id, key] = x.k.split('|'); (upd[kind + '|' + id] ||= { kind, id, v: {} }).v[key] = x.new; }
+    const upd = {};
+    for (const x of ch) { const [kind, id, key] = x.k.split('|'), g = upd[kind + '|' + id] ||= { kind, id, v: {}, rows: [] }; g.v[key] = x.new; g.rows.push(x); }
+    for (const g of Object.values(upd)) if (g.kind === 'V') g.v = fieldsToSave(vehById(g.id), g.rows);
     for (const g of Object.values(upd)) {
       if (g.kind === 'V') { const id = u.made[g.id] || g.id; if (!id.startsWith('L:')) await S.store.saveVehicle({ id, ...g.v }); }
       else { const c = cust(g.id); const chk = checkCustomer({ ...c, ...g.v }); if (!Object.keys(chk.errors).length) await S.store.saveCustomer({ id: c.id, name: c.name, ...g.v }); else toast(t('diff.invalid'), 'err'); }
     }
+    u.ch = [];
   } catch (e) { failed = e; }
   finally {
     u.busy = false;
@@ -2625,7 +2565,8 @@ async function detectFor(gi) {
       const blob = await S.store.getBlob(f.id);
       const file = new File([blob], f.name, { type: blob.type || f.mime || 'application/pdf' });
       const n = normalize(await S.store.aiExtract(await prepare([file])));
-      ai[f.id] = { ...n.values };
+      const own = docKind(n, slotFromAi(n) || '1').kind;
+      ai[f.id] = { ...n.values, _own: own === 'prb' || own === 'nonmotor' ? composeVehicle([{ n, slot: slotFromAi(n) || '1' }]) : null };
     } catch (e) { ai[f.id] = e.code === 'ai_cancel' ? { skipped: true } : { failed: true }; }   // no reading: stays "please choose"
     g.detecting.a++;
     const p = $(`#mvDet${gi}`); if (p) p.innerHTML = `<span class="spin sm"></span>${t('mv.detecting', { a: g.detecting.a, b: g.detecting.b })}`;
@@ -2920,12 +2861,21 @@ async function aeQueue() {
         r.ai = 'done';
       } catch (e) { r.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; r.err = e.code === 'ai_cancel' ? '' : aiErr(e); }
       if (AE !== ae) return;
-      aePlace(r);
+      aePlaceAll();
       drawAiEdit();
     }
   };
   await Promise.all([worker(), worker()]);
   if (AE === ae && ae.stop) { for (const r of ae.rows) if (r.ai === 'wait') { r.ai = 'stopped'; r.st = 'skip'; } drawAiEdit(); }
+}
+/** Every row again, in the fixed order of js/policies.js: the order in which files are read never matters */
+function aePlaceAll() {
+  const old = AE.newVeh;
+  AE.newVeh = {};
+  for (const r of AE.rows) if (r.touched && r.pick.vkey.startsWith('N:')) { const k = r.pick.vkey.slice(2); if (old[k]) AE.newVeh[k] ||= { ...old[k], docs: [] }; }
+  const done = AE.rows.filter(r => !['wait', 'busy', 'skip', 'stopped'].includes(r.ai) && !r.touched).map(r => ({ r, n: r.n, f: r.f, slot: r.n ? slotFromAi(r.n) : '' })).sort(docRank);
+  for (const x of done) aePlace(x.r);
+  for (const [k, n] of Object.entries(AE.newVeh)) if (old[k]?.ok) n.ok = true;
 }
 /** The AI's suggestion for a row (low confidence / error -> "please choose", the row stays as it is) */
 function aePlace(r) {
@@ -2936,7 +2886,8 @@ function aePlace(r) {
   let vkey = s.vid;
   if (s.add) {
     const key = AE.cid + '|' + plateKey(s.add.plate) + '|' + s.add.ym;
-    if (!AE.newVeh[key]) { const data = {}; for (const k of VFIELDS) if (r.n.values[k]) data[k] = r.n.values[k]; data.plate = s.add.plate; AE.newVeh[key] = { key, ym: s.add.ym, ok: false, data }; }
+    if (!AE.newVeh[key]) { AE.newVeh[key] = { key, ym: s.add.ym, ok: false, data: {} }; }
+    const nv = AE.newVeh[key]; nv.docs = [...(nv.docs || []), { n: r.n, slot: s.slot, nmtype: r.f.nmtype }]; nv.data = { ...composeVehicle(nv.docs), plate: s.add.plate };
     vkey = 'N:' + key;
   }
   r.pick = { vkey, slot: s.slot, name: s.name };
@@ -2957,10 +2908,9 @@ function aeDiff() {
     if (!r.n || r.st === 'choose' || r.st === 'skip' || !['1', '2', '3'].includes(r.pick.slot)) continue;
     const v = S.vehicles.find(x => x.id === r.pick.vkey);
     if (!v) continue;
-    for (const d of diff(v, r.n, 'policy')) {
-      if (!VFIELDS.includes(d.key) || d.key === 'plate') continue;
+    for (const d of policyDiff(v, r.n, { slot: r.pick.slot, ptype: r.f.ptype, nmtype: r.f.nmtype, motorHere: AE.rows.some(x => x.n && x.pick.vkey === v.id && docKind(x.n, x.pick.slot, x.f).kind === 'motor') })) {
       const k = v.id + '|' + d.key;
-      if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: vehLabel(v) };
+      bestDiff(best, k, { ...d, k, label: vehLabel(v) });
     }
   }
   return Object.values(best).map(d => ({ ...d, on: AE.vd[d.k] ?? d.on }));
@@ -3010,6 +2960,7 @@ function drawAiEdit() {
 }
 /** a choice in a row changed */
 function aePick(r, k, val) {
+  r.touched = true;
   r.pick[k] = val;
   if (k === 'name') { r.nameEdited = true; return; }
   if (!r.nameEdited) { const v = aeVeh(r.pick.vkey); r.pick.name = v && r.pick.slot ? vehicleFileName({ vehicle: v, customer: cust(AE.cid), slot: r.pick.slot, ext: extOf(r.f.name) }) : r.f.name; }
@@ -3045,8 +2996,8 @@ async function aiEditSave(btn) {
       return { id: r.f.id, name: r.pick.name !== r.f.name ? r.pick.name.trim() : '', vehicleId: moved ? real[r.pick.vkey] : '', slot: moved ? r.pick.slot : '' };
     });
     const byV = {};
-    for (const x of vd) { const [vid, key] = x.k.split('|'); (byV[vid] ||= {})[key] = x.new; }
-    let vehicles = Object.entries(byV).map(([id, fields]) => ({ id, fields }));
+    for (const x of vd) (byV[x.k.split('|')[0]] ||= []).push(x);
+    let vehicles = Object.entries(byV).map(([id, list]) => ({ id, fields: fieldsToSave(vehById(id), list) }));
     const queue = items.slice();
     let tries = 0;
     do {
@@ -3885,7 +3836,8 @@ const ACT = {
     }
     drawUpload(); aiQueue();
   },
-  'up-remove'(el) { if (!U) return; U.items.splice(+el.closest('.up-row').dataset.i, 1); U.items.length ? drawUpload() : closeSheet(); },
+  'up-ask'(el) { const it = U?.items[+el.closest('.up-row').dataset.i]; if (it) rowPick(it, 'vkey', el.dataset.v); },
+  'up-remove'(el) { if (!U || U.busy) return; U.items.splice(+el.closest('.up-row').dataset.i, 1); planUpload(); U.items.length ? drawUpload() : closeSheet(); },
   'do-upload': doUpload,
   'ai-new'(el) { return ACT.smart(el); },   // v3 "Add customer with AI" is now Smart upload
   'up-ai-retry'(el) { const it = U?.items[+el.closest('.up-row').dataset.i]; if (!it) return; it.ai = 'wait'; it.err = ''; drawUpload(); aiQueue(); },
@@ -4126,8 +4078,8 @@ document.addEventListener('input', e => {
   }
   else if ((el.dataset.ncF || el.dataset.nvF) && U) {
     const card = el.closest('[data-nc],[data-nv]');
-    if (el.dataset.ncF) U.newCust[card.dataset.nc].data[el.dataset.ncF] = el.value;
-    else { const n = U.newVeh[card.dataset.nv], k = el.dataset.nvF; if (k === 'ym') n.ym = el.value; else if (k === 'model') { n.data.model = el.value; delete n.data.brand; } else n.data[k] = el.value; }
+    if (el.dataset.ncF) { const n = U.newCust[card.dataset.nc]; n.data[el.dataset.ncF] = (n.edit ||= {})[el.dataset.ncF] = el.value; }
+    else { const n = U.newVeh[card.dataset.nv], k = el.dataset.nvF; n.edit ||= {}; if (k === 'ym') n.ym = n.edit.ym = el.value; else if (k === 'model') { n.data.model = n.edit.model = el.value; delete n.data.brand; n.edit.brand = ''; } else n.data[k] = n.edit[k] = el.value; }
     for (const x of U.items) autoName(x);
     for (const x of $$('.up-row')) { const it = U.items[+x.dataset.i], inp = x.querySelector('[data-u="name"]'); if (it && inp && document.activeElement !== inp) inp.value = it.name; }
   }
@@ -4166,8 +4118,8 @@ document.addEventListener('change', e => {
   }
   if (e.target.hasAttribute('data-prb-route') && U && !U.busy) {
     const it = U.items[+e.target.dataset.prbRoute];
-    it.prbRoute = e.target.checked; if (!it.prbRoute) placeRow(it);
-    hintRows(); drawUpload(); return;
+    it.prbRoute = e.target.checked; it.routePicked = true;
+    planUpload(); drawUpload(); return;
   }
   const el = e.target;
   if (el.dataset.nvF && U) { drawUpload(); return; }   // a new vehicle's plate or month: month column and names

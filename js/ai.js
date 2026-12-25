@@ -23,8 +23,8 @@ const UPDATES = {
   prev: ['name', 'nameEn', 'phone', 'idNo', 'address', 'brand', 'model', 'year', 'color', 'plate', 'province', 'vin', 'engineNo'],
   receipt: [],
   other: [],
-  // v4.4.1: a พ.ร.บ. never changes a customer's name (its insured is often a company, not the customer)
-  prb: ['brand', 'model', 'year', 'color', 'plate', 'province', 'vin', 'engineNo', 'insurer', 'policyNo', 'policyType', 'premium', 'contractDate', 'policyStart', 'policyExpiry'],
+  // v6.1: a พ.ร.บ. never changes Motor, vehicle or customer data; its own fields are filled by js/policies.js
+  prb: [],
 };
 
 /* ---------- v4.4.1 helpers ---------- */

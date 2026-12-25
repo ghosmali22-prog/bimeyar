@@ -108,6 +108,18 @@ const VFIELDS = {
   contractDate: 'date', policyStart: 'date', policyExpiry: 'date', note: 500,
   vtype: 12, vcolor: 2,   // v4.10 card icon (car / pickup / van / suv / moto / truck) and card colour (palette index); optional
 };
+/**
+ * v6.1: own number, insurer, start, end and premium of the พ.ร.บ. (prb…) and of each kind of Non-Motor policy (nm<Kind>…)
+ * of a vehicle; all optional, sent back only when filled. Same names as POLICY_FIELDS in js/vehicles.js.
+ * basicFrom = "prb:plate,vin,brand": basic data that came from a พ.ร.บ. / Non-Motor policy (no Motor policy yet).
+ */
+const POLICY_PAIRS = ['prb', 'nmCarrier', 'nmCargo', 'nmFire', 'nmPa', 'nmLiability', 'nmOther'];
+const POLICY_KEYS = [];
+POLICY_PAIRS.forEach(p => {
+  const f = { No: 60, Insurer: 80, Start: 'date', End: 'date', Premium: 20 };
+  Object.keys(f).forEach(k => { VFIELDS[p + k] = f[k]; POLICY_KEYS.push(p + k); });
+});
+VFIELDS.basicFrom = 60; POLICY_KEYS.push('basicFrom');
 
 /**
  * v4.4: Claude reads the documents first (every AI feature goes through aiExtract). Change the model here only.
@@ -2309,6 +2321,7 @@ function vehicleMerge(old, fields, user, update) {
   Object.keys(fields).forEach(k => { if (fields[k]) d[k] = fields[k]; else delete d[k]; });
   if (!d.plate) throw err('bad_request', 'Plate is required');
   if (d.policyStart && d.policyExpiry && d.policyExpiry <= d.policyStart) throw err('bad_request', 'Expiry must be after start');
+  POLICY_PAIRS.forEach(p => { if ((fields[p + 'Start'] || fields[p + 'End']) && d[p + 'Start'] && d[p + 'End'] && d[p + 'End'] <= d[p + 'Start']) throw err('bad_request', 'Expiry must be after start'); });
   d.by = old.by || user.email;
   if (update) d.updBy = user.email;
   return d;
@@ -2424,7 +2437,7 @@ function monthPlateConflict(target, f) {
 function toVehicle(f, customerId, ym, folders) {
   const d = parseObj(f.description);
   const v = { id: f.id, customerId, ym, folderName: f.name, createdAt: f.createdTime || '', by: d.by || '', folders: folders || {} };
-  Object.keys(VFIELDS).forEach(k => { v[k] = d[k] || ''; });
+  Object.keys(VFIELDS).forEach(k => { if (d[k] || POLICY_KEYS.indexOf(k) < 0) v[k] = d[k] || ''; });
   if (!v.plate) v.plate = tagOf(f, 'plate') || f.name;
   return v;
 }
