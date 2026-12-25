@@ -206,6 +206,11 @@ to a production system. Talk to the owner (Pejman) in Persian.
 - **Policies** (`js/policies.js`): Motor (`policyNo`, `policyStart`, `policyExpiry`, …) is the source of truth of a vehicle.
   A พ.ร.บ. or Non-Motor policy fills only its own optional fields (`prb*`, `nm*`). Missing or mixed dates are only
   listed to check, never changed by the app.
+- **v6.1.1 (frontend only)**: plate search goes through `plateQuery` / `plateHits` / `plateHas` (js/vehicles.js) in every
+  search, also `ask()` (js/assistant.js, test `ask`): never compare plates with `norm()` only. End dates live only on the
+  page `exp` (`drawExp`, `expiryPage` in js/dash.js); the home card opens it with `exp-open` (`data-k` type, `data-w` time).
+  A row's own button goes first in `.eacts` of `expRow` with its own `data-act`; the row has `data-kind`, `data-veh`,
+  `data-exp`. Rollback: tag `v6.1.0-stable`, backend stays Version 34.
 - **Status**: LIVE (PR #47 merged 25 Dec 2026; backend Version 34 DEPLOYED 25 Dec 2026, Code.gs from 6b0ed52), `APP_VERSION` 6.1.0, SW cache `bimeyar-v6.1.0`, shell adds `js/policies.js`,
   `js/live.js`, `js/saver.js`; needs backend **Version 34**
   (the v6.0.1 app also works completely with it: `node tests/compat-v601.test.mjs`).

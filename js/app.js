@@ -15,7 +15,7 @@ import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, NM_KINDS, polKeys, policyO
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
-import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll, datesToCheck, prbLinks } from './dash.js';
+import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll, expiryPage, EXP_WINS, datesToCheck, prbLinks } from './dash.js';
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
@@ -47,8 +47,8 @@ try { savedMode = localStorage.getItem('by_mode'); } catch { }
 const S = {
   prbDash: null, prbDashStore: null, prbDashRequest: 0, payScale: 'weeks',
   view: 'dash', customers: [], files: [], invoices: [], vehicles: [], exp: {}, vexp: {}, renew: [], company: null, sel: null, store: null,
-  allVeh: false,         // v6.1: "show all vehicles" pressed during a plate search
-  expKind: '',   // v6.1: type filter of the end dates ('' = all)
+  allVeh: '',            // v6.1: customer whose "show all vehicles" was pressed during a plate search
+  expKind: '', expWin: '',   // page "Policies expiring": type and time filter ('' = all, time: expired | d30)
   openVeh: '', openSlot: '', openCslot: '',   // v4: the open vehicle card and folder in the case file; v5.1 customer-level folder
   gate: null,            // null | 'loading' | 'signin' | 'expired' | 'deny' | 'config' | 'gis' | 'unlock' | 'setpin' (v3.3)
   pinLeft: null, pinMsg: '',   // unlock screen: wrong attempts left / message
@@ -556,7 +556,6 @@ const VIEWS = {
   // v5.1 dashboard (design-ref/1-dashboard-desktop.png): greeting, three chart cards, the customers panel
   dash: () => `<section class="title-row hello" id="hello"></section>
     <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
-    <section class="xbox" id="expbox" data-glass="3"></section>
     <section class="panel" id="panel" data-glass="3"></section>`,
   quotes: () => `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,
   dues: () => `${titleRow('pd')}<section id="duespage"></section>`,
@@ -979,7 +978,7 @@ function drawCharts() {
     hl.innerHTML = `<div><h1>${esc(name ? t('hi.' + g, { x: name }) : t('hi.' + g + '0'))}</h1><p>${esc(date)} · ${esc(n ? t('hi.attn', { n }) : t('hi.attn0'))}</p>${staffNew() ? `<button class="staff-new" data-act="hs-open"><i aria-hidden="true"></i>${icon('history', 15)}<span>${t('st.newWork')}</span>${icon('chev', 14)}</button>` : ''}</div>
       <div class="title-actions" data-need="edit"><button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button></div>`;
   }
-  const head = (ic, tone, title, sub, subTh) => `<header class="ch-h"><span class="ch-ico ${tone}">${icon(ic, 18)}</span><span class="ch-t"><b>${title}</b><small ${subTh ? 'lang="th"' : ''}>${sub}</small></span><span class="mini-btn" aria-hidden="true">${icon('out', 15)}</span></header>`;
+  const head = (ic, tone, title, sub, subTh, act) => `<header class="ch-h"><span class="ch-ico ${tone}">${icon(ic, 18)}</span><span class="ch-t"><b>${title}</b><small ${subTh ? 'lang="th"' : ''}>${sub}</small></span>${act ? `<button type="button" class="mini-btn" data-act="${act}" aria-label="${esc(title)}">${icon('out', 15)}</button>` : `<span class="mini-btn" aria-hidden="true">${icon('out', 15)}</span>`}</header>`;
   // payments: "Now" = overdue (red), then the next 7 weeks
   const bars = duesBars('pay', t('pay.title'), [{ n: overdue.length, rows: overdue, label: t('pay.overdue'), short: t('ch.now'), tone: 'bad' },
     ...bk.weeks.slice(0, 7).map(b => ({ ...b, label: `${fmtDay(b.start)} – ${fmtDay(b.end)}`, short: fmtDayShort(b.start), tone: '' }))]);
@@ -996,13 +995,12 @@ function drawCharts() {
     <div class="ch-big"><b>${num(month.length)}</b><span>${t('ch.payMonth')}</span>${overdue.length ? `<button type="button" class="pill bad dotted" data-act="dues-list" data-group="${duesGroup('pay', t('pay.overdue'), overdue)}">${esc(t('ch.overdue', { n: overdue.length }))}</button>` : ''}</div>
     ${bars}
   </article>
-  <article data-glass="4" class="card chart c-exp" data-act="go" data-view="exp" style="--i:2">
-    ${head('clock', 'bad', t('ch.exp'), '<bdi dir="ltr">Motor · Non‑Motor · <span lang="th">พ.ร.บ.</span></bdi>')}
-    <div class="ch-big"><b>${num(ex.soon.length)}</b><span>${t('ch.next30')}</span>${ex.expired.length ? `<em class="pill bad dotted">${esc(t('ch.expired', { n: ex.expired.length }))}</em>` : ''}</div>
+  <article data-glass="4" class="card chart c-exp" data-act="exp-open" style="--i:2">
+    ${head('clock', 'bad', t('ch.exp'), '<bdi dir="ltr">Motor · Non‑Motor · <span lang="th">พ.ร.บ.</span></bdi>', false, 'exp-open')}
+    <div class="ch-big"><b>${num(ex.soon.length)}</b><span>${t('ch.next30')}</span>${ex.expired.length ? `<button type="button" class="pill bad dotted" data-act="exp-open" data-w="expired">${esc(t('ch.expired', { n: ex.expired.length }))}</button>` : ''}</div>
     <div class="stack" aria-hidden="true">${seg('motor')}${seg('nonmotor')}${seg('prb')}${ex.soon.length ? '' : '<i class="k-none" style="flex:1"></i>'}</div>
-    <ul class="legend">${['motor', 'nonmotor', 'prb'].map(k => `<li><i class="k-${k}"></i><span ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</span><b>${num(ex.counts[k])}</b></li>`).join('')}</ul>
+    <ul class="legend">${['motor', 'nonmotor', 'prb'].map(k => `<li><button type="button" data-act="exp-open" data-k="${k}"><i class="k-${k}"></i><span ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</span><b>${num(ex.counts[k])}</b></button></li>`).join('')}</ul>
   </article>`;
-  drawExpBox(ex);
   const dots = $('#chartDots');
   if (dots) dots.innerHTML = [0, 1, 2].map(i => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('');
   el.onscroll = () => {   // phone carousel: the dot of the card in view
@@ -1011,41 +1009,36 @@ function drawCharts() {
   };
 }
 const drawDues = drawCharts;
-/* ---------- v6.1 end dates of Motor, Non-Motor and พ.ร.บ. together (home + Renewals page) ---------- */
+/* ---------- v6.1 end dates of Motor, Non-Motor and พ.ร.บ. together (page "Policies expiring") ---------- */
 const kindOfRow = x => `${kindChip(x.kind)}${x.nm && x.nm !== 'other' ? ` <span>${esc(t('nm.' + x.nm))}</span>` : ''}`;
-/** All / Motor / Non-Motor / พ.ร.บ. with the number of rows of each */
-const kindTabs = rows => `<div class="mchips xk" role="group" aria-label="${esc(t('fl.ptype'))}">${['', 'motor', 'nonmotor', 'prb'].map(k => {
-  const n = k ? rows.filter(x => x.kind === k).length : rows.length;
-  return `<button type="button" class="${S.expKind === k ? 'on' : ''}" data-act="exp-kind" data-k="${k}" aria-pressed="${S.expKind === k}" ${k === 'prb' ? 'lang="th"' : ''}>${k ? KIND_LABEL[k] : t('ex.all')} ${num(n)}</button>`; }).join('')}</div>`;
+/** Filters of the page: type of insurance, and expired / next 30 days / all; with the number of rows of each (expiryPage) */
+const expTabs = pg => {
+  const tab = (act, k, on, label, n, th) => `<button type="button" class="${on ? 'on' : ''}" data-act="${act}" data-k="${k}" aria-pressed="${on}" ${th ? 'lang="th"' : ''}>${label} <i>${num(n)}</i></button>`;
+  return `<div class="xtabs"><div class="mchips" role="group" aria-label="${esc(t('fl.ptype'))}">${['', 'motor', 'nonmotor', 'prb'].map(k => tab('exp-kind', k, S.expKind === k, k ? KIND_LABEL[k] : t('ex.allKinds'), pg.kinds[k], k === 'prb')).join('')}</div>
+    <div class="mchips" role="group" aria-label="${esc(t('ex.when'))}">${EXP_WINS.map(w => tab('exp-win', w, S.expWin === w, t(w ? 'ex.' + w : 'ex.all'), pg.wins[w])).join('')}</div></div>`;
+};
 const insuredOf = id => S.prbDash?.insured?.find(i => i.id === id);
 /** One row: type, plate, customer, end date, days left; it opens that vehicle (a พ.ร.บ. without a vehicle: its insured) */
 function expRow(x, i = 0) {
   const c = x.cid ? cust(x.cid) : null, v = x.vid ? vehById(x.vid) : null, d = x.d;
   const name = c?.name || insuredOf(x.insuredId)?.name || x.row?.insuredName || '—', plate = v?.plate || x.row?.plate || '';
   const act = c ? `data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}` : `data-act="dues-prb" data-id="${esc(x.insuredId || '')}"`;
-  return `<div class="erow frost" style="--i:${Math.min(i, 14)}">${c ? avaHtml(c) : `<span class="ft">${icon('shield', 20)}</span>`}
+  // the whole row opens the vehicle. `.eacts` is the place for the row's own buttons: a button in it with its own data-act
+  // (first in the group, e.g. "not renewed") does only its own action; data-kind / data-veh / data-exp name the policy.
+  return `<div class="erow frost xrow ${d < 0 ? 'late' : ''}" ${act} data-kind="${x.kind}" data-exp="${esc(x.exp)}" style="--i:${Math.min(i, 14)}">${c ? avaHtml(c) : `<span class="ft">${icon('shield', 20)}</span>`}
     <button class="emain" ${act}><b>${plate ? `<bdi dir="ltr">${esc(plate)}</bdi> · ` : ''}${esc(name)}</b><small>${kindOfRow(x)} ${esc([x.insurer, x.no].filter(Boolean).join(' · '))}</small></button>
     <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(x.exp)}</b></span>
     <em class="pill st ${d < 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
-    ${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
-    <button class="icon-btn" ${act} title="${t('a.open')}" aria-label="${t('a.open')}">${icon('chev', 17)}</button></div>`;
+    <span class="eacts">${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}" aria-label="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
+      <button class="icon-btn" ${act} title="${t('a.open')}" aria-label="${t('a.open')}">${icon('chev', 17)}</button></span></div>`;
 }
 const checkNow = () => datesToCheck({ vehicles: allVeh(), files: S.files, prbRows: prbRowsNow() });
 /** "To check": old records with missing or mixed dates; opening the vehicle is all it does, nothing is changed */
-function checkBox(open = false) {
-  const list = checkNow(); if (!list.length) return '';
+function checkBox(open = false, keep = () => true) {
+  const list = checkNow().filter(keep); if (!list.length) return '';
   const byV = new Map(); for (const x of list) byV.set(x.vid, [...(byV.get(x.vid) || []), x]);
   return `<details class="xcheck" ${open ? 'open' : ''}><summary>${icon('alert', 16)}<b>${t('ex.check')}</b> <em class="cnt">${num(byV.size)}</em><small>${t('ex.checkSub')}</small></summary>
     <div class="dues-list">${[...byV].map(([vid, a]) => { const v = vehById(vid), c = cust(a[0].cid); return `<div class="dues-row"><button class="dues-row-main" data-act="open-customer" data-id="${esc(a[0].cid)}" data-veh="${esc(vid)}"><b><bdi dir="ltr">${esc(v?.plate || '—')}</bdi> · ${esc(c?.name || '')}</b>${a.map(x => `<small>${t('ex.why.' + x.why)}</small>`).join('')}</button></div>`; }).join('')}</div></details>`;
-}
-const HOME_EXP = () => narrow() ? 4 : 8;
-function drawExpBox(ex = expNow()) {
-  const el = $('#expbox'); if (!el) return;
-  const all = ex.rows, rows = all.filter(x => !S.expKind || x.kind === S.expKind), near = rows.filter(x => x.d >= -30), list = (near.length ? near : rows).slice(0, HOME_EXP());
-  el.hidden = !all.length && !checkNow().length;
-  el.innerHTML = el.hidden ? '' : `<header class="xbox-h"><h2>${t('ex.box')}</h2>${kindTabs(all)}</header>
-    <div class="explist">${list.map(expRow).join('') || `<p class="none">${t('ex.none')}</p>`}</div>
-    <footer class="xbox-f">${rows.length > list.length ? `<button type="button" class="btn ghost sm" data-act="go" data-view="exp">${icon('clock', 15)}<span>${t('ex.allRows', { n: rows.length })}</span></button>` : ''}</footer>${checkBox()}`;
 }
 /** Payments due page (from the chart): overdue, the next 7 days, later */
 function drawDuesPage() {
@@ -1414,7 +1407,7 @@ function caseFile(c, mine) {
   const tab = S.folderTab;
   // v5.1: one list of vehicle cards (no month headings); the months are filter chips
   // v6.1: during a plate search only the matching vehicles; one button shows the others
-  const pf = hasPanel() && !S.allVeh ? plateFind(S.filters.q.trim()) : null, only = pf && all.some(v => pf.ids.has(v.id)) && !all.every(v => pf.ids.has(v.id)) ? pf.ids : null;
+  const pf = hasPanel() && S.allVeh !== c.id ? plateFind(S.filters.q.trim()) : null, only = pf && all.some(v => pf.ids.has(v.id)) && !all.every(v => pf.ids.has(v.id)) ? pf.ids : null;
   const vlist = tab === 'old' ? [] : all.filter(v => (!tab || tab === 'm:' + v.ym) && (!only || only.has(v.id)));
   // v5.1.3: every vehicle card starts closed; one opens only when tapped or when a link / search / upload names it.
   // An open vehicle hidden by the month filter is closed, so it can never stay the (invisible) upload target.
@@ -1493,19 +1486,18 @@ function drawExp() {
     const vs = searchVehicles(q, [x.c], S.vehicles);
     return x.v && vs.length ? vs.some(h => h.v.id === x.v.id) || vs.every(h => h.c.id === x.c.id) && vs.length === vehOf(x.c).length : custMatch(x.c, q);
   };
-  // v6.1: the end dates of all three types, nearest first; grouped expired / 7 / 30 days / later
+  // the end dates of all three types: expired first, then the nearest; grouped expired / 7 / 30 days / later
   const ins = insuredOf;
   const found = expNow().rows.map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
     if (x.kind === 'prb' && !x.c) { if (F.customer) return false; if (pk && plateHas(plateOnly(x.row.plate, x.row.province), pk)) return true; if (pf) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
     return x.c && (!F.customer || x.c.id === F.customer) && (x.v || x.kind === 'motor' || pf ? hit(x) : !q || custMatch(x.c, q));
   });
-  const rows = found.filter(x => !S.expKind || x.kind === S.expKind);
-  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7 && x.d <= 30], ['later', x => x.d > 30]];
+  const pg = expiryPage(found, { kind: S.expKind, win: S.expWin });
+  const check = checkBox(!!$('.xcheck', el)?.open, x => (!F.customer || x.cid === F.customer) && (pf ? pf.ids.has(x.vid) : !q || custMatch(cust(x.cid) || {}, q)));
   let i = 0;
-  el.innerHTML = kindTabs(found) + checkBox() + (rows.length ? groups.map(([k, fn]) => {
-    const g = rows.filter(fn); if (!g.length) return '';
-    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(x => expRow(x, i++)).join('')}`;
-  }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.none')}</h3><p>${t('ex.emptyText')}</p></div>`);
+  const last = pg.groups.some(g => g.k === 'later') ? 'later' : '';   // "To check" comes after the urgent rows, before "Later"
+  el.innerHTML = expTabs(pg) + (pg.n ? pg.groups.map(({ k, rows }) =>
+    `${k === last ? check : ''}<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(rows.length)}</span></h2>${rows.map(x => expRow(x, i++)).join('')}`).join('') + (last ? '' : check) : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.none')}</h3><p>${t('ex.emptyText')}</p></div>` + check);
 }
 
 /* ================= v5.2 section pages: Motor, Non-Motor, พ.ร.บ. (design-ref/4-motor-desktop.png) ================= */
@@ -1745,9 +1737,11 @@ function drawInv() {
     }
     requestAnimationFrame(() => placeInvPill(tabs));
   }
-  const hit = s => !q || norm(s).includes(q);
-  const riRows = ri(tab).filter(i => (!F.customer || i.customerId === F.customer) && (!F.inv || i.status === F.inv) && hit(`${i.no} ${i.cust?.name} ${cust(i.customerId)?.name || ''} ${i.veh?.plate}`));
-  const prbRowsL = tab === 'prb' && !F.customer ? prbInv.filter(i => (!F.inv || (i.status || 'unpaid') === F.inv) && hit(`${i.no} ${i.cust?.name || ''} ${(i.lines || []).map(l => l.plate).join(' ')}`)) : [];
+  // v6.1.1: a plate in any spelling also finds the invoices and bills of that vehicle
+  const pk = plateQuery(F.q), pids = plateFind(F.q.trim())?.ids;
+  const hit = (s, plates = [], vids = []) => !q || norm(s).includes(q) || (!!pk && (plates.some(p => plateHas(p, pk)) || vids.some(id => pids?.has(id))));
+  const riRows = ri(tab).filter(i => (!F.customer || i.customerId === F.customer) && (!F.inv || i.status === F.inv) && hit(`${i.no} ${i.cust?.name} ${cust(i.customerId)?.name || ''} ${i.veh?.plate}`, [i.veh?.plate]));
+  const prbRowsL = tab === 'prb' && !F.customer ? prbInv.filter(i => (!F.inv || (i.status || 'unpaid') === F.inv) && hit(`${i.no} ${i.cust?.name || ''} ${(i.lines || []).map(l => l.plate).join(' ')}`, (i.lines || []).map(l => l.plate))) : [];
   let n = 0;
   const row = (inv, prb) => {
     const c = prb ? null : cust(inv.customerId), act = prb ? 'inv-prb-open' : 'open-invoice';
@@ -1760,7 +1754,7 @@ function drawInv() {
       ${prb ? (inv.status ? invPill(inv.status) : '') : invPill(inv.status)}
       <button class="icon-btn" data-act="${act}" data-id="${esc(inv.id)}" title="${t('inv.open')}" aria-label="${t('inv.open')}">${icon('chev', 17)}</button></div>`;
   };
-  const billRows = tab !== 'motor' ? '' : bills.filter(b => (!F.customer || b.cid === F.customer) && (!F.inv || (b.status || 'unpaid') === F.inv) && hit(`${b.no} ${b.name} ${cust(b.cid)?.name || ''}`))
+  const billRows = tab !== 'motor' ? '' : bills.filter(b => (!F.customer || b.cid === F.customer) && (!F.inv || (b.status || 'unpaid') === F.inv) && hit(`${b.no} ${b.name} ${cust(b.cid)?.name || ''}`, [], b.vids))
     .map(b => `<div class="erow card inv-row" style="--i:${Math.min(n++, 14)}"><span class="ft">${icon('invoice', 20)}</span>
       <button class="emain" data-act="open-bill" data-id="${esc(b.id)}"><b dir="ltr">${esc(b.no)}</b><small>${[esc(cust(b.cid)?.name || b.name || '—'), fmtDay(b.issue), b.n > 1 ? `${num(b.n)} ×` : ''].filter(Boolean).join(' · ')}</small></button>
       <span class="edate"><small>${t('bill.payable')}</small><b class="amt">${baht((+b.payable || 0) / 100)}</b></span>${invPill(b.status || 'unpaid')}
@@ -1917,7 +1911,8 @@ function pickCustomerSheet(next) {
   sheet({ title: t('pick.title'), cls: 'wide', body: `<label class="f grow search">${icon('search', 18)}<input id="pq" type="search" placeholder="${t('c.search')}" autocomplete="off"></label><div class="as-res" id="plist"></div>` });
   const draw = q => {
     const el = $('#plist'); if (!el) return;
-    el.innerHTML = S.customers.filter(c => custMatch(c, q)).slice(0, 80).map(c => `<button class="as-row" data-act="picked" data-next="${next}" data-id="${esc(c.id)}">${avaHtml(c)}<span><b>${esc(c.name)}</b><small>${esc(c.plate || c.phone || '')}</small></span>${icon('chev', 16)}</button>`).join('') || `<p class="as-tip">${t('p.nomatch')}</p>`;
+    const pf = plateFind(q), plates = c => pf ? [...new Set(pf.hits.filter(h => h.c.id === c.id).map(h => h.v.plate))].join(' · ') : '';   // v6.1.1 a plate: only its customer, with that plate
+    el.innerHTML = S.customers.filter(c => pf ? plates(c) : custMatch(c, q)).slice(0, 80).map(c => `<button class="as-row" data-act="picked" data-next="${next}" data-id="${esc(c.id)}">${avaHtml(c)}<span><b>${esc(c.name)}</b><small>${esc(plates(c) || c.plate || c.phone || '')}</small></span>${icon('chev', 16)}</button>`).join('') || `<p class="as-tip">${t('p.nomatch')}</p>`;
   };
   draw('');
   $('#pq').addEventListener('input', e => draw(e.target.value.trim()));
@@ -3408,6 +3403,7 @@ function drawAsk(q) {
   const r = ask(q, S);
   el.innerHTML = `<p class="as-ans">${icon('sparkle', 16)}<span>${esc(r.answer)}</span></p>
     ${r.action && canEdit() ? `<button class="btn primary" data-act="as-new" data-name="${esc(r.action.name)}">${icon('userplus', 18)}<span>${t('a.create', { x: esc(r.action.name) })}</span></button>` : ''}
+    ${(r.vehicles || []).map(({ c, v }) => `<button class="as-row" data-act="open-customer" data-id="${esc(c.id)}" data-veh="${esc(v.id)}">${avaHtml(c)}<span><b><bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${esc(c.name)}</b><small>${esc([ymText(v.ym), [v.brand, v.model].filter(Boolean).join(' ')].filter(Boolean).join(' · '))}</small></span>${icon('chev', 16)}</button>`).join('')}
     ${r.customers.map(c => `<button class="as-row" data-act="open-customer" data-id="${esc(c.id)}">${avaHtml(c)}<span><b>${esc(c.name)}</b><small>${t('a.open')}${c.plate ? ' · ' + esc(c.plate) : ''}</small></span>${icon('chev', 16)}</button>`).join('')}
     ${r.files.map(f => { const c = cust(f.customerId) || { name: '—' }; return `<button class="as-row" data-act="open-file" data-id="${esc(f.id)}">${ftBadge(f, 18, 'sm')}<span><b>${esc(f.name)}</b><small>${esc(c.name)} · ${typeLabel(f.type)} · ${f.expiry ? t('e.expiry') + ' ' + fmtDay(f.expiry) : fmtDay(f.createdAt)}</small></span>${icon('chev', 16)}</button>`; }).join('')}`;
 }
@@ -3568,7 +3564,7 @@ async function loadPrb() {
 const prbButton = (act, label, id = '', cls = 'ghost') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${esc(t(label))}</button>`;
 function prbRows() {
   return sortRows((P.data?.rows || []).filter(r => r.insuredId === P.insured && (!P.status || prbStatus(r) === P.status) &&
-    (!P.q || norm([r.name, ...PRB_FIELDS.map(k => r[k])].join(' ')).includes(norm(P.q)))));
+    (!P.q || norm([r.name, ...PRB_FIELDS.map(k => r[k])].join(' ')).includes(norm(P.q)) || plateHas(plateOnly(r.plate, r.province), plateQuery(P.q)))));
 }
 function prbTable(rows) {
   const totals = prbTotals(rows), cols = ['prbNo', 'plate', 'model', 'vin', 'start', 'end', 'netPremium', 'stamps', 'vat', 'total'];
@@ -4174,8 +4170,11 @@ const ACT = {
     if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; }
     S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) scrollTo({ top: 0 }); },
   back() { S.mobileDetail = false; drawPanel(false); if (narrow()) $('#panel')?.scrollIntoView({ block: 'start' }); },
-  'exp-kind'(el) { S.expKind = el.dataset.k; if (S.view === 'exp') drawExp(); else drawExpBox(); },
-  'veh-all'() { S.allVeh = true; drawPanel(false); loadThumbs(); },
+  // v6.1.1 the home card "Policies expiring" (and its arrow, types, "expired"): the page with that filter
+  'exp-open'(el) { S.expKind = el.dataset.k || ''; S.expWin = el.dataset.w || ''; S.filters = noFilters(); goView('exp'); },
+  'exp-kind'(el) { S.expKind = el.dataset.k; drawExp(); },
+  'exp-win'(el) { S.expWin = el.dataset.k; drawExp(); },
+  'veh-all'() { S.allVeh = S.sel; drawPanel(false); loadThumbs(); },
   tab(el) { S.folderTab = el.dataset.folder; drawPanel(true); loadThumbs(); },
   'clear-filters'() { S.filters = noFilters(); drawFilters(true); drawResults(true); },
   'open-customer'(el) { openCustomer(el.dataset.id, el.dataset.veh || ''); },
@@ -4313,7 +4312,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
 
 /* ================= events ================= */
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act]'); if (!el) return;
+  const el = e.target.closest('[data-act], a[href^="tel:"]'); if (!el?.dataset.act) return;   // a phone link inside a clickable row only calls
   if (el.tagName === 'A') e.preventDefault();
   const act = el.dataset.act, fn = ACT[act];
   if (!fn) return;
@@ -4430,7 +4429,7 @@ document.addEventListener('input', e => {
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
     S.filters[el.dataset.f] = el.value;
-    if (el.dataset.f === 'q') S.allVeh = false;
+    if (el.dataset.f === 'q') S.allVeh = '';
     if (el.dataset.f === 'customer' && el.value && hasPanel()) { if (S.sel !== el.value) { S.openVeh = ''; S.openSlot = ''; S.folderTab = ''; } S.sel = el.value; S.mobileDetail = true; }
     if (el.dataset.f === 'q') { clearTimeout(qT); qT = setTimeout(() => { drawFilters(); drawResults(false); }, 120); }
     else { drawFilters(true); drawResults(true); }
