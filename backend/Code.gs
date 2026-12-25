@@ -275,6 +275,7 @@ function backupItems() {
     }));
   }
 
+  moneyBackupItems(items, root);
   const setFile = billSetFile(dir);
   if (setFile) items.push({ type: 'billsettings', id: setFile.id, json: billSetRead(setFile) });
   items.push({ type: 'acl', id: 'ACL', json: aclGet() });
@@ -344,7 +345,7 @@ function backupFields(item) {
   if (item.type==='customer') return ['name',...Object.keys(CFIELDS),'del'];
   if (item.type==='vehicle') return [...Object.keys(VFIELDS),'del'];
   if (item.type==='file') return ['name','type','expiry','note','ptype','nmtype','del'];
-  if (item.type==='prbins' || item.type==='prb') return [...Object.keys(item.json||{}),'del'];
+  if (item.type==='prbins' || item.type==='prb' || item.type==='income') return [...Object.keys(item.json||{}),'del'];
   return [];
 }
 function backupValue(item, field) {
@@ -4915,7 +4916,7 @@ function billBaht(satang) {
    ===================================================================================================================== */
 
 /** What the app may show (feature flags only, never data) */
-function moneyFlags(role) { return { bdraft: 1 }; }
+function moneyFlags(role) { return role === 'admin' ? { bdraft: 1, inc: 1 } : { bdraft: 1 }; }   // `inc` exists for admins only: nobody else learns about it
 
 /* ---------- bill: the saved files it was made from (ids + names only; a file is opened through getFile, which checks it) ---------- */
 function billSrcClean(list) {
@@ -4943,6 +4944,136 @@ function billDraftCheck(req) {
   return { state: 'saved', id: f.id, no, issued: Object.keys(pdf).some(k => !!pdf[k]) };
 }
 
+/* ---------- net income per sale: OWNER AND ADMINS ONLY ----------
+   root/_app/incomes (bimeyar='incomes') → one file per sale (bimeyar='income'), data = JSON in its description.
+   HARD RULE: only the income* actions (need 'admin'), the owner's history and the owner's backup may read these files. Never
+   add income to list, search, bills, quotations, customer files, logs, CacheService or a "something changed" signal. Drive
+   queries for customers use the tag 'item' and can never return them. */
+const INCOME_TYPES = ['motor', 'nonmotor', 'prb'];
+const INCOME_FIELDS = ['amount', 'date', 'ptype', 'note', 'policyNo', 'start', 'py'];
+function incomeDir(create) {
+  const root = create ? rootId() : prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'incomes', 'incomes', create) : '';
+}
+/** Deleted ones too (tag del): the caller decides */
+function incomeFiles() {
+  const dir = incomeDir(false);
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('income'), true).filter(f => f.mimeType !== FOLDER && !f.trashed) : [];
+}
+function incomeOut(f) { return Object.assign({}, parseObj(f.description), { id: f.id }, isDel(f) ? { del: '1', delH: tagOf(f, 'delH') } : {}); }
+function incomeFile(id) {
+  const f = /^[\w-]{3,100}$/.test(String(id || '')) ? incomeFiles().find(x => x.id === id) : null;
+  if (!f) throw err('not_found', 'Income not found');
+  return f;
+}
+function incomeAmount(v) {
+  const m = String(v == null ? '' : v).replace(/[\s,฿]/g, '').match(/^(-?)0*(\d{1,10})(?:\.(\d{1,2}))?$/);
+  if (!m || !Number(m[2] + (m[3] || ''))) return '';
+  return m[1] + m[2] + '.' + ((m[3] || '') + '00').slice(0, 2);
+}
+/** ISO date; a Buddhist year (2400+) becomes CE */
+function moneyDate(v) { return date(String(v == null ? '' : v).trim().replace(/^(2[4-9]\d\d)(?=-)/, y => String(y - 543))); }
+function incomeClean(x) {
+  x = billSetObject(x);
+  const out = { amount: incomeAmount(x.amount), date: moneyDate(x.date), ptype: INCOME_TYPES.indexOf(x.ptype) >= 0 ? x.ptype : '', note: clean(x.note, 500), policyNo: clean(x.policyNo, 80).replace(/\n/g, ' '), start: moneyDate(x.start) };
+  out.py = (out.start || out.date).slice(0, 4);
+  if (!out.amount || !out.date || !out.ptype) throw err('bad_request', 'Invalid income');
+  return out;
+}
+/** Same rule as sameSale() in js/income.js */
+function incomeSame(a, b) {
+  const no = s => String(s || '').replace(/[\s.\-\/]/g, '').toLowerCase();
+  if (a.py !== b.py) return false;
+  if (no(a.policyNo) && no(a.policyNo) === no(b.policyNo)) return true;
+  return a.cid === b.cid && a.ptype === b.ptype && (a.vid === b.vid || (!!plateKey(a.plate) && plateKey(a.plate) === plateKey(b.plate)));
+}
+function incomeDups(rec, id) { return incomeFiles().filter(f => f.id !== id && !isDel(f)).map(incomeOut).filter(r => incomeSame(rec, r)); }
+function incomeLabel(r) { return [r.plate || r.name, r.py].filter(Boolean).join(' · '); }
+function incomeList() { return { items: incomeFiles().map(incomeOut) }; }
+/** Returns { income } or { dup: [...] } (nothing saved): the app asks, then sends confirm: true */
+function incomeSave(req, user) {
+  const input = incomeClean(req.income);
+  return withLock(() => {
+    const at = new Date().toISOString();
+    if (req.id) {
+      const f = incomeFile(req.id), old = parseObj(f.description);
+      if (isDel(f)) throw err('deleted', 'Income is deleted');
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Income was changed meanwhile');
+      const next = Object.assign({}, old, input);
+      if (['ptype', 'policyNo', 'py'].some(k => old[k] !== next[k])) {
+        const dup = req.confirm === true ? [] : incomeDups(next, f.id);
+        if (dup.length) return { dup };
+      }
+      const changes = histDiff(old, next, INCOME_FIELDS);
+      if (!changes.length) return { income: incomeOut(f) };
+      next.upAt = at; next.upBy = user.email;
+      const h = histEntry('edit', 'income', { id: f.id, cid: old.cid, label: incomeLabel(old) }, changes, {}, user);
+      histAppend(h, true);   // first the history line: every edit can be undone
+      return { income: incomeOut(Drive.Files.update({ description: JSON.stringify(next) }, f.id, null, { fields: FIELDS })), h: h.id };
+    }
+    if (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId)) throw err('bad_request', 'Invalid request id');
+    const again = incomeFiles().find(f => tagOf(f, 'irq') === req.reqId);
+    if (again) return { income: incomeOut(again) };   // the same click sent twice
+    // who and which car: taken from the records here, never from the request, and kept as a snapshot
+    const x = billSetObject(req.income), c = assertCustomer(String(x.cid || '')), vid = String(x.vid || '');
+    let plate = '';
+    if (vid === 'L:' + c.id) plate = String(parseObj(c.description).plate || '');
+    else if (vid) {
+      const v = assertVehicle(vid), vf = meta(vid);
+      if (v.customer !== c.id) throw err('bad_request', 'Vehicle belongs to another customer');
+      plate = String(parseObj(vf.description).plate || tagOf(vf, 'plate') || vf.name);
+    }
+    const rec = Object.assign({ cid: c.id, name: c.name, vid, plate }, input, { at, by: user.email });
+    const dup = req.confirm === true ? [] : incomeDups(rec, '');
+    if (dup.length) return { dup };
+    const f = Drive.Files.create({ name: 'income.json', mimeType: 'application/json', parents: [incomeDir(true)], description: JSON.stringify(rec),
+      appProperties: { bimeyar: 'income', irq: req.reqId } }, Utilities.newBlob('{}', 'application/json', 'income.json'), { fields: FIELDS });
+    return { income: incomeOut(f) };
+  });
+}
+function incomeDelete(req, user) {
+  return withLock(() => {
+    const f = incomeFile(req.id), rec = parseObj(f.description);
+    if (isDel(f)) throw err('deleted', 'Income is deleted');
+    const h = histEntry('delete', 'income', { id: f.id, cid: rec.cid, label: incomeLabel(rec) }, [{ k: 'del', old: '', new: '1' }], {}, user);
+    histAppend(h, true);
+    softTag(f.id, h.id);
+    return { h: h.id };
+  });
+}
+/** Changes of ONE income record, newest first (an admin does not see the other history lines) */
+function incomeHist(req) {
+  const id = incomeFile(req.id).id, items = [];
+  histEach((f, a) => { a.forEach(h => { if (h.type === 'income' && h.target && h.target.id === id) items.push({ id: h.id, at: h.at, by: h.byName || h.by, kind: h.kind, changes: h.changes, undone: !!h.undone }); }); });
+  return { items: items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id)).slice(0, 60) };
+}
+/** Undo one edit / delete of an income record, for admins (histRestore itself stays owner-only) */
+function incomeUndo(req, user) {
+  return withLock(() => {
+    let h = null;
+    histEach((f, a) => { h = a.find(x => x.id === req.h) || null; return !!h; });
+    if (!h || h.type !== 'income' || (h.extra && h.extra.ops || []).some(o => o.type !== 'income')) throw err('not_found', 'History entry not found');
+    const f = incomeFile(h.target.id), back = h.changes.some(c => c.k === 'del' && !c.old);
+    if (back && req.confirm !== true) { const dup = incomeDups(parseObj(f.description), f.id); if (dup.length) return { dup }; }
+    const r = histRestore({ id: h.id, pick: req.pick }, user);
+    return r.conflict ? r : { income: incomeOut(incomeFile(f.id)), h: r.id };
+  });
+}
+
+/** The owner's daily records backup */
+function moneyBackupItems(items, root) {
+  const app = appChild(root, 'app', '_app', false), dir = app ? appChild(app, 'incomes', 'incomes', false) : '';
+  if (dir) listAll("'" + dir + "' in parents and " + tagQuery('income'), true).filter(f => f.mimeType !== FOLDER)
+    .forEach(f => { const json = parseObj(f.description); items.push({ type: 'income', id: f.id, cid: json.cid || '', name: incomeLabel(json), json, del: tagOf(f, 'del') || '' }); });
+}
+
 Object.assign(ACTIONS, {
   billDraftCheck: { need: 'editor', run: req => billDraftCheck(req) },
+  incomeList: { need: 'admin', run: () => incomeList() },
+  incomeSave: { need: 'admin', run: (req, user) => incomeSave(req, user) },
+  incomeDelete: { need: 'admin', run: (req, user) => incomeDelete(req, user) },
+  incomeHist: { need: 'admin', run: req => incomeHist(req) },
+  incomeUndo: { need: 'admin', run: (req, user) => incomeUndo(req, user) },
 });

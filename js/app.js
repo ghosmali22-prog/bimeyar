@@ -29,6 +29,7 @@ import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill, billDrafts } from './billui.js';
 import { clearDrafts } from './billdraft.js';
+import { initIncome, incomeOn, incomeBox, incomePage, incomeAdd, resetIncome } from './incomeui.js';
 import { initBillSettings } from './billsetui.js';
 import { Saver, newUid, limiter } from './saver.js';
 import { applyNews, startLive, onKind } from './live.js';
@@ -97,7 +98,7 @@ const POLICY_TYPES = ['ชั้น 1', 'ชั้น 2+', 'ชั้น 2', '�
 
 /* ================= connect & load ================= */
 async function connect() {
-  resetPrb();
+  resetPrb(); resetIncome();
   S.store = null; S.gate = null;
   if (S.mode === 'local') {
     const l = new LocalStore();
@@ -157,7 +158,7 @@ async function googleGate(kind = 'signin') {
 /** Auto-lock (15 min without use) and the device locking for any other reason: data leaves the screen and memory. */
 function lockNow() {
   device.lock();
-  closeSheet();
+  closeSheet(); resetIncome();
   dropBg();
   S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; S.pinLeft = null; S.pinMsg = '';
   showGate('unlock');
@@ -166,7 +167,7 @@ device.watchIdle(() => { if (S.mode === 'cloud' && device.has()) lockNow(); });
 
 function showGate(g, email = '') {
   S.gate = g; S.denied = email || S.denied;
-  closeSheet(); mount(); drawTray();
+  closeSheet(); if (!S.store) resetIncome(); mount(); drawTray();
 }
 
 async function reload(remount = false) {
@@ -568,7 +569,7 @@ const VIEWS = {
     <section class="sec" id="sec" data-kind="motor"></section>`,
   nonmotor: () => `${secTitle('nonmotor', `<button class="btn primary" data-act="smart">${icon('plus')}<span>${t('sec.addNm')}</span></button>`)}
     <section class="sec" id="sec" data-kind="nonmotor"></section>`,
-  payment: () => `${titleRow('payment')}${paySoon()}`,
+  payment: () => incomeOn() ? `${titleRow('payment', '', t('inc.sub'))}<section id="incpage"></section>` : `${titleRow('payment')}${paySoon()}`,   // v6.2: admins see their net income
   files: () => `${titleRow('files', `<button class="btn ghost" data-act="camera">${icon('camera')}<span>${t('btn.camera')}</span></button>${addBtn()}`)}
     <section class="filters" id="filters"></section>
     <section class="grid" id="grid"></section>`,
@@ -641,6 +642,7 @@ function drawResults(anim) {
   if (S.view === 'exp') drawExp();
   if (S.view === 'dues') drawDuesPage();
   if (S.view === 'inv') drawInv();
+  if (S.view === 'payment') incomePage();
   loadThumbs();
 }
 
@@ -1263,6 +1265,7 @@ function vehicleCard(c, v, mine, i) {
       <details class="vmore"><summary>${icon('info', 15)}<span>${t('vh.details')}</span></summary>
         <div class="vinfo">${infoRows(v, VEH_MORE) || `<p class="muted">${t('g.notFilled')}</p>`}</div>
         ${v.legacy ? `<p class="dnote">${icon('info', 15)}<span>${t('vh.legacyNote')}</span></p>` : ''}</details>
+      ${incomeBox(c, v)}
       <div class="vactions" data-need="edit">
         <button class="btn ghost sm" data-act="veh-edit" data-id="${esc(v.id)}">${icon('edit', 15)}<span>${t('vh.edit')}</span></button>
         <button class="btn ghost sm" data-act="new-invoice" data-id="${esc(c.id)}" data-veh="${esc(v.id)}">${icon('invoice', 15)}<span>${t('q.invoice')}</span></button>
@@ -4170,6 +4173,7 @@ const ACT = {
   picked(el) {
     const id = el.dataset.id;
     if (el.dataset.next === 'invoice') return openBill(cust(id));
+    if (el.dataset.next === 'income') return incomeAdd(id);
     S.sel = id;
     sourceSheet(files => startUpload(files, { cid: id }));
   },
@@ -4256,6 +4260,8 @@ const ACT = {
     if (S.store?.kind !== 'local') return;
     if (!await confirmBox(t('wipe.q'), t('wipe.ok'))) return;
     for (const c of S.customers) await S.store.deleteCustomer(c.id);
+    try { localStorage.removeItem('by_income'); } catch { }   // demo data of this device only
+    resetIncome();
     await reload(true); toast(t('t.wiped'));
   },
   async 'mode-local'() { setMode('local'); closeSheet(); S.company = null; await connect(); },
@@ -4265,7 +4271,7 @@ const ACT = {
     const c = device.current();
     if (c && S.store) await S.store.revokeSession(c.sid).catch(() => { });
     device.forget();
-    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); clearDrafts(); googleGate('signin');
+    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); resetIncome(); clearDrafts(); googleGate('signin');
   },
   async retry() {
     auth.drop();
@@ -4322,7 +4328,11 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
     if (r?.id && !S.vehicles.some(v => v.id === r.id)) S.vehicles.push(r);
     return r.id;
   },
-  }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
+  }), initIncome({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, admin: isAdmin, store: () => S.store, me: () => S.me,
+    customer: cid => cust(cid), vehiclesOf: cid => vehOf(cust(cid)), pickCustomer: () => pickCustomerSheet('income'), today: isoToday, fmtDay, ymText, be: () => dateFmt() === 'be',
+    monthText: i => new Intl.DateTimeFormat(lang === 'th' ? 'th-TH-u-ca-gregory' : lang === 'fa' ? 'fa-IR-u-ca-gregory' : 'en-GB', { month: 'long' }).format(new Date(2026, i, 15)),
+    vehicleGone: r => !!r.vid && !cust(r.cid) || !!r.vid && !vehOf(cust(r.cid)).some(v => v.id === r.vid || v.plate === r.plate),
+    redraw: () => { if (S.view === 'payment') incomePage(); else if (hasPanel() && S.sel) drawPanel(false); } }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
     owner: isOwner, admin: isAdmin, staffOn: staffOk, staffSeen, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
     slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel }), initBackups({ t, esc, icon, sheet, toast, confirm: confirmBox, onClose: f => { sheetClose = f; },

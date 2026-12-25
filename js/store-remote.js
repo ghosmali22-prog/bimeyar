@@ -245,6 +245,12 @@ export class ApiStore {
     return r;
   }
   blSeqReset() { return call('blSeqReset'); }
+  // v6.2 net income (admin only on the server; kept in memory only on the device)
+  async incomeList() { return (await call('incomeList')).items; }
+  incomeSave(q) { return call('incomeSave', q); }
+  incomeDelete(id) { return call('incomeDelete', { id }); }
+  async incomeHist(id) { return (await call('incomeHist', { id })).items; }
+  incomeUndo(q) { return call('incomeUndo', q); }
   billLayoutSave(type, layout) { return call('billLayoutSave', { type, layout }); }
   billSettingsGet() { return call('billSettingsGet'); }
   billSettingsSave(settings, rev) { return call('billSettingsSave', { settings, rev }); }

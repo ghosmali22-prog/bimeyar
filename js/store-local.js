@@ -8,6 +8,7 @@ import { FOLDERS, CSLOTS } from './config.js';
 import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 import { noOf } from './custno.js';
 import { diffChanges, restoreChanges, historyPage } from './history.js';
+import { cleanIncome, sameSale, INCOME_FIELDS } from './income.js';
 
 const CUSTOMER_FIELDS = ['name', 'phone', 'email', 'lineId', 'contact2', 'plate', 'car', 'nameEn', 'idNo', 'address', 'dob', 'brand', 'model', 'year', 'color', 'province', 'vin', 'engineNo',
   'insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'policyStart', 'policyExpiry', 'note', 'nick', 'contractDate'];
@@ -29,7 +30,7 @@ export class LocalStore {
   constructor() {
     // Serialize each complete read/modify/write action, including its history entry.
     for (const name of ['saveCustomer', 'saveVehicle', 'deleteCustomer', 'deleteVehicle', 'addFile', 'updateFile', 'moveFile', 'deleteFile',
-      'histRestore', 'billDelete', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
+      'histRestore', 'billDelete', 'incomeSave', 'incomeDelete', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
       'moveNew', 'moveUndo', 'renameFiles', 'renameUndo', 'restoreNames', 'restoreUndo', 'aiEditApply', 'aiEditUndo',
       'prbUpload', 'prbUpdate', 'prbDelete', 'prbDeleteInsured', 'prbImport', 'prbInvoice']) {
       const action = this[name].bind(this);
@@ -81,6 +82,7 @@ export class LocalStore {
     if (changes.length) this._historyAppend(this._historyEntry('edit', type, next, changes));
   }
   async _historyGet(type, id) {
+    if (type === 'income') { const r = this._incRead(); return Object.hasOwn(r, id) ? { ...r[id], id } : undefined; }   // v6.2
     if (type === 'prb' || type === 'prbins') {
       const d = this._prbLoad();
       return (type === 'prbins' ? d.insured : [...d.rows, ...d.invoices]).find(x => x.id === id);
@@ -89,6 +91,7 @@ export class LocalStore {
     return rq(this.s(HISTORY_STORES[type]).get(type === 'legacy' ? id.slice(2) : id));
   }
   async _historyPut(type, f) {
+    if (type === 'income') { const r = this._incRead(), { id, ...rec } = f; r[id] = rec; localStorage.setItem('by_income', JSON.stringify(r)); return; }
     if (type === 'prb' || type === 'prbins') {
       const d = this._prbLoad(), rows = type === 'prbins' ? d.insured : d.rows.some(x => x.id === f.id) ? d.rows : d.invoices;
       const i = rows.findIndex(x => x.id === f.id);
@@ -376,6 +379,52 @@ export class LocalStore {
       localStorage.setItem('by_bills', JSON.stringify(d));
       return summary;
     });
+  }
+  /* ---------- v6.2 net income, same rules as the income block in Code.gs ---------- */
+  _incRead() { const o = JSON.parse(localStorage.getItem('by_income') || '{}'); if (!o || typeof o !== 'object' || Array.isArray(o)) throw this._billError('bad_data'); return o; }
+  async incomeList() { return Object.entries(this._incRead()).map(([id, r]) => ({ ...r, id })); }
+  _incDups(rec, id) { return Object.entries(this._incRead()).filter(([k, r]) => k !== id && r.del !== '1' && sameSale(rec, r)).map(([k, r]) => ({ ...r, id: k })); }
+  _incTarget(id, r) { return { id, customerId: r.cid, name: [r.plate || r.name, r.py].filter(Boolean).join(' · ') }; }
+  async incomeSave({ id = '', income, reqId = '', was = '', confirm = false }) {
+    const input = cleanIncome(income), at = nowIso();
+    if (!input) throw this._billError('bad_request');
+    const all = this._incRead();
+    if (id) {
+      const old = Object.hasOwn(all, id) ? all[id] : null;
+      if (!old) throw this._billError('not_found');
+      if (old.del === '1') throw this._billError('deleted');
+      if (was !== (old.upAt || old.at)) throw this._billError('changed');
+      const next = { ...old, ...input };
+      if (['ptype', 'policyNo', 'py'].some(k => old[k] !== next[k])) { const dup = confirm ? [] : this._incDups(next, id); if (dup.length) return { dup }; }
+      const changes = diffChanges(old, next, INCOME_FIELDS);
+      if (!changes.length) return { income: { ...old, id } };
+      const h = this._historyAppend(this._historyEntry('edit', 'income', this._incTarget(id, old), changes));
+      Object.assign(next, { upAt: at, upBy: 'demo' });
+      await this._historyPut('income', { ...next, id });
+      return { income: { ...next, id }, h: h.id };
+    }
+    const again = Object.entries(all).find(([, r]) => r.irq === reqId);
+    if (again) return { income: { ...again[1], id: again[0] } };
+    const c = await this._assert('customer', income.cid), vid = String(income.vid || '');
+    let plate = '';
+    if (vid === 'L:' + c.id) plate = c.plate || '';
+    else if (vid) { const v = await this._assert('vehicle', vid); if (v.customerId !== c.id) throw this._billError('bad_request'); plate = v.plate; }
+    const rec = { cid: c.id, name: c.name, vid, plate, ...input, at, by: 'demo', irq: reqId }, dup = confirm ? [] : this._incDups(rec, '');
+    if (dup.length) return { dup };
+    const nid = uid();
+    await this._historyPut('income', { ...rec, id: nid });
+    return { income: { ...rec, id: nid } };
+  }
+  async incomeDelete(id) { const r = await this._historyGet('income', id); if (!r) throw this._billError('not_found'); if (r.del === '1') throw this._billError('deleted');
+    const h = this._historyAppend(this._historyEntry('delete', 'income', this._incTarget(id, r), [{ k: 'del', old: '', new: '1' }]));
+    await this._historyPut('income', { ...r, del: '1', delAt: h.at, delH: h.id }); return { h: h.id }; }
+  async incomeHist(id) { return this._historyRead().filter(h => h.type === 'income' && h.target.id === id).reverse().map(h => ({ id: h.id, at: h.at, by: h.byName, kind: h.kind, changes: h.changes, undone: !!h.undone })); }
+  async incomeUndo({ h, pick, confirm = false }) {
+    const e = this._historyRead().find(x => x.id === h && x.type === 'income'); if (!e) throw this._billError('not_found');
+    const id = e.target.id, rec = await this._historyGet('income', id);
+    if (e.changes.some(c => c.k === 'del' && !c.old) && !confirm) { const dup = this._incDups(rec, id); if (dup.length) return { dup }; }
+    const r = await this.histRestore(h, pick);
+    return r?.conflict ? r : { income: await this._historyGet('income', id), h: r.id };
   }
   async blSeqReset() {
     return this._billLocked(() => {
