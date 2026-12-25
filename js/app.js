@@ -30,7 +30,7 @@ import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill, billDrafts } from './billui.js';
 import { clearDrafts } from './billdraft.js';
 import { initIncome, incomeOn, incomeBox, incomePage, incomeAdd, resetIncome } from './incomeui.js';
-import { initQuotes, quotesOn, quoteCard, quotePage, quoteBox, quoteFor, resetQuotes } from './quoteui.js';
+import { initQuotes, quotesOn, quoteCard, quotePage, quoteBox, quoteFor, resetQuotes, staleQuotes } from './quoteui.js';
 import { initBillSettings } from './billsetui.js';
 import { Saver, newUid, limiter } from './saver.js';
 import { applyNews, startLive, onKind } from './live.js';
@@ -179,6 +179,7 @@ async function reload(remount = false) {
   S.files = files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
   S.bills = null;   // v5.5 bills: loaded again when the Invoices page needs them
+  staleQuotes();   // v6.2
   S.gate = null;
   keepPending();
   computeStatus();
@@ -390,6 +391,7 @@ async function thenNews(fn) {
 
 /* ---- live updates: what other people saved ---- */
 let live = null, lastFull = 0;
+onKind.set('quote', () => staleQuotes(true));   // v6.2 prospects + quotations of other people. Net income has no kind: nobody is told about it.
 function onNews(n) {
   const st = S.store; if (!st || S.gate) return;
   if (n.role && n.role !== S.role) return accessChanged();
@@ -4328,7 +4330,7 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
     return r.id;
   },
   }), initQuotes({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, canEdit, admin: isAdmin, hidden: staffHidden, delTip, download, fmtDay,
-    store: () => S.store, me: () => S.me, today: isoToday, customer: cid => cid ? cust(cid) : undefined, latest: cid => latestOf(vehOf(cust(cid))), reload: () => reload(), openCustomer: id => openCustomer(id),
+    store: () => S.store, me: () => S.me, today: isoToday, customer: cid => cid ? cust(cid) : undefined, latest: cid => latestOf(vehOf(cust(cid))), reload: () => reload(), openCustomer: (id, vid) => openCustomer(id, vid), thenNews, softDraw,
     redraw: () => { if (S.view === 'quotes') quotePage(); if (S.view === 'dash') drawCharts(); if (hasPanel() && S.sel) drawPanel(false); } }), initIncome({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, admin: isAdmin, store: () => S.store, me: () => S.me,
     customer: cid => cust(cid), vehiclesOf: cid => vehOf(cust(cid)), pickCustomer: () => pickCustomerSheet('income'), today: isoToday, fmtDay, ymText, be: () => dateFmt() === 'be',
     monthText: i => new Intl.DateTimeFormat(lang === 'th' ? 'th-TH-u-ca-gregory' : lang === 'fa' ? 'fa-IR-u-ca-gregory' : 'en-GB', { month: 'long' }).format(new Date(2026, i, 15)),

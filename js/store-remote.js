@@ -15,7 +15,7 @@ export class ApiError extends Error {
  * v6.1: saves whose answer the app puts on the screen itself. Their change number counts as known; after every other
  * save the next light check brings the changed records.
  */
-const OWN = new Set(['saveCustomer', 'saveVehicle', 'upload', 'updateFile', 'moveFile', 'deleteFile']);
+const OWN = new Set(['saveCustomer', 'saveVehicle', 'upload', 'updateFile', 'moveFile', 'deleteFile', 'prospectSave', 'prospectDelete', 'quoteSave', 'quoteStatus', 'quoteDelete']);
 let onRev = null;
 
 function post(body, onProgress, timeout = 300000) {

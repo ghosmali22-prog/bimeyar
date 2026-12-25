@@ -9,7 +9,7 @@ import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 import { noOf } from './custno.js';
 import { diffChanges, restoreChanges, historyPage } from './history.js';
 import { cleanIncome, sameSale, INCOME_FIELDS } from './income.js';
-import { cleanProspect, cleanQuote, nextQuoteNo, prospectMatches, PROSPECT_KEYS, QUOTE_KEYS, DEAL_STATUS } from './quotes.js';
+import { cleanProspect, cleanQuote, nextQuoteNo, prospectMatches, startFields, PROSPECT_KEYS, QUOTE_KEYS, DEAL_STATUS } from './quotes.js';
 
 const CUSTOMER_FIELDS = ['name', 'phone', 'email', 'lineId', 'contact2', 'plate', 'car', 'nameEn', 'idNo', 'address', 'dob', 'brand', 'model', 'year', 'color', 'province', 'vin', 'engineNo',
   'insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'policyStart', 'policyExpiry', 'note', 'nick', 'contractDate'];
@@ -438,17 +438,25 @@ export class LocalStore {
   }
   quoteDelete(id) { return this._qtDelete('quote', id); }
   /** Not wrapped in the data lock: it calls the locked saveCustomer / saveVehicle */
-  async prospectConvert({ id, cid = '', confirm = false }) {
+  async prospectConvert({ id, cid = '', confirm = false, starts, car }) {
     const p = await this._qtLiveOne('prospect', id), all = await this.loadAll();
-    const done = async c => ({ customer: c, prospect: await this._qtUpdate('prospect', p, { ...p, cid: c.id, status: 'bought' }, ['cid', 'status']) });
-    const linked = all.customers.find(c => c.id === (cid || p.cid));
-    if (linked) return done(linked);
+    const veh = { plate: p.plate, model: p.vehicle, ...startFields(starts || { [p.ptype]: p.start }) };
+    const done = async (c, vehicleId = null) => ({ customer: c, vehicleId, prospect: await this._qtUpdate('prospect', p, { ...p, cid: c.id, status: 'bought' }, ['cid', 'status']) });
+    const linked = all.customers.find(c => c.id === p.cid) || all.customers.find(c => c.id === cid);
+    if (linked && linked.id === p.cid) return done(linked);
+    if (linked) {
+      const k = plateKey(p.plate);
+      if (!k || (!linked.legacyHidden && plateKey(linked.plate) === k) || all.vehicles.some(v => v.customerId === linked.id && plateKey(v.plate) === k)) return done(linked, '');
+      if (typeof car !== 'boolean') return { askCar: { plate: p.plate, vehicle: p.vehicle } };
+      return done(linked, car ? (await this.saveVehicle({ customerId: linked.id, ...veh })).id : '');
+    }
     if (cid) throw this._billError('not_found');
     if (!confirm) { const dup = prospectMatches(p, all.customers, all.vehicles); if (dup.length) return { dup }; }
     const c = await this.saveCustomer({ name: p.name, phone: p.phone, lineId: p.lineId, note: p.note, ...(p.plate ? {} : { car: p.vehicle }) });
-    if (p.plate) try { await this.saveVehicle({ customerId: c.id, plate: p.plate, model: p.vehicle, ...(p.ptype === 'motor' ? { policyStart: p.start } : p.ptype === 'prb' ? { prbStart: p.start } : { nmOtherStart: p.start }) }); }
+    let vid = '';
+    if (p.plate) try { vid = (await this.saveVehicle({ customerId: c.id, ...veh })).id; }
     catch (e) { await this.deleteCustomer(c.id); throw e; }   // no half customer
-    return done(c);
+    return done(c, vid);
   }
   /* ---------- v6.2 net income, same rules as the income block in Code.gs ---------- */
   _incRead() { const o = JSON.parse(localStorage.getItem('by_income') || '{}'); if (!o || typeof o !== 'object' || Array.isArray(o)) throw this._billError('bad_data'); return o; }

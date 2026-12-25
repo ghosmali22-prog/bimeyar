@@ -14,7 +14,8 @@ const logErr = console.error; console.error = () => { };   // refused requests a
   const { B } = lab();
   const QUIET = ['staffHideGet', 'backupStatus', 'backupSet', 'backupNow', 'backupPreview', 'histList', 'prbList', 'prbGetFile', 'prbSeqReset', 'prbImportPlan', 'me', 'boot', 'sync', 'vehicleFolders',
     'createDeviceSession', 'listMySessions', 'revokeSession', 'listAllSessions', 'revokeAny', 'list', 'aiEditList', 'restorePlan', 'oldFolders', 'getFile', 'convertFile', 'thumbs', 'getSettings',
-    'billAiRead', 'aiExtract', 'aiUsage', 'aclList', 'avatarList', 'avatarGet', 'bgGet', 'bgSet', 'bgRemove', 'billSettingsGet', 'billList', 'billGet', 'blSeqReset', 'billLayoutGet', 'billLayoutSave', 'prefsGet', 'prefsSave'];
+    'billAiRead', 'aiExtract', 'aiUsage', 'aclList', 'avatarList', 'avatarGet', 'bgGet', 'bgSet', 'bgRemove', 'billSettingsGet', 'billList', 'billGet', 'blSeqReset', 'billLayoutGet', 'billLayoutSave', 'prefsGet', 'prefsSave',
+    'billDraftCheck', 'quoteData', 'incomeList', 'incomeHist'];
   const missing = Object.keys(B.ACTIONS).filter(a => !B.CHANGES[a] && !QUIET.includes(a));
   eq(missing, [], 'NEW ACTION: add one line to CHANGES in backend/Code.gs if it changes data other people see, else to QUIET in this test');
   eq(Object.keys(B.CHANGES).filter(a => !B.ACTIONS[a]), [], 'CHANGES names only real actions');

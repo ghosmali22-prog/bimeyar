@@ -2,7 +2,9 @@
 // roles, undo. Synthetic data only. Run: node tests/quotes.test.mjs
 import assert from 'node:assert/strict';
 import { loadBackend, FOLDER } from './fake-drive.mjs';
-import { cleanProspect, cleanQuote, cleanItems, itemsOf, quoteTotal, nextQuoteNo, validUntil, anniversary, dealsOf, quoteAlerts, prospectMatches } from '../js/quotes.js';
+import { lab } from './store-lab.mjs';
+import { LocalStore } from '../js/store-local.js';
+import { cleanProspect, cleanQuote, cleanItems, itemsOf, quoteTotal, nextQuoteNo, validUntil, anniversary, dealsOf, quoteAlerts, prospectMatches, startsOf, startFields } from '../js/quotes.js';
 
 console.error = () => {};   // the backend logs every refused call
 const ACL = JSON.stringify({ 'admin@example.com': 'admin', 'editor@example.com': 'editor', 'staff@example.com': 'staff', 'viewer@example.com': 'viewer' });
@@ -81,7 +83,7 @@ const d = ed('prospectConvert', { id: p1.id }); assert.deepEqual(d.dup.map(x => 
 { const l = admin('list'); assert.deepEqual(prospectMatches(after, l.customers, l.vehicles).map(x => [x.id, x.why]), d.dup.map(x => [x.id, x.why])); }
 const cust = () => admin('list').customers.length, c0 = cust();
 const snap = JSON.stringify(Drive.files[dupC.id]);
-assert.equal(ed('prospectConvert', { id: p1.id, cid: dupC.id }).customer.id, dupC.id); assert.equal(JSON.stringify(Drive.files[dupC.id]), snap, 'linking changes nothing of the customer');
+assert.equal(ed('prospectConvert', { id: p1.id, cid: dupC.id, car: false }).customer.id, dupC.id); assert.equal(JSON.stringify(Drive.files[dupC.id]), snap, 'linking changes nothing of the customer');
 assert.equal(ed('prospectConvert', { id: p1.id, confirm: true }).customer.id, dupC.id, 'already converted'); assert.equal(cust(), c0);
 const linked = admin('quoteData'); assert.equal(linked.prospects.find(p => p.id === p1.id).status, 'bought'); assert.ok(linked.quotes.some(q => q.pid === p1.id), 'the quotation history stays');
 
@@ -105,15 +107,72 @@ for (let fail = 1; !finished; fail++) {
   assert.equal(w.admin('quoteData').quotes.length, 1); steps++;
 }
 assert.ok(steps > 15);
-{ // the start date goes to the field of its own insurance type (the separate fields exist after the v6.1 merge)
+{ // the start date goes to the field of its own insurance type (v6.1: separate dates)
   const w = world();
   for (const [ptype, key] of [['motor', 'policyStart'], ['prb', 'prbStart'], ['nonmotor', 'nmOtherStart']]) {
     const p = w.ed('prospectSave', { prospect: { ...P, name: 'T ' + ptype, phone: '', lineId: '', plate: '99-1' + ptype.length, ptype }, reqId: rq() }).prospect;
     const c = w.ed('prospectConvert', { id: p.id }).customer, v = w.admin('list').vehicles.find(x => x.customerId === c.id);
-    assert.equal(v.policyStart, ptype === 'motor' ? P.start : '', ptype + ' never fills the Motor dates'); if (key in w.B.VFIELDS) assert.equal(v[key], P.start);
+    assert.equal(v.policyStart, ptype === 'motor' ? P.start : '', ptype + ' never fills the Motor dates'); assert.equal(v[key], P.start);
   }
   const p = w.ed('prospectSave', { prospect: { name: 'No plate', vehicle: 'Car X' }, reqId: rq() }).prospect, c = w.ed('prospectConvert', { id: p.id }).customer;
   assert.equal(c.car, 'Car X');
+}
+
+/* 7b. separate dates of all three types, as confirmed on the screen */
+{
+  const w = world(), p = w.ed('prospectSave', { prospect: P, reqId: rq() }).prospect;
+  for (const [ptype, issue, start] of [['motor', '2026-12-01', '2027-02-02'], ['prb', '2026-12-01', '2027-03-01'], ['prb', '2026-12-05', '2027-03-03']]) w.ed('quoteSave', { quote: { ...Q, pid: p.id, ptype, issue, start }, reqId: rq() });
+  const s = startsOf(p, w.ed('quoteData').quotes); assert.deepEqual(s, { motor: '2027-01-10', nonmotor: '', prb: '2027-03-03' }, 'own date first, then the newest quotation of each type');
+  assert.deepEqual(startFields({ ...s, x: '2027-01-01' }), { policyStart: '2027-01-10', prbStart: '2027-03-03' });
+  const r = w.ed('prospectConvert', { id: p.id, starts: { motor: '', nonmotor: '2570-04-04', prb: s.prb } }), v = w.admin('list').vehicles.find(x => x.id === r.vehicleId);
+  assert.deepEqual([v.policyStart, v.nmOtherStart, v.prbStart, v.policyExpiry], ['', '2027-04-04', '2027-03-03', ''], 'each in its own field; nothing invented');
+}
+/* 7c. link to a customer whose file does not have the plate: asked, one vehicle, nothing else changes */
+{
+  const w = world(), c = w.admin('saveCustomer', { customer: { name: 'ลูกค้าเดิม', phone: '0810000001', plate: '99-0009' } });
+  const v0 = w.admin('saveVehicle', { vehicle: { customerId: c.id, plate: '99-0002', ym: '2026-01', policyStart: '2026-01-05', insurer: 'KEEP' } });
+  const mk = plate => w.ed('prospectSave', { prospect: { ...P, name: 'T ' + plate, plate }, reqId: rq() }).prospect, cars = () => w.admin('list').vehicles.filter(v => v.customerId === c.id).map(v => v.plate).sort();
+  const before = JSON.stringify([w.Drive.files[c.id], w.Drive.files[v0.id]]), p = mk('99-0001'), nFiles = Object.keys(w.Drive.files).length;
+  assert.deepEqual(w.ed('prospectConvert', { id: p.id, cid: c.id }), { askCar: { plate: '99-0001', vehicle: 'Test Car' } });
+  assert.equal(Object.keys(w.Drive.files).length, nFiles, 'asking writes nothing'); assert.equal(w.admin('quoteData').prospects[0].status, 'waiting');
+  const r = w.ed('prospectConvert', { id: p.id, cid: c.id, car: true, starts: { motor: '2027-01-10', prb: '2027-02-02' } });
+  assert.deepEqual([r.customer.id, r.prospect.status, cars()], [c.id, 'bought', ['99-0001', '99-0002']]);
+  const v = w.admin('list').vehicles.find(x => x.id === r.vehicleId); assert.deepEqual([v.policyStart, v.prbStart, v.model], ['2027-01-10', '2027-02-02', 'Test Car']);
+  w.ed('prospectConvert', { id: p.id, cid: c.id, car: true }); assert.equal(cars().length, 2, 'again: no second vehicle');
+  assert.equal(JSON.stringify([w.Drive.files[c.id], w.Drive.files[v0.id]]), before, 'customer and old vehicle unchanged');
+  for (const plate of ['99 0002', '990002', '99-0009', '']) { const q = mk(plate); assert.equal(w.ed('prospectConvert', { id: q.id, cid: c.id, car: true }).prospect.status, 'bought'); } assert.equal(cars().length, 2, 'a plate that is there (any spelling, any month, also "vehicle #1") is not asked and not made again');
+  const no = mk('99-0005'); assert.equal(w.ed('prospectConvert', { id: no.id, cid: c.id, car: false }).vehicleId, ''); assert.equal(cars().length, 2, '"only link" makes no vehicle');
+  assert.ok(w.as('owner')('histList').items.some(h => h.type === 'vehicle' && h.kind === 'create' && h.target.id === r.vehicleId), 'in the history');
+  // stopped at any Drive write: the next try never makes a second vehicle
+  for (let fail = 1, end = false; !end; fail++) {
+    const u = world(), k = u.admin('saveCustomer', { customer: { name: 'K' } }), z = u.ed('prospectSave', { prospect: P, reqId: rq() }).prospect, F = u.Drive.Files, real = { create: F.create, update: F.update }; let i = 0;
+    for (const m of ['create', 'update']) F[m] = (...a) => { if (++i === fail) throw new Error('Drive stopped'); return real[m](...a); };
+    u.post('editor', 'prospectConvert', { id: z.id, cid: k.id, car: true }); end = i < fail; Object.assign(F, real);
+    u.ed('prospectConvert', { id: z.id, cid: k.id, car: true }); assert.equal(u.admin('list').vehicles.length, 1, 'step ' + fail); assert.equal(u.admin('quoteData').prospects[0].status, 'bought');
+  }
+}
+/* 7d. live updates: other people see prospects, quotations and the converted customer */
+{
+  const L = lab(), A = L.store('owner'), E = L.store('editor'); await A.init(); await A.loadAll(); await E.init(); await E.loadAll();
+  const news = async () => { const n = await E.sync(E.revs.n); E.revs.reset(n.rev); return n; };
+  const { prospect: p } = await A.prospectSave({ prospect: P, reqId: rq() }); let nw = await news(); assert.deepEqual([nw.kinds, nw.customers, nw.full], [['quote'], [], undefined], 'only the quotations part');
+  assert.equal(A.revs.n, E.revs.n, "one's own save is known");
+  const { quote: q } = await A.quoteSave({ quote: { ...Q, pid: p.id }, reqId: rq() }); assert.deepEqual((await news()).kinds, ['quote']);
+  await A.quoteStatus(q.id, 'lost'); assert.deepEqual((await news()).kinds, ['quote']); assert.ok(!/ผู้สนใจ|99-0001/.test(L.cache.chg), 'no data in the marker');
+  const c = await A.saveCustomer({ name: P.name }); await news(); assert.ok((await A.prospectConvert({ id: p.id })).dup); assert.equal((await news()).kinds, undefined, 'only asked: no news');
+  const r = await A.prospectConvert({ id: p.id, confirm: true }); nw = await news(); assert.deepEqual([nw.kinds, nw.customers.map(x => x.id), nw.vehicles.map(x => x.id)], [['quote'], [r.customer.id], [r.vehicleId]]); assert.notEqual(r.customer.id, c.id);
+  await A.quoteDelete(q.id); assert.deepEqual((await news()).kinds, ['quote']); await A.prospectDelete(p.id); assert.deepEqual((await news()).kinds, ['quote']);
+}
+/* 7e. "this device only": same convert rules */
+{
+  const mem = new Map(); globalThis.localStorage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: k => mem.delete(k) };
+  const S = new LocalStore(), db = { customers: [{ id: 'c1', name: 'K', plate: '99-0009' }], vehicles: [] }; let i = 0;
+  S.loadAll = async () => ({ ...db, files: [], invoices: [] }); S.saveVehicle = async v => { const r = { id: 'v' + (++i), ...v }; db.vehicles.push(r); return r; }; S.saveCustomer = async c => { const r = { id: 'n' + (++i), ...c }; db.customers.push(r); return r; };
+  const mk = async plate => (await S.prospectSave({ prospect: { ...P, plate }, reqId: rq() })).prospect, a = await mk('99-0001');
+  assert.deepEqual(await S.prospectConvert({ id: a.id, cid: 'c1' }), { askCar: { plate: '99-0001', vehicle: 'Test Car' } }); assert.equal(db.vehicles.length, 0);
+  assert.equal((await S.prospectConvert({ id: a.id, cid: 'c1', car: true, starts: { prb: '2027-02-02' } })).vehicleId, 'v1'); assert.deepEqual([db.vehicles[0].prbStart, db.vehicles[0].policyStart], ['2027-02-02', undefined]);
+  for (const plate of ['990001', '99 0009']) assert.equal((await S.prospectConvert({ id: (await mk(plate)).id, cid: 'c1', car: true })).vehicleId, ''); assert.equal(db.vehicles.length, 1);
+  assert.equal((await S.prospectConvert({ id: (await mk('99-0077')).id, confirm: true })).customer.id, 'n2'); assert.equal(db.customers.length, 2);
 }
 
 /* 8. reminders */

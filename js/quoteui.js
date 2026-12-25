@@ -1,12 +1,12 @@
 // v6.2 quotations (ใบเสนอราคา) and prospects: page, sheets, form with live preview, PDF, "Convert to customer", reminders.
 // Prospects are never mixed with S.customers. Everything lives in this module's memory and is dropped on lock / sign-out.
-import { DEAL_STATUS, PTYPES, VALID_DAYS, MAX_ITEMS, cleanProspect, cleanQuote, itemsOf, quoteTotal, validUntil, addDay, dealsOf, quoteAlerts } from './quotes.js';
+import { DEAL_STATUS, PTYPES, VALID_DAYS, MAX_ITEMS, cleanProspect, cleanQuote, itemsOf, quoteTotal, validUntil, addDay, dealsOf, quoteAlerts, startsOf } from './quotes.js';
 import { fmtSatang, satangOf } from './income.js';
 import { renderQuote } from './quotepaper.js';
 import { billFonts, PAGE } from './billpaper.js';
 import { DEF_SETTINGS } from './billset.js';
 
-let x = null, D = null, Q = null, PF = null, SET = null, raf = 0, ro = null;
+let x = null, D = null, Q = null, PF = null, CV = null, SET = null, raf = 0, ro = null;
 const KEEP = new Map();   // an unsaved quotation form that was closed by accident (this session only)
 const L = { f: 'all', q: '' };
 const $ = s => document.querySelector(s);
@@ -14,7 +14,7 @@ const TYPE = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
 const TONE = { waiting: 'warn', bought: 'ok', lost: 'bad' };
 const newReq = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 export const quotesOn = () => !!x && !!x.store()?.quoteData && (x.store().kind === 'local' || !!x.me()?.qt);
-export function resetQuotes() { D = null; Q = null; PF = null; SET = null; KEEP.clear(); Object.assign(L, { f: 'all', q: '' }); }
+export function resetQuotes() { D = null; Q = null; PF = null; CV = null; SET = null; KEEP.clear(); Object.assign(L, { f: 'all', q: '' }); }
 
 function data() {
   if (!quotesOn()) return null;
@@ -22,13 +22,18 @@ function data() {
   if (!D.busy && !D.err && (!D.v || Date.now() - D.at > 300000)) load();
   return D;
 }
-async function load() {
-  const me = D; if (!me || me.busy) return;
+/** The list was loaded again, or somebody else saved a quotation / prospect (live update): fresh data; an open form is left alone */
+export function staleQuotes(now = false) { if (!D?.v) return; D.at = 0; if (now) load(true); }
+async function load(soft = false) {
+  const me = D; if (!me) return;
+  if (me.busy) { if (soft) me.again = true; return; }
   me.busy = true;
   try { me.v = await me.store.quoteData(); me.at = Date.now(); me.err = false; }
   catch (e) { me.at = Date.now(); if (D === me) { me.err = !me.v; x.handleError(e); } }
   me.busy = false;
-  if (D === me && me.store === x.store()) x.redraw();
+  if (D !== me || me.store !== x.store()) return;
+  if (soft) x.softDraw(); else x.redraw();
+  if (me.again) { me.again = false; load(true); }
 }
 const deals = () => D?.v ? dealsOf(D.v.prospects, D.v.quotes.filter(q => !q.cid || x.customer(q.cid))) : [];
 const put = (k, r) => { if (!D?.v || !r) return; const a = D.v[k], i = a.findIndex(z => z.id === r.id); if (i < 0) a.push(r); else a[i] = r; };
@@ -112,7 +117,7 @@ function drawProspect(bad = false) {
     foot: `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button type="button" class="btn primary" data-act="qt-psave" id="qtpSave">${t('btn.save')}</button>` });
   x.onClose(() => { if (PF === me) PF = null; });
   $('#qtpForm').addEventListener('submit', e => { e.preventDefault(); e.stopPropagation(); ACTS['qt-psave'](); });
-  if (!PF.id) setTimeout(() => $('#qtpForm [name=name]')?.focus(), 350);
+  if (!PF.id) setTimeout(() => { if (!$('#qtpForm')?.contains(document.activeElement)) $('#qtpForm [name=name]')?.focus(); }, 350);
 }
 
 /* ---------- quotation form + live preview ---------- */
@@ -214,16 +219,28 @@ async function makePdf(q) {
     return (await (await import('./billexport.js')).exportPdf([...host.querySelectorAll('.bill-sheet')], { title: q.no })).blob;
   } finally { host.remove(); }
 }
+/** Step 1: confirm, with one start date per insurance type (they go to separate fields of the vehicle) */
+function convertSheet(id) {
+  const { t, esc, icon } = x, p = D?.v?.prospects.find(z => z.id === id); if (!p) return;
+  const me = CV = { id, starts: p.plate ? startsOf(p, D.v.quotes) : undefined, busy: false };
+  x.sheet({ title: t('qt.convert'), sub: `<bdi>${esc(p.name)}</bdi>${plateOf(p.plate)}`, body: `<form class="form" id="qtcForm" novalidate><p class="sh-text">${t('qt.convertQ', { x: `<b><bdi>${esc(p.name)}</bdi></b>` })}</p>
+      ${me.starts ? `<div class="inc-h"><h2>${t('qt.startsT')}</h2></div><p class="muted">${t('qt.startsTip')}</p><div class="inc-g2">${PTYPES.map(k => `<label class="fld"><span class="fl">${TYPE[k]}</span><input type="date" name="${k}" value="${esc(me.starts[k])}"></label>`).join('')}</div>` : `<p class="note">${icon('info', 15)}<span>${t('qt.noPlate')}</span></p>`}</form>`,
+    foot: `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button type="button" class="btn primary" data-act="qt-cgo">${icon('userplus', 16)}<span>${t('qt.convert')}</span></button>` });
+  $('#qtcForm').addEventListener('submit', e => { e.preventDefault(); e.stopPropagation(); ACTS['qt-cgo'](); });
+}
 async function convert(id, more = {}) {
-  const { t, esc, icon } = x, store = x.store(), p = D?.v?.prospects.find(z => z.id === id); if (!p) return;
-  if (!more.go) { if (!await x.confirm(t('qt.convertQ', { x: `<b>${esc(p.name)}</b>` }), t('qt.convert'), false) || x.store() !== store) return; }
-  x.toast(t('qt.converting'));
-  let r; try { r = await store.prospectConvert({ id, cid: more.cid || '', confirm: !!more.confirm }); } catch (e) { return x.store() === store && x.handleError(e); }
+  const { t, esc, icon } = x, store = x.store(), p = D?.v?.prospects.find(z => z.id === id), me = CV; if (!p || me?.id !== id || me.busy) return;
+  me.busy = true; x.toast(t('qt.converting'));
+  let r; try { r = await x.thenNews(() => store.prospectConvert({ id, cid: more.cid || '', confirm: !!more.confirm, ...(me.starts ? { starts: me.starts } : {}), ...(more.car == null ? {} : { car: more.car }) })); }
+  catch (e) { return x.store() === store && x.handleError(e); } finally { me.busy = false; }
   if (x.store() !== store) return;
+  if (r.askCar) return x.sheet({ title: t('qt.carT'), sub: `<bdi>${esc(x.customer(more.cid)?.name || '')}</bdi>`, body: `<p class="sh-text">${t('qt.carQ', { x: `<b dir="ltr">${esc(r.askCar.plate)}</b>${r.askCar.vehicle ? ` · <bdi>${esc(r.askCar.vehicle)}</bdi>` : ''}` })}</p>`,
+    foot: `<button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><span class="sp"></span><button type="button" class="btn ghost" data-act="qt-car" data-id="${esc(id)}" data-cid="${esc(more.cid)}">${t('qt.carNo')}</button><button type="button" class="btn primary" data-act="qt-car" data-v="1" data-id="${esc(id)}" data-cid="${esc(more.cid)}">${icon('car', 16)}<span>${t('qt.carYes')}</span></button>` });
   if (r.dup) return x.sheet({ title: t('qt.dupT'), sub: `<bdi>${esc(p.name)}</bdi>`, body: `<p class="sh-text">${t('qt.dupText')}</p><div class="as-res">${r.dup.map(c => `<button type="button" class="as-row" data-act="qt-link" data-id="${esc(id)}" data-cid="${esc(c.id)}">${icon('users', 20)}<span><b>${esc(c.name)}</b><small>${t('qt.same')}: ${c.why.map(w => t('cf.' + w)).join(', ')}</small></span><em class="pill ok">${t('qt.link')}</em></button>`).join('')}</div>`,
     foot: `<button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><span class="sp"></span><button type="button" class="btn ghost" data-act="qt-force" data-id="${esc(id)}">${icon('userplus', 16)}<span>${t('dup.createAnyway')}</span></button>` });
-  put('prospects', r.prospect); x.close(); x.toast(t('qt.converted'));
-  await x.reload(); if (x.store() === store) x.openCustomer(r.customer.id);
+  CV = null; put('prospects', r.prospect); x.close(); x.toast(t('qt.converted'));
+  if (!x.customer(r.customer.id)) await x.reload();   // the light check could not bring it
+  if (x.store() === store) x.openCustomer(r.customer.id, r.vehicleId || '');
 }
 
 const VIEW_OK = new Set(['qt-deal', 'qt-open', 'qt-filter', 'qt-retry', 'qt-tab', 'qt-pdf']);
@@ -261,9 +278,11 @@ const ACTS = {
     else for (const q of z.quotes.filter((q, i) => !i || (v !== 'bought' && q.status === 'bought' && q.issue >= addDay(z.quotes[0].issue, -180)))) { const r = await store.quoteStatus(q.id, v); if (x.store() !== store) return; put('quotes', r.quote); }
     x.toast(x.t('t.saved')); x.redraw(); dealSheet(z.key);
   },
-  'qt-convert'(el) { return convert(el.dataset.id); },
-  'qt-link'(el) { return convert(el.dataset.id, { go: 1, cid: el.dataset.cid }); },
-  'qt-force'(el) { return convert(el.dataset.id, { go: 1, confirm: true }); },
+  'qt-convert'(el) { convertSheet(el.dataset.id); },
+  'qt-cgo'() { const f = $('#qtcForm'); if (!CV || !f) return; if (CV.starts) for (const k of PTYPES) CV.starts[k] = f.elements[k].value; return convert(CV.id); },
+  'qt-link'(el) { return convert(el.dataset.id, { cid: el.dataset.cid }); },
+  'qt-car'(el) { return convert(el.dataset.id, { cid: el.dataset.cid, car: el.dataset.v === '1' }); },
+  'qt-force'(el) { return convert(el.dataset.id, { confirm: true }); },
   'qt-pick'() {   // new quotation: for a prospect or for a customer?
     const { t, esc, icon } = x, ps = (D?.v?.prospects || []).filter(p => p.status !== 'bought').sort((a, b) => String(b.at).localeCompare(String(a.at)));
     x.sheet({ title: t('qt.new'), sub: t('qt.forWho'), body: `<div class="as-res"><button type="button" class="as-row" data-act="qt-pnew">${icon('userplus', 20)}<span><b>${t('qt.pNew')}</b><small>${t('qt.pSub')}</small></span></button>

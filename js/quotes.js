@@ -85,6 +85,16 @@ export function quoteAlerts(deals, today) {
   return { decide: decide.sort((a, b) => a.until.localeCompare(b.until)), again: again.sort((a, b) => a.due.localeCompare(b.due)), waiting: deals.filter(d => d.status === 'waiting').length };
 }
 
+/* ---------- "Convert to customer": Motor, Non-Motor and พ.ร.บ. have separate start dates ---------- */
+/** The vehicle fields of the confirmed start dates { motor, nonmotor, prb } (same rule as prospectVehicle in Code.gs) */
+const START_KEY = { motor: 'policyStart', nonmotor: 'nmOtherStart', prb: 'prbStart' };
+export const startFields = starts => Object.fromEntries(PTYPES.filter(k => parseDate(starts?.[k])).map(k => [START_KEY[k], parseDate(starts[k])]));
+/** What the form shows first: the prospect's own type + date, else / for the other types the newest quotation of that type */
+export function startsOf(p, quotes) {
+  const mine = quotes.filter(q => q.pid === p.id && q.start).sort(byNew);
+  return Object.fromEntries(PTYPES.map(k => [k, (k === p.ptype && p.start) || mine.find(q => q.ptype === k)?.start || '']));
+}
+
 /* ---------- duplicate check before "Convert to customer" ---------- */
 const nameKey = s => String(s || '').toLowerCase().replace(/^(คุณ|นาย|นางสาว|นาง|บริษัท|บจก\.?|mrs?\.?\s|ms\.?\s)/, '').replace(/(จำกัด|\(มหาชน\)|co\.?,?\s*ltd\.?)/g, '').replace(/[\s.,\-]/g, '');
 const phones = s => (String(s || '').match(/[\d+][\d\s\-]{7,}/g) || []).map(x => x.replace(/\D/g, '').slice(-9)).filter(x => x.length === 9);

@@ -378,6 +378,7 @@ function backupRestore(req,user) {
     });
     if(conflicts.length)return {conflicts};
     if(!ops.length)return {restored:0,conflicts:[]};
+    newsOff(ops);   // v6.2
     const h=histEntry('restore','backup',{id:req.id,cid:'',label:'Backup '+tagOf(Drive.Files.get(req.id),'day')},[],{ops},user);
     histAppend(h,true); ops.forEach(op=>histApply(op,op.changes,h.id));
     return {id:h.id,restored:ops.length,conflicts:[]};
@@ -391,7 +392,7 @@ function doPost(e) {
   catch (err) { return fail('bad_request', 'Invalid JSON'); }
   if (req.action === 'sync') { const quick = syncQuick(req); if (quick) return quick; }   // v6.1: "nothing changed" (no data in it)
 
-  liveReset(); LIVE_ROOT = null; ROOT_OK = '';
+  liveReset(); LIVE_ROOT = null; ROOT_OK = ''; NEWS_OFF = false;
   let user;
   try { user = req.dev ? sessionAuth(req.dev) : verify(req.token); }
   catch (err) { return fail(err.code || (req.dev ? 'server' : 'auth'), String(err.message || err), err.extra); }   // e.g. a lock timeout is not a sign-out
@@ -420,7 +421,7 @@ function doPost(e) {
   } catch (err) {
     console.error(req.action, err && err.stack || err);
     onceFree();
-    if (CHANGES[req.action] && (!err || !err.code || err.code === 'server')) changed('all');   // stopped half-way: everybody loads again
+    if (CHANGES[req.action] && CHANGES[req.action] !== NO_NEWS && !NEWS_OFF && (!err || !err.code || err.code === 'server')) changed('all');   // stopped half-way: everybody loads again
     return fail(err.code || 'server', String(err.message || err), err.extra);
   }
 }
@@ -1836,6 +1837,14 @@ function chgRead(strict) {
     return withLock(() => { const x = { n: num(), a: [] }; cache.put('chg', JSON.stringify(x), CHG_TTL); return x; });
   } catch (e) { return { n: num(), a: [] }; }
 }
+/**
+ * v6.2 net income is for admins only: nobody else may learn that anything was recorded, not even as "something changed".
+ * NO_NEWS = this action never makes a change number (also not after an error); NEWS_OFF = the same for ONE request:
+ * histRestore / backupRestore set it when they touch income records only.
+ */
+const NO_NEWS = () => [];
+let NEWS_OFF = false;
+function newsOff(ops) { NEWS_OFF = ops.length > 0 && ops.every(o => o.type === 'income'); }
 /** Every action that changes data others can see -> what changed. (r = request, d = answer) */
 const CHANGES = {
   saveCustomer: (r, d) => [['customer', d.id]],
@@ -1855,14 +1864,19 @@ const CHANGES = {
   vehMerge: () => [['all']], histRestore: () => [['all']], backupRestore: () => [['all']], cnoInit: () => [['all']], cnoSwap: () => [['all']], cnoUndo: () => [['all']],
   renameFiles: () => [['all']], renameUndo: () => [['all']], moveNew: () => [['all']], moveUndo: () => [['all']], restoreNames: () => [['all']], restoreUndo: () => [['all']],
   aiEditApply: () => [['all']], aiEditUndo: () => [['all']], migrateFolders: () => [['all']],
+  // v6.2 prospects + quotations: one kind, the app loads that part again. A converted prospect also brings its customer + vehicle.
+  prospectSave: () => [['quote']], prospectDelete: () => [['quote']], quoteSave: () => [['quote']], quoteStatus: () => [['quote']], quoteDelete: () => [['quote']],
+  prospectConvert: (r, d) => !d.customer ? [] : d.vehicleId === null ? [['quote'], ['all']] : [['quote'], ['customer', d.customer.id], ['vehicle', d.vehicleId]],
+  incomeSave: NO_NEWS, incomeDelete: NO_NEWS, incomeUndo: NO_NEWS,
 };
 function billPdfIds(d) { const p = (d && (d.pdf || (d.summary && d.summary.pdf))) || {}; return Object.keys(p).map(k => p[k]); }
 /** Called by doPost after a successful action. Returns the new number (0 = this action changes nothing). Never throws. */
 function markChange(req, data) {
   const f = CHANGES[req.action];
-  if (!f) return 0;
+  if (!f || NEWS_OFF) return 0;
   let items;
   try { items = f(req, data || {}); } catch (e) { items = [['all']]; }
+  if (!items.length) return 0;   // v6.2: nothing was written, or nobody may know
   return changed(items);
 }
 
@@ -2240,6 +2254,7 @@ function histRestore(req, user) {
       return { id: h.id, entry: h };
     }
     const ops = entry.extra.ops || [{ type: entry.type, id: entry.target.id, cid: entry.target.cid, changes: entry.changes }];
+    newsOff(ops);   // v6.2
     const conflict = [], plans = [];
     for (const op of ops) {
       const f = histRaw(op.type === 'legacy' ? op.id.slice(2) : op.id), state = histState(op.type, f), changes = [];
@@ -5235,15 +5250,22 @@ function prospectMatches(p) {
     return { id: c.id, name: c.name, no: c.no, why };
   }).filter(c => c.why.length).sort((a, b) => b.why.length - a.why.length).slice(0, 10);
 }
-/** The policy start date goes to the field of its own insurance type (separate Motor / Non-Motor / พ.ร.บ. dates when they exist) */
-function prospectVehicle(p) {
-  const v = { plate: p.plate, model: p.vehicle }, k = { motor: 'policyStart', prb: 'prbStart', nonmotor: 'nmOtherStart' }[p.ptype];
-  if (p.start && Object.prototype.hasOwnProperty.call(VFIELDS, k)) v[k] = p.start;
+/** Motor, Non-Motor and พ.ร.บ. have separate dates (v6.1): `starts` = { motor, nonmotor, prb } as confirmed on the screen, else the prospect's own type + date */
+const START_KEY = { motor: 'policyStart', nonmotor: 'nmOtherStart', prb: 'prbStart' };
+function prospectVehicle(p, starts) {
+  const v = { plate: p.plate, model: p.vehicle }, s = starts == null ? { [p.ptype]: p.start } : billSetObject(starts);
+  INCOME_TYPES.forEach(k => { const d = moneyDate(s[k]); if (d) v[START_KEY[k]] = d; });
   return vehicleFields(v);
+}
+/** Does this customer have this plate already (any month, any spelling, also "vehicle #1")? */
+function customerHasPlate(c, plate) {
+  const d = parseObj(c.description), k = plateKey(plate);
+  return (!d.legacyHidden && plateKey(d.plate) === k) || vehicleTree({ [c.id]: c }).vehicles.some(v => plateKey(v.plate) === k);
 }
 /**
  * "Convert to customer". { id } → { dup: [...] } when a similar customer exists (nothing written), else a new customer.
- * { id, cid } links to an existing customer (its data is not changed); { id, confirm: true } makes a new one anyway.
+ * { id, cid } links to an existing customer (its data is not changed); when the plate is not in its file yet the answer is
+ * { askCar } (nothing written) and the app asks: car: true adds the vehicle, car: false only links. { id, confirm: true } makes a new one anyway.
  * Never a half or a double customer: the new folder is created HIDDEN (tag del + cvp) and tagged with the prospect (cvq);
  * its vehicle is made inside; one last write shows it. After an error the next try continues with the same folder.
  */
@@ -5251,20 +5273,29 @@ function prospectConvert(req, user) {
   return withLock(() => {
     const f = moneyFile('prospects', 'prospect', req.id), p = parseObj(f.description);
     const alive = id => { try { return assertCustomer(id); } catch (e) { if (e.code === 'not_found' || e.code === 'deleted') return null; throw e; } };
-    const done = c => {
+    const car = prospectVehicle(p, req.starts);   // checked before anything is written
+    const done = (c, vid) => {   // vid: '' = no vehicle made, null = made by an earlier try
       if (p.cid !== c.id || p.status !== 'bought') moneyUpdate(f, 'prospect', p, Object.assign({}, p, { cid: c.id, status: 'bought' }), ['cid', 'status'], p.name, user);
-      return { customer: toCustomer(c), prospect: moneyOut(Drive.Files.get(f.id, { fields: FIELDS })) };
+      return { customer: toCustomer(c), prospect: moneyOut(Drive.Files.get(f.id, { fields: FIELDS })), vehicleId: vid };
     };
     const linked = p.cid ? alive(p.cid) : null;
-    if (linked) return done(linked);
-    if (req.cid) return done(assertCustomer(String(req.cid)));
+    if (linked) return done(linked, null);
+    if (req.cid) {
+      const c = assertCustomer(String(req.cid));
+      if (!plateKey(car.plate) || customerHasPlate(c, car.plate)) return done(c, '');
+      if (typeof req.car !== 'boolean') return { askCar: { plate: car.plate, vehicle: car.model || '' } };
+      if (!req.car) return done(c, '');
+      const v = ACTIONS.saveVehicle.run({ vehicle: Object.assign({ customerId: c.id }, car) }, user);   // after an error the next try finds the plate: never two
+      histRecord('create', 'vehicle', { id: v.id, cid: c.id, label: v.plate }, [], { ops: [{ type: 'vehicle', id: v.id, cid: c.id, changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
+      return done(c, v.id);
+    }
     const root = rootId();
     const mine = listAll("'" + root + "' in parents and " + tagQuery('item') + " and appProperties has { key='cvq' and value='" + f.id + "' }", true).filter(c => c.mimeType === FOLDER);
     const ready = mine.find(c => !isDel(c));
-    if (ready) return done(ready);   // made by an earlier try that stopped before the prospect was marked
+    if (ready) return done(ready, null);   // made by an earlier try that stopped before the prospect was marked
     if (req.confirm !== true) { const dup = prospectMatches(p); if (dup.length) return { dup }; }
     let c = mine.find(x => tagOf(x, 'cvp') === '1');
-    const d = { by: user.email }, car = prospectVehicle(p);   // checked before anything is created
+    const d = { by: user.email };
     ['phone', 'lineId', 'note'].forEach(k => { if (p[k]) d[k] = p[k]; });
     if (!car.plate && p.vehicle) d.car = p.vehicle;   // without a plate there is no vehicle folder: the text stays with the customer
     if (c) { const n = cnoOf(parseObj(c.description)); if (n) d.no = n; } else if (cnoSeq() !== null) d.no = cnoTop(cnoLive()) + 1;
@@ -5288,7 +5319,7 @@ function prospectConvert(req, user) {
     c = Drive.Files.update({ appProperties: { del: null, delAt: null, delH: null, cvp: null } }, c.id, null, { fields: FIELDS });   // from here on it is a normal customer
     liveReset();
     if (vid) try { vehicleSlots(vid, true); } catch (e) { console.error('convert: folders later', e && e.message); }   // an upload makes the missing ones
-    return done(c);
+    return done(c, vid);
   });
 }
 

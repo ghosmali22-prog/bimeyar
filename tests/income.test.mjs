@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { loadBackend } from './fake-drive.mjs';
 import { cleanIncome, cleanAmount, sameSale, incomeTotals, incomeOfVehicle, satangOf, fmtSatang } from '../js/income.js';
 import { LocalStore } from '../js/store-local.js';
+import { lab } from './store-lab.mjs';
 
 const env = loadBackend('ACTIONS, doPost, incomeClean, incomeSame, backupItems, testAuth: email => { verify = () => ({ email }); json = x => x; }');
 const { B, Drive, props, cache, logs } = env;
@@ -141,4 +142,41 @@ const le = await L.incomeSave({ id: r1.id, was: r1.at, income: { ...r1, amount: 
 assert.equal((await L.incomeUndo({ h: le.h })).income.amount, '10.00');
 const ld = await L.incomeDelete(r1.id); assert.equal((await L.incomeList()).find(r => r.id === r1.id).del, '1');
 assert.equal((await L.incomeUndo({ h: ld.h })).income.del, undefined);
+
+/* 11. live updates: every income write is in CHANGES as NO_NEWS; nobody gets a change number, a kind, an id or a reload, also not after an error */
+{
+  const W = lab(), { B: b } = W; W.props.ACL = JSON.stringify({ 'admin@example.com': 'admin', ...JSON.parse(W.props.ACL) });
+  console.error = () => {};
+  for (const a of Object.keys(b.ACTIONS).filter(a => /^income/.test(a) && !['incomeList', 'incomeHist'].includes(a))) assert.equal(b.CHANGES[a], b.NO_NEWS, a);
+  const say = (who, action, req = {}) => W.post({ token: who, action, ...req }), as = (who, action, req) => { const r = say(who, action, req); assert.ok(r.ok, action + ' ' + r.message); return r; };
+  const cc = as('admin', 'saveCustomer', { customer: { name: 'ทดสอบ' } }).data, vv = as('admin', 'saveVehicle', { vehicle: { customerId: cc.id, plate: '99-0001', ym: '2026-12' } }).data;
+  const LOW = ['editor', 'staff', 'viewer'], stores = {}; for (const w of LOW) { stores[w] = W.store(w); await stores[w].init(); await stores[w].loadAll(); await stores[w].sync(+W.props.CHG_N); }
+  const at = +W.props.CHG_N, seen = {}; for (const w of LOW) seen[w] = JSON.stringify([await stores[w].sync(at), as(w, 'list').data.rev, as(w, 'boot').data.list.rev]);
+  const quiet = async (name, fn) => {
+    const r = fn();
+    assert.equal(r?.rev, undefined, name + ': no change number in the answer');
+    assert.equal(+W.props.CHG_N, at, name + ': the shared number did not move');
+    for (const w of LOW) assert.equal(JSON.stringify([await stores[w].sync(at), as(w, 'list').data.rev, as(w, 'boot').data.list.rev]), seen[w], `${name}: ${w} is told nothing`);
+    return r;
+  };
+  const inc = { cid: cc.id, vid: vv.id, ptype: 'motor', date: '2026-12-01', amount: '7654321.09' };
+  const made = (await quiet('save', () => as('admin', 'incomeSave', { reqId: 'income_live_1', income: inc }))).data.income;
+  const ed2 = (await quiet('edit', () => as('admin', 'incomeSave', { id: made.id, was: made.at, income: { ...made, amount: '5' } }))).data;
+  await quiet('undo', () => as('admin', 'incomeUndo', { h: ed2.h }));
+  await quiet('delete', () => as('admin', 'incomeDelete', { id: made.id }));
+  const line = () => as('owner', 'histList').data.items.find(h => h.type === 'income' && !h.undone);
+  await quiet("the owner's Restore in Trash & History", () => as('owner', 'histRestore', { id: line().id }));
+  await quiet('a refused save', () => { assert.equal(say('admin', 'incomeSave', { reqId: 'income_live_2', income: {} }).ok, false); });
+  const up = W.Drive.Files.update, cr = W.Drive.Files.create; W.Drive.Files.update = W.Drive.Files.create = () => { throw new Error('Drive stopped'); };
+  await quiet('Drive error while saving', () => { assert.equal(say('admin', 'incomeSave', { reqId: 'income_live_3', income: { ...inc, date: '2024-01-01' } }).ok, false); });
+  await quiet('Drive error in Restore', () => { assert.equal(say('owner', 'histRestore', { id: line().id }).ok, false); });
+  W.Drive.Files.update = up; W.Drive.Files.create = cr;
+  // the owner restores income from a backup: silent too; together with a customer the customer's change is announced as always
+  const key = `income:${made.id}:note`, itemsNow = () => as('admin', 'incomeList').data.items.find(r => r.id === made.id);
+  const bk = as('owner', 'backupNow').data, bid = bk.id || as('owner', 'backupStatus').data.files?.[0]?.id || Object.values(W.Drive.files).find(f => f.appProperties.bimeyar === 'backup').id;
+  as('admin', 'incomeSave', { id: made.id, was: itemsNow().upAt || itemsNow().at, income: { ...itemsNow(), amount: '9' } });
+  await quiet('restore from a backup', () => { const r = as('owner', 'backupRestore', { id: bid, keys: [`income:${made.id}:amount`], now: { [`income:${made.id}:amount`]: '9.00' } }); assert.equal(r.data.restored, 1); return r; });
+  assert.ok(!JSON.stringify(W.cache).includes(made.id)); assert.ok(as('admin', 'saveCustomer', { customer: { id: cc.id, note: 'x' } }).rev > at, 'the next normal save is announced');
+  console.error = err;
+}
 console.log(`income: ok (${calls} calls below admin over ${actions.length} actions, nothing leaked)`);
