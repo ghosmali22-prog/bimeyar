@@ -1,5 +1,23 @@
 # Changelog
 
+## v6.2.0 — source files in the bill, net income, quotations; needs a new backend version
+
+- **Bill builder**: the files a bill is made from stay visible in a bar; a file opens next to the bill (desktop) or full
+  screen with "Back to the bill" (phone) and never resets a field. Their ids are kept in the bill record (optional `src`).
+  A file of this device that is gone after a refresh keeps its name with "Choose again".
+- **Automatic bill draft**: encrypted (AES-GCM, non-extractable key, IndexedDB `bimeyar-draft`), this device and this
+  account only, 7 days, deleted at sign-out. "Continue" asks the server first (`billDraftCheck`) whether the bill already
+  has a number, so no second number is used.
+- **Net income per sale (owner + admins only)**: one record per vehicle and policy year (`root/_app/incomes`), typed by
+  hand; totals per month and year on the Payment page; warning when the same policy + year is entered twice; edits and
+  deletes can be undone. Other roles get nothing: no data, no id, no feature flag (`tests/income.test.mjs`, every action).
+- **Prospects and quotations (ใบเสนอราคา)**: `root/_app/prospects` + `root/_app/quotes`, numbers `QT-<BE year>-0001`
+  (`QT_SEQ`). One price or several insurers compared (no grand total), validity 30 days (editable), no bank data, PDF.
+  "Convert to customer" checks name / phone / LINE / plate, then links or creates; never a half or double customer.
+  Dashboard: expired offers that still wait for a decision; "not bought" 30 days before the anniversary.
+- BL / RI / PRB numbers and saved bills are unchanged. New data is optional: older versions simply ignore it.
+- Tests: `billdraft`, `billsource`, `income`, `quotes`, `money-texts`.
+
 ## v6.1.1 (2026-12-25) — plate search everywhere, one page for the end dates (frontend only, backend stays Version 34)
 
 - **Magnifier at the top**: a plate in any spelling (99-1234, 991234, "99 1234", a part of it, Thai letters) shows the

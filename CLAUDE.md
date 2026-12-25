@@ -181,6 +181,23 @@ to a production system. Talk to the owner (Pejman) in Persian.
 6. After deploying, test with the owner's account: sign in, list, add a customer, upload a photo and a PDF,
    open a file, then delete the test items.
 
+## v6.2 bills with files, net income, quotations (own files + own "MONEY SECTION" at the end of Code.gs)
+
+- **Net income = OWNER AND ADMINS ONLY.** Files tagged `income` in root/_app/incomes. Only the `income*` actions
+  (need `admin`), the owner's history and the owner's backup may read them. Never add income to `list`, search, bills,
+  quotations, files, logs, CacheService, the device or a "something changed" signal: other roles must not even learn that a
+  record exists (`me.inc` is sent to admins only). `tests/income.test.mjs` calls EVERY action as editor / staff / viewer /
+  no access. One record per vehicle + policy year; name and plate are snapshots, so the history survives a move or delete.
+- **Prospects / quotations**: tags `prospect`, `quote`, `quotepdf` in root/_app/prospects and /quotes, never `item`, so they are
+  never customers. `QT_SEQ` is their only counter. `items` is a JSON string (scalar changes = undo works). A quotation has
+  `pid` or `cid`, never both. Pure rules: `js/quotes.js` = the block in Code.gs (parity test). Paper: `js/quotepaper.js`.
+- **`prospectConvert`** creates the customer hidden (`del` + `cvp`), tagged with the prospect (`cvq`), makes the vehicle, then
+  shows it with ONE last write. Keep that order; the test stops it at every Drive write.
+- **Bill draft** (`js/billdraft.js`): never store it unencrypted, never for another account; `clearDrafts()` at sign-out.
+- Flags in `me`: `bdraft`, `qt`, `inc` (admin). With an older backend the new screens stay hidden.
+- Order: deploy the backend first, then merge. **Rollback**: frontend to the previous `*-stable` tag, backend to the previous
+  version; the new folders in root/_app stay, unused, and nothing is lost.
+
 ## v6.1: saving, live updates, separate policies (read this before adding a write action)
 
 - **One shared change marker**: `changed(kind, ids)` in `backend/Code.gs` is the ONLY place that says "something was
