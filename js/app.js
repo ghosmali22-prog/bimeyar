@@ -11,7 +11,7 @@ import { baht, invoiceHtml, INVOICE_CSS } from './invoice.js';
 import { prepare, normalize, diff, fileNote, FIELD_GROUPS, DATE_FIELDS } from './ai.js';
 import { checkCustomer, findDuplicates, thaiPhone, money, latinDigits } from './validate.js';
 import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, monthOf, extOf, withExt, safeName, uniqueIn } from './naming.js';
-import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, monthMismatches, batchHint, searchVehicles, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
+import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, monthMismatches, batchHint, searchVehicles, plateHits, plateQuery, plateHas, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
@@ -44,6 +44,7 @@ try { savedMode = localStorage.getItem('by_mode'); } catch { }
 const S = {
   prbDash: null, prbDashStore: null, prbDashRequest: 0, payScale: 'weeks',
   view: 'dash', customers: [], files: [], invoices: [], vehicles: [], exp: {}, vexp: {}, renew: [], company: null, sel: null, store: null,
+  allVeh: false,         // v6.1: "show all vehicles" pressed during a plate search
   openVeh: '', openSlot: '', openCslot: '',   // v4: the open vehicle card and folder in the case file; v5.1 customer-level folder
   gate: null,            // null | 'loading' | 'signin' | 'expired' | 'deny' | 'config' | 'gis' | 'unlock' | 'setpin' (v3.3)
   pinLeft: null, pinMsg: '',   // unlock screen: wrong attempts left / message
@@ -286,6 +287,16 @@ const stPill = st => `<em class="pill st ${ST_CLS[st]}">${t('st.' + st)}</em>`;
 const invPill = s => `<em class="pill st ${INV_CLS[s] || ''}">${t('is.' + s)}</em>`;
 
 /* ================= filters ================= */
+/** v6.1 plate search: the text names plates -> { k, ids: Set of matching vehicle ids }, else null (name search as before) */
+let pfMemo = null;   // one drawing asks many times: remembered until the current task ends
+function plateFind(q) {
+  if (pfMemo?.q === q) return pfMemo.r;
+  if (!pfMemo) queueMicrotask(() => { pfMemo = null; });
+  const hits = q ? plateHits(q, S.customers, S.vehicles) : [];
+  const r = hits.length ? { k: plateQuery(q), hits, ids: new Set(hits.map(h => h.v.id)) } : null;
+  pfMemo = { q, r };
+  return r;
+}
 const FKEYS = { dash: ['customer', 'status', 'q'], customers: ['customer', 'status', 'q'], files: ['customer', 'type', 'period', 'q'], exp: ['customer', 'q'], inv: ['customer', 'inv', 'q'] };
 function matchFile(f, { skipCustomer = false, skipType = false } = {}) {
   const F = S.filters;
@@ -293,6 +304,8 @@ function matchFile(f, { skipCustomer = false, skipType = false } = {}) {
   if (!skipType && F.type && f.type !== F.type) return false;
   if (F.period && Date.now() - new Date(f.createdAt) > F.period * 864e5) return false;
   if (F.q) {
+    const pf = plateFind(F.q);
+    if (pf) return pf.ids.has(f.vehicleId) || (!f.vehicleId && plateHas(plateFromName(f.name), pf.k));
     const c = cust(f.customerId) || {};
     if (!norm(`${f.name} ${f.note || ''} ${c.name || ''} ${c.plate || ''} ${c.phone || ''} ${c.car || ''}`).includes(norm(F.q))) return false;
   }
@@ -910,14 +923,19 @@ function drawPanel(anim) {
   }
   // v5.1 (design-ref/1-dashboard-desktop.png): header with count, search, All / Expiring / Expired, round +; rows numbered
   const F = S.filters, q = F.q.trim(), st = F.status === 'soon' || F.status === 'expired' ? F.status : '';
-  const found = S.customers.filter(c => !q || custMatch(c, q) || S.files.some(f => f.customerId === c.id && matchFile(f, { skipCustomer: true, skipType: true })));
-  const cnt = { '': found.length, soon: found.filter(c => S.exp[c.id]?.st === 'soon').length, expired: found.filter(c => S.exp[c.id]?.st === 'expired').length };
-  const list = found.filter(c => !st || S.exp[c.id]?.st === st);
+  // v6.1: a plate search lists only the matching vehicles (with their customer), never the customer's other vehicles
+  const pf = plateFind(q), hitC = pf && new Set(pf.hits.map(h => h.c.id));
+  const vst = v => S.vexp[v.id]?.st;
+  const found = pf ? S.customers.filter(c => hitC.has(c.id)) : S.customers.filter(c => !q || custMatch(c, q) || S.files.some(f => f.customerId === c.id && matchFile(f, { skipCustomer: true, skipType: true })));
+  const cnt = pf ? { '': pf.hits.length, soon: pf.hits.filter(h => vst(h.v) === 'soon').length, expired: pf.hits.filter(h => vst(h.v) === 'expired').length }
+    : { '': found.length, soon: found.filter(c => S.exp[c.id]?.st === 'soon').length, expired: found.filter(c => S.exp[c.id]?.st === 'expired').length };
+  const pfHits = pf ? pf.hits.filter(h => !st || vst(h.v) === st) : [];
+  const list = pf ? found.filter(c => pfHits.some(h => h.c.id === c.id)) : found.filter(c => !st || S.exp[c.id]?.st === st);
   if (list.length && !list.some(c => c.id === S.sel)) S.sel = list[0].id;
   const c = list.length ? cust(S.sel) : null;
   const mine = c ? S.files.filter(f => f.customerId === c.id) : [];
   // v4 search: one row per vehicle ("customer · plate · July 2026")
-  const hits = q ? searchVehicles(q, list, S.vehicles) : [];
+  const hits = pf ? list.flatMap(c => pfHits.filter(h => h.c.id === c.id)) : q ? searchVehicles(q, list, S.vehicles) : [];
   const hitIds = new Set(hits.map(h => h.c.id));
   const rowsHtml = (q && hits.length ? [...hits.map(h => ({ x: h.c, v: h.v })), ...list.filter(x => !hitIds.has(x.id)).map(x => ({ x }))] : list.map(x => ({ x }))).map(({ x, v }, i) => {
     const m = v ? S.vexp[v.id] || { st: 'none' } : S.exp[x.id] || { st: 'none' };
@@ -1134,7 +1152,9 @@ function caseFile(c, mine) {
   if (S.folderTab && !(S.folderTab === 'old' ? oldFiles.length : months.includes(S.folderTab.slice(2)))) S.folderTab = '';
   const tab = S.folderTab;
   // v5.1: one list of vehicle cards (no month headings); the months are filter chips
-  const vlist = tab === 'old' ? [] : all.filter(v => !tab || tab === 'm:' + v.ym);
+  // v6.1: during a plate search only the matching vehicles; one button shows the others
+  const pf = hasPanel() && !S.allVeh ? plateFind(S.filters.q.trim()) : null, only = pf && all.some(v => pf.ids.has(v.id)) && !all.every(v => pf.ids.has(v.id)) ? pf.ids : null;
+  const vlist = tab === 'old' ? [] : all.filter(v => (!tab || tab === 'm:' + v.ym) && (!only || only.has(v.id)));
   // v5.1.3: every vehicle card starts closed; one opens only when tapped or when a link / search / upload names it.
   // An open vehicle hidden by the month filter is closed, so it can never stay the (invisible) upload target.
   if (S.openVeh && !vlist.some(v => v.id === S.openVeh)) { S.openVeh = ''; S.openSlot = ''; }
@@ -1180,7 +1200,8 @@ function caseFile(c, mine) {
           <button class="icon-btn sm" data-act="veh-add" data-id="${esc(c.id)}" data-need="edit" title="${t('vh.add')}" aria-label="${t('vh.add')}">${icon('plus', 16)}</button></div>
         ${all.length ? '' : `<p class="dnote">${icon('info', 15)}<span>${t('vh.none')}</span></p>`}
         <div class="vcards">${vlist.map((v, i) => vehicleCard(c, v, mine, i)).join('')}</div>
-        ${!tab || tab === 'old' ? oldHtml : ''}
+        ${only ? `<button class="btn ghost sm veh-all" data-act="veh-all">${icon('car', 15)}<span>${t('vh.showAll', { n: all.length })}</span></button>` : ''}
+        ${(!tab && !only) || tab === 'old' ? oldHtml : ''}
         <section class="dsec">
           <header class="dsec-h"><span class="fico">${icon('invoice', 16)}</span><div><b>${t('inv.title')}</b></div><em class="cnt">${num(invs.length)}</em>
             ${!['nonmotor', 'prb'].includes(S.view) ? `<button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button>` : ''}</header>
@@ -1203,17 +1224,19 @@ function drawGrid() {
 function drawExp() {
   const el = $('#explist'); if (!el) return;
   const F = S.filters, q = F.q.trim();
+  const pf = plateFind(q), pk = plateQuery(q);
   // a search that names vehicles (plate, chassis, month) shows only those; a customer name shows all of their vehicles
   const hit = x => {
     if (!q) return true;
+    if (pf) return !!x.v && pf.ids.has(x.v.id);
     const vs = searchVehicles(q, [x.c], S.vehicles);
     return x.v && vs.length ? vs.some(h => h.v.id === x.v.id) || vs.every(h => h.c.id === x.c.id) && vs.length === vehOf(x.c).length : custMatch(x.c, q);
   };
   // v5.1: all types together (Motor + Non-Motor + พ.ร.บ.), from 30 days before the expiry; grouped expired / 7 / 30 days
   const ins = id => S.prbDash?.insured?.find(i => i.id === id);
   const rows = expNow().rows.filter(x => x.d <= 30).map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
-    if (x.kind === 'prb') { if (F.customer) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
-    return x.c && (!F.customer || x.c.id === F.customer) && (x.kind === 'motor' ? hit(x) : !q || custMatch(x.c, q));
+    if (x.kind === 'prb') { if (F.customer) return false; if (pk && plateHas(plateOnly(x.row.plate, x.row.province), pk)) return true; if (pf) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
+    return x.c && (!F.customer || x.c.id === F.customer) && (x.kind === 'motor' || pf ? hit(x) : !q || custMatch(x.c, q));
   });
   const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7]];
   let i = 0;
@@ -1257,6 +1280,22 @@ function prbData() {
 /** People of a section page with their policies and statuses; q = search text */
 function secPeople(kind, q = '') {
   q = q.trim(); const nq = norm(q), today = isoToday();
+  // v6.1 plate search: only the policies of the matching vehicles, not all policies of their customer
+  const k = plateQuery(q), pf = plateFind(q), rowHit = r => plateHas(plateOnly(r.plate, r.province), k);
+  if (kind === 'prb' && k && (pf || (prbData()?.rows || []).some(rowHit))) {
+    return secPeople('prb').map(x => {
+      const e = { ...x.e, rows: x.e.rows.filter(rowHit), files: x.e.files.filter(f => pf?.ids.has(f.vehicleId)) };
+      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      return { ...x, e, n: sts.length, sts, st: worstSt(sts) };
+    }).filter(x => x.n);
+  }
+  if (kind !== 'prb' && pf) {
+    return secPeople(kind).map(x => {
+      const pol = x.pol.filter(p => pf.ids.has(kind === 'motor' ? p.v?.id : p.vid));
+      const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+      return { ...x, pol, n: pol.length, sts, st: worstSt(sts) };
+    }).filter(x => x.n);
+  }
   if (kind === 'prb') {
     return prbPeople(S.customers, S.files, prbData()).map(e => {
       const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
@@ -1546,7 +1585,8 @@ function openCustomer(id, vid = '') {
   const st = S.exp[id]?.st;
   if (S.filters.status && S.filters.status !== st) S.filters.status = '';
   if (S.filters.customer && S.filters.customer !== id) S.filters.customer = '';
-  if (S.filters.q && !custMatch(cust(id) || {}, S.filters.q.trim())) S.filters.q = '';
+  const pf = plateFind(S.filters.q.trim());   // v6.1: opened from elsewhere = never hidden by an old plate search
+  if (S.filters.q && (pf ? !(vid ? pf.ids.has(vid) : pf.hits.some(h => h.c.id === id)) : !custMatch(cust(id) || {}, S.filters.q.trim()))) S.filters.q = '';
   mount();
   requestAnimationFrame(() => (vid && $(`.vcard[data-veh="${CSS.escape(vid)}"]`) || $(narrow() ? '#panel' : '#detail'))?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }
@@ -3826,6 +3866,7 @@ const ACT = {
     if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; }
     S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) scrollTo({ top: 0 }); },
   back() { S.mobileDetail = false; drawPanel(false); if (narrow()) $('#panel')?.scrollIntoView({ block: 'start' }); },
+  'veh-all'() { S.allVeh = true; drawPanel(false); loadThumbs(); },
   tab(el) { S.folderTab = el.dataset.folder; drawPanel(true); loadThumbs(); },
   'clear-filters'() { S.filters = noFilters(); drawFilters(true); drawResults(true); },
   'open-customer'(el) { openCustomer(el.dataset.id, el.dataset.veh || ''); },
@@ -4073,6 +4114,7 @@ document.addEventListener('input', e => {
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
     S.filters[el.dataset.f] = el.value;
+    if (el.dataset.f === 'q') S.allVeh = false;
     if (el.dataset.f === 'customer' && el.value && hasPanel()) { if (S.sel !== el.value) { S.openVeh = ''; S.openSlot = ''; S.folderTab = ''; } S.sel = el.value; S.mobileDetail = true; }
     if (el.dataset.f === 'q') { clearTimeout(qT); qT = setTimeout(() => { drawFilters(); drawResults(false); }, 120); }
     else { drawFilters(true); drawResults(true); }

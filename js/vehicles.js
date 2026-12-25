@@ -224,16 +224,37 @@ export function batchHint(rows) {
 
 /* ---------------- search ---------------- */
 const fold = s => latinDigits(String(s || '')).toLowerCase().replace(/\s+/g, ' ');
+/**
+ * v6.1: the compare key when the text can only be (part of) a plate: "99-1234", "991234", "99 1234", "1กก 1234", "12".
+ * '' for names, chassis / phone numbers and months ("2026-07", "07/2026", "July 2026").
+ */
+export function plateQuery(q) {
+  const s = fold(q).trim();
+  if (!/\d/.test(s) || /^(19|2\d)\d{2}[-/]\d{1,2}$/.test(s) || !/^[\dก-ฮ\s.\-]+$/.test(s)) return '';
+  const k = s.replace(/[\s.\-]/g, '');
+  return k.length >= 2 && (/^\d{2,6}$/.test(k) || /^\d{0,2}[ก-ฮ]{1,3}\d{0,4}$/.test(k)) ? k : '';
+}
+/** Does this plate contain the searched one? k = plateQuery(q) */
+export const plateHas = (plate, k) => !!k && plateKey(plate).includes(k);
+/** v6.1 plate search: only the vehicles whose plate matches, [{ c, v }]; [] when the text is no plate or none matches */
+export function plateHits(q, customers, vehicles) {
+  const k = plateQuery(q);
+  return k ? customers.flatMap(c => vehiclesOf(c, vehicles).filter(v => plateHas(v.plate, k)).map(v => ({ c, v }))) : [];
+}
 /** One result per vehicle: customer name, nickname, plate, chassis or month ("July 2026", "07/2026", "2026-07") */
 export function searchVehicles(q, customers, vehicles) {
   const nq = fold(q).trim(), kq = nq.replace(/[\s.\-]/g, '');
   if (!nq) return [];
+  const byPlate = plateHits(q, customers, vehicles);
+  if (byPlate.length) return byPlate;
+  // a bare number is never a month ("20" is in every "2026"); a full year still is
+  const monthText = !/^[\d\s.]+$/.test(nq) || /^(19|20)\d{2}$/.test(nq);
   const out = [];
   for (const c of customers) {
     const who = fold(`${c.name} ${c.nick || ''} ${c.nameEn || ''}`);
     for (const v of vehiclesOf(c, vehicles)) {
       const m = v.ym ? `${fold(ymText(v.ym))} ${v.ym} ${v.ym.slice(5, 7)}/${v.ym.slice(0, 4)} ${+v.ym.slice(5, 7)}/${v.ym.slice(0, 4)}` : '';
-      const hit = who.includes(nq) || (kq.length >= 2 && (plateKey(v.plate).includes(kq) || (kq.length >= 4 && vinKey(v.vin).toLowerCase().includes(kq)))) || m.includes(nq);
+      const hit = who.includes(nq) || (kq.length >= 2 && (plateKey(v.plate).includes(kq) || (kq.length >= 4 && vinKey(v.vin).toLowerCase().includes(kq)))) || (monthText && m.includes(nq));
       if (hit) out.push({ c, v });
     }
   }

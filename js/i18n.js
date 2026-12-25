@@ -1398,6 +1398,11 @@ const CV_TEXT = {
   'cv.busy': ['Too many conversions. Try again in an hour.', 'แปลงไฟล์บ่อยเกินไป ลองอีกครั้งในอีกหนึ่งชั่วโมง', 'تعداد تبدیل‌ها زیاد شد. یک ساعت دیگر دوباره امتحان کن.'],
   'cv.gone': ['This file is no longer available.', 'ไฟล์นี้ไม่มีแล้ว', 'این فایل دیگر در دسترس نیست.'],
 };
+// v6.1: plate search, separate dates per insurance, instant saving, live updates
+const V61_TEXT = {
+  'vh.showAll': ['Show all {n} vehicles', 'แสดงรถทั้งหมด {n} คัน', 'نمایش همهٔ {n} ماشین'],
+};
+Object.assign(V5_TEXT, V61_TEXT);
 Object.assign(V5_TEXT, CV_TEXT);
 Object.assign(V5_TEXT, V53_TEXT);
 for (const [key, values] of Object.entries(V5_TEXT)) {

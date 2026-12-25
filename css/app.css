@@ -385,6 +385,7 @@ html:not(.gl-on) .dcard, .dcard:not([data-gl]) { background: var(--glass-bg); }
 .dinfo .src { display: block; font-size: 11px; color: var(--ink-3); margin-top: 2px; }
 .dnote { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; padding: 10px 14px; border-radius: var(--r-md); background: var(--s1); border: 1px solid var(--line); margin-bottom: 12px; color: var(--ink-2); }
 .dnote .ico { flex: none; margin-top: 2px; }
+.veh-all { margin: 10px 0 4px; }
 .dsec { margin-bottom: 16px; }
 .dsec-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .dsec-h .fico { width: 34px; height: 34px; border-radius: 12px; display: grid; place-items: center; background: var(--acc-soft); color: var(--acc-text); flex: none; }
