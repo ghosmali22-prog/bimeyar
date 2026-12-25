@@ -245,7 +245,7 @@ Script property to add. Keep `CLAUDE_API_KEY` and `GEMINI_API_KEY` as they are.
 4. Rollback: Manage deployments → edit → **Version 21** → Deploy; frontend tag **`v5.2.0-stable`**. Moved plate folders
    stay where they are (their tags `mmf`/`mmo`/`mmb` are ignored by older versions).
 
-## v6.1.0 update (one shared change marker, light check, faster list, safe saving) = Version 34 (pending deploy)
+## v6.1.0 update (one shared change marker, light check, faster list, safe saving) = Version 34 (deployed 25 Dec 2026)
 
 No new scopes (`appsscript.json` unchanged), no `setup` run. `ACL`, `ROOT_ID` and `BL_SEQ` are not touched. The app makes
 the Script property `CHG_N` (a counter) itself: do not add or change it by hand.
