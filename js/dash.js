@@ -97,6 +97,22 @@ export function expiringAll({ renew = [], vehicles = [], files = [], prbRows = [
   return { rows: ok, soon, expired, counts };
 }
 /**
+ * v6.1.1 the page "Policies expiring": rows of expiringAll() → filter by type and by time ('' | 'expired' | 'd30'),
+ * expired first (the latest one on top), then the nearest end date. Counts of each filter follow the other filter.
+ */
+export const EXP_WINS = ['expired', 'd30', ''];
+export function expiryPage(rows, { kind = '', win = '' } = {}) {
+  const inKind = k => x => !k || x.kind === k, inWin = w => x => w === 'expired' ? x.d < 0 : w === 'd30' ? x.d >= 0 && x.d <= 30 : true;
+  const list = rows.filter(inKind(kind)).filter(inWin(win)), near = (a, b) => a.d - b.d;
+  const groups = [['expired', x => x.d < 0, (a, b) => b.d - a.d], ['d7', x => x.d >= 0 && x.d <= 7, near], ['d30', x => x.d > 7 && x.d <= 30, near], ['later', x => x.d > 30, near]]
+    .map(([k, fn, by]) => ({ k, rows: list.filter(fn).sort(by) })).filter(g => g.rows.length);
+  return {
+    groups, n: list.length,
+    kinds: Object.fromEntries(['', 'motor', 'nonmotor', 'prb'].map(k => [k, rows.filter(inWin(win)).filter(inKind(k)).length])),
+    wins: Object.fromEntries(EXP_WINS.map(w => [w, rows.filter(inKind(kind)).filter(inWin(w)).length])),
+  };
+}
+/**
  * v6.1 "to check": dates of the newest record of each vehicle that look wrong or are missing. Nothing is changed.
  * [{ vid, cid, why }], why = 'prbInMotor' (a พ.ร.บ. in the Motor fields) | 'samePrb' (Motor has the number or both dates
  * of the พ.ร.บ.) | 'order' (end not after start, or years later) | 'noEnd' (a policy without end date) |

@@ -1,7 +1,9 @@
 // Smart assistant: guesses a file's category and owner on upload, and searches with plain sentences
 // in English, Thai or Persian. Everything runs on the device; nothing is sent to any outside service.
-import { t } from './i18n.js';
+import { t, num } from './i18n.js';
 import { norm, typeLabel, daysLeft, isImage, isPdf } from './util.js';
+import { plateQuery, plateHits, plateHas, plateKey } from './vehicles.js';
+import { plateFromName } from './naming.js';
 
 const TYPE_WORDS = {
   policy: ['بیمه نامه', 'بیمهنامه', 'بیمه', 'ثالث', 'بدنه', 'الحاقیه', 'insurance policy', 'policy', 'policies', 'insurance', 'compulsory', 'bime', 'bimeh', 'กรมธรรม์', 'ประกัน', 'พรบ', 'พ ร บ'],
@@ -86,10 +88,28 @@ export function parseQuery(q, customers) {
   return out;
 }
 
-/** Returns an answer sentence plus the matching files and customers */
-export function ask(q, { customers, files }) {
+/**
+ * v6.1.1: the whole text is a plate ("99-1234", "991234", "99 1234", a part of it): the vehicle(s) first, then only
+ * THEIR files (a file without a vehicle counts by the plate in its name), never the customer's other files.
+ * null = no vehicle has this plate (and, for a text with a dash or space, no file name either).
+ */
+function askPlate(k, q, { customers, files, vehicles }) {
+  const hits = plateHits(q, customers, vehicles).sort((a, b) => (plateKey(b.v.plate) === k) - (plateKey(a.v.plate) === k) || String(b.v.ym || '').localeCompare(String(a.v.ym || '')));
+  const ids = new Set(hits.map(h => h.v.id)), cids = new Set(hits.map(h => h.c.id));
+  const split = norm(q).includes(' '), tight = f => norm(`${f.name} ${f.note || ''}`).replace(/ /g, '');
+  const res = files.filter(f => hits.length ? (f.vehicleId ? ids.has(f.vehicleId) : cids.has(f.customerId) && plateHas(plateFromName(f.name), k)) : split && tight(f).includes(k))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  if (!hits.length && !res.length) return null;
+  return { answer: t('as.plate', { n: hits.length, m: num(res.length) }), vehicles: hits.slice(0, 40), files: res.slice(0, 40), customers: [], action: null };
+}
+
+/** Returns an answer sentence plus the matching vehicles (plate search only), files and customers */
+export function ask(q, { customers, files, vehicles = [] }) {
   if (!q.trim()) return { answer: '', files: [], customers: [], action: null };
-  const p = parseQuery(q, customers);
+  const k = plateQuery(q), byPlate = k && askPlate(k, q, { customers, files, vehicles });
+  if (byPlate) return byPlate;
+  // an unknown plate is looked up as one number: "99-9999" must not match every customer that has a "99" somewhere
+  const p = parseQuery(k && norm(q).includes(' ') ? k : q, customers);
   if (p.newCustomer) return { answer: t('as.newQ', { x: p.newCustomer }), files: [], customers: [], action: { type: 'new-customer', name: p.newCustomer } };
 
   const ids = new Set(p.customers.map(c => c.id));

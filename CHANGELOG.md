@@ -1,5 +1,15 @@
 # Changelog
 
+## v6.1.1 (2026-12-25) — plate search everywhere, one page for the end dates (frontend only, backend stays Version 34)
+
+- **Magnifier at the top**: a plate in any spelling (99-1234, 991234, "99 1234", a part of it, Thai letters) shows the
+  vehicle with its customer first, then only that vehicle's files; a click opens that vehicle. Other searches unchanged.
+- Plate search in any spelling also in the customer picker, the invoice list (invoices and bills) and the พ.ร.บ. records.
+- **"Policies expiring"**: the list "Insurance end dates" left the home page. The card (and its arrow, types and
+  "expired") opens the renewals page with that filter: type, and expired / next 30 days / all. Expired come first, then
+  the nearest date. "To check" is on this page only. The whole row opens the vehicle.
+- Tests: `ask`.
+
 ## v6.1.0 (2026-12-25) — faster, live updates, separate policies, plate search; needs backend Version 34
 
 - **Plate search**: a plate (any spelling, also a part of it) shows only the matching vehicle(s) with the customer's
