@@ -1,6 +1,6 @@
 # Changelog
 
-## v6.2.0 — source files in the bill, net income, quotations; needs a new backend version
+## v6.2.0 — source files in the bill, net income, quotations, "not renewed"; needs backend Version 35
 
 - **Bill builder**: the files a bill is made from stay visible in a bar; a file opens next to the bill (desktop) or full
   screen with "Back to the bill" (phone) and never resets a field. Their ids are kept in the bill record (optional `src`).
@@ -15,8 +15,17 @@
   (`QT_SEQ`). One price or several insurers compared (no grand total), validity 30 days (editable), no bank data, PDF.
   "Convert to customer" checks name / phone / LINE / plate, then links or creates; never a half or double customer.
   Dashboard: expired offers that still wait for a decision; "not bought" 30 days before the anniversary.
+  Convert asks for one start date per type (Motor, Non-Motor, พ.ร.บ.). Linking to a customer whose file does not have the
+  plate asks "Add this vehicle too?"; nothing else of the customer changes and no vehicle is made twice.
+- **"Not renewed" (ไม่ต่ออายุ)**: a button on every expired / soon (30 days) row of "Policies expiring", also for พ.ร.บ.
+  records without a vehicle, with an optional note. Only that insurance leaves the home card, the counters, the list, Alerts
+  and the optional daily e-mail; the vehicle's other insurances stay. It moves to Quotations → "Previous customers" (linked
+  to the same customer and vehicle, no copy), with a reminder every year 30 days before the anniversary of the end date,
+  a quotation from the row, "Still did not buy" and "Take back". A newer policy of the same car and type ends it by itself.
+  Only a small mark is saved (`root/_app/lapses`): no policy, date or file is changed.
+- **Live updates**: prospects, quotations and marks reach other people within seconds. Net income never causes any news.
 - BL / RI / PRB numbers and saved bills are unchanged. New data is optional: older versions simply ignore it.
-- Tests: `billdraft`, `billsource`, `income`, `quotes`, `money-texts`.
+- Tests: `billdraft`, `billsource`, `income`, `quotes`, `lapses`, `money-texts`, `compat-v611` (the v6.1.1 app with this backend).
 
 ## v6.1.1 (2026-12-25) — plate search everywhere, one page for the end dates (frontend only, backend stays Version 34)
 

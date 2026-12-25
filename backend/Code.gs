@@ -345,7 +345,7 @@ function backupFields(item) {
   if (item.type==='customer') return ['name',...Object.keys(CFIELDS),'del'];
   if (item.type==='vehicle') return [...Object.keys(VFIELDS),'del'];
   if (item.type==='file') return ['name','type','expiry','note','ptype','nmtype','del'];
-  if (item.type==='prbins' || item.type==='prb' || item.type==='income' || item.type==='prospect' || item.type==='quote') return [...Object.keys(item.json||{}),'del'];
+  if (item.type==='prbins' || item.type==='prb' || item.type==='income' || item.type==='prospect' || item.type==='quote' || item.type==='lapse') return [...Object.keys(item.json||{}),'del'];
   return [];
 }
 function backupValue(item, field) {
@@ -573,6 +573,7 @@ const ACTIONS = {
       const young = chg.a.filter(x => Date.now() - x[1] < 60000)[0];
       if (young) out.soon = young[0] - 1;   // Drive's search can be some seconds late: the app checks these again one by one
       // v5.4 customer numbers: numbering done? + the last number change (admin: for "Undo")
+      try { out.lapses = lapsesOf(listTag('lapse'), ids); } catch (e) { console.error('lapses', e && e.message); }   // v6.2 never stops the list
       out.cno = { ready: cnoSeq() !== null };
       if (role === 'admin') { const l = cnoLast(); out.cno.last = l ? { b: l.b, at: l.at, a: l.a } : null; }
       if (role === 'admin') {
@@ -1867,6 +1868,7 @@ const CHANGES = {
   // v6.2 prospects + quotations: one kind, the app loads that part again. A converted prospect also brings its customer + vehicle.
   prospectSave: () => [['quote']], prospectDelete: () => [['quote']], quoteSave: () => [['quote']], quoteStatus: () => [['quote']], quoteDelete: () => [['quote']],
   prospectConvert: (r, d) => !d.customer ? [] : d.vehicleId === null ? [['quote'], ['all']] : [['quote'], ['customer', d.customer.id], ['vehicle', d.vehicleId]],
+  lapseSave: () => [['lapse']], lapseUndo: () => [['lapse']],   // v6.2 "not renewed"
   incomeSave: NO_NEWS, incomeDelete: NO_NEWS, incomeUndo: NO_NEWS,
 };
 function billPdfIds(d) { const p = (d && (d.pdf || (d.summary && d.summary.pdf))) || {}; return Object.keys(p).map(k => p[k]); }
@@ -2368,7 +2370,7 @@ function liveReset() { LIVE = {}; LIVE_IDX = null; LIVE_GETS = 0; TREE = null; }
 /* v5.6.1 speed: after a few single lookups in one request, the app's folders are loaded ONCE (one listing per folder
    tag, includes hidden ones) and the parent chain is read from that index: the main list no longer makes one Drive call
    per folder. Folders outside the index (untagged) still use a single lookup. */
-const LIVE_TAGS = ['item', 'sub', 'month', 'vehicle', 'slot', 'cdocs', 'cslot', 'prbroot', 'prbins', 'app', 'avatars', 'backgrounds', 'history', 'bills'];
+const LIVE_TAGS = ['item', 'sub', 'month', 'vehicle', 'slot', 'cdocs', 'cslot', 'prbroot', 'prbins', 'app', 'avatars', 'backgrounds', 'history', 'bills', 'lapses', 'lapse'];
 function liveIndex() {
   if (LIVE_IDX) return LIVE_IDX;
   const idx = {};
@@ -4339,8 +4341,9 @@ function dailyExpiryDigest() {
   customers.forEach(c => { ids[c.id] = c; });
   const latest = {};
   vehicleTree(ids).vehicles.forEach(v => { const k = v.customerId + '|' + plateKey(v.plate); if (!latest[k] || v.ym > latest[k].ym) latest[k] = v; });
-  const items = Object.keys(latest).map(k => latest[k]).filter(v => v.policyExpiry).map(v => ({ c: { name: ids[v.customerId].name, phone: ids[v.customerId].phone, plate: v.plate, policyExpiry: v.policyExpiry } }));
-  customers.forEach(c => { if (!c.legacyHidden && c.policyExpiry && !latest[c.id + '|' + plateKey(c.plate)]) items.push({ c }); });
+  const off = lapseMail(ids);   // v6.2 "not renewed" leaves this e-mail too
+  const items = Object.keys(latest).map(k => latest[k]).filter(v => v.policyExpiry && !off(v.customerId, v)).map(v => ({ c: { name: ids[v.customerId].name, phone: ids[v.customerId].phone, plate: v.plate, policyExpiry: v.policyExpiry } }));
+  customers.forEach(c => { if (!c.legacyHidden && c.policyExpiry && !latest[c.id + '|' + plateKey(c.plate)] && !off(c.id, Object.assign({}, c, { id: 'L:' + c.id }))) items.push({ c }); });
   const rows = items.map(x => ({ c: x.c, d: day(x.c.policyExpiry) })).filter(x => x.d <= 30 && x.d >= -7).sort((a, b) => a.d - b.d);
   if (!rows.length) return;
   const esc = s => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
@@ -4931,7 +4934,7 @@ function billBaht(satang) {
    ===================================================================================================================== */
 
 /** What the app may show (feature flags only, never data) */
-function moneyFlags(role) { return role === 'admin' ? { bdraft: 1, qt: 1, inc: 1 } : { bdraft: 1, qt: 1 }; }   // `inc` exists for admins only: nobody else learns about it
+function moneyFlags(role) { return role === 'admin' ? { bdraft: 1, qt: 1, lapse: 1, inc: 1 } : { bdraft: 1, qt: 1, lapse: 1 }; }   // `inc` exists for admins only: nobody else learns about it
 
 /* ---------- bill: the saved files it was made from (ids + names only; a file is opened through getFile, which checks it) ---------- */
 function billSrcClean(list) {
@@ -5163,7 +5166,7 @@ function prospectSave(req, user) {
     }
     const rq = moneyReq(req), again = moneyFiles('prospects', 'prospect', true).find(f => tagOf(f, 'prq') === rq);
     if (again) return { prospect: moneyOut(again) };   // the same click sent twice
-    const rec = Object.assign(input, { at: new Date().toISOString(), by: user.email });
+    const lid = lapseLid(req.prospect), rec = Object.assign(input, lid, { at: new Date().toISOString(), by: user.email });
     return { prospect: moneyOut(moneyCreate('prospects', 'prospect', 'prospect.json', rec, { prq: rq }, rec.name, user)) };
   });
 }
@@ -5209,7 +5212,7 @@ function quoteSave(req, user) {
         if (!!x.pid === !!x.cid) throw err('bad_request', 'A quotation needs one prospect or one customer');
         const own = x.pid ? { pid: moneyFile('prospects', 'prospect', x.pid).id } : { cid: assertCustomer(String(x.cid)).id };
         const next = nextQtNo(input.issue);
-        const data = Object.assign(own, input, { no: next.no, status: 'waiting', at: new Date().toISOString(), by: user.email });
+        const data = Object.assign(own, input, lapseLid(x), { no: next.no, status: 'waiting', at: new Date().toISOString(), by: user.email });
         f = moneyCreate('quotes', 'quote', 'quote_' + next.no + '.json', data, { qrq: rq, qtNo: next.no }, next.no, user);
         PropertiesService.getScriptProperties().setProperty('QT_SEQ', JSON.stringify(next.seq));   // the record already holds its number if this fails
         rec = moneyOut(f);
@@ -5323,10 +5326,82 @@ function prospectConvert(req, user) {
   });
 }
 
+/* ---------- "Not renewed" (تمدید نکرد) ----------
+   root/_app/lapses (tag 'lapses') → one small file per mark (tag 'lapse'), data = JSON in its description. A mark only points to
+   ONE insurance (kind + nm + end date) of one vehicle or of one row of the พ.ร.บ. section. The policy, its dates and its files are
+   NEVER written here. Which marks still count, the yearly reminder and "a newer policy ends the mark" are worked out in
+   js/lapses.js. Name, plate and vehicle are read from the records; no phone / LINE / address is ever copied. */
+const CMI_TEXT = /พ\s*\.?\s*ร\s*\.?\s*บ|ภาคบังคับ|compulsory|\bcmi\b/i;   // = CMI in js/vehicles.js
+const LAPSE_NM = ['carrier', 'cargo', 'fire', 'pa', 'liability', 'other'];
+function lapseLabel(r) { return [r.plate || r.name, r.end].filter(Boolean).join(' · '); }
+/** For the list: marks of a deleted customer are not sent (they come back with the customer) */
+function lapsesOf(files, ids) { return files.filter(f => f.mimeType !== FOLDER).map(moneyOut).filter(l => l.end && (!l.cid || ids[l.cid])); }
+/** The optional daily e-mail: is the end date in the Motor fields of this vehicle marked? (an old พ.ร.บ. can stand there) */
+function lapseMail(ids) {
+  let a = [];
+  try { a = lapsesOf(moneyFiles('lapses', 'lapse'), ids); } catch (e) { console.error('lapses', e && e.message); }
+  return (cid, v) => a.some(l => l.cid === cid && l.kind === (CMI_TEXT.test(String(v.policyType || '')) ? 'prb' : 'motor') && l.end >= v.policyExpiry &&
+    (l.vid === v.id || (!!plateKey(v.plate) && plateKey(l.plate) === plateKey(v.plate))));
+}
+function lapseList() {
+  const ids = {}, files = moneyFiles('lapses', 'lapse');
+  if (files.length) listAll("'" + prbAppRoot() + "' in parents and " + tagQuery('item')).forEach(f => { if (f.mimeType === FOLDER) ids[f.id] = f; });
+  return { lapses: lapsesOf(files, ids) };
+}
+/** A quotation / prospect made from a mark remembers it (optional, only when it exists) */
+function lapseLid(x) { const id = x && x.lid; return id && moneyFiles('lapses', 'lapse').some(f => f.id === id) ? { lid: String(id) } : {}; }
+/**
+ * New: { reqId, lapse: { cid, vid, rowId, kind, nm, end, no, insurer, note } } · edit: { id, was, note?, skip? }
+ * (skip = "still did not buy": the anniversary that needs no more reminder). The same policy is never marked twice.
+ */
+function lapseSave(req, user) {
+  const day = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  return withLock(() => {
+    if (req.id) {
+      const f = moneyFile('lapses', 'lapse', req.id), old = parseObj(f.description), next = Object.assign({}, old);
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Changed meanwhile');
+      if (req.note !== undefined) next.note = clean(req.note, 500);
+      if (req.skip !== undefined) { next.skip = moneyDate(req.skip); if (req.skip && (!next.skip || next.skip > day(32))) throw err('bad_request', 'Invalid date'); }
+      ['note', 'skip'].forEach(k => { if (!next[k] && !old[k]) delete next[k]; });
+      return { lapse: moneyUpdate(f, 'lapse', old, moneyKeepHidden(next, old, user), ['note', 'skip'], lapseLabel(old), user) };
+    }
+    const rq = moneyReq(req), x = billSetObject(req.lapse), all = moneyFiles('lapses', 'lapse', true);
+    const again = all.find(f => tagOf(f, 'lrq') === rq);
+    if (again && !isDel(again)) return { lapse: moneyOut(again) };   // the same click sent twice
+    const line = (v, n) => clean(v, n).replace(/\n/g, ' '), rec = { kind: x.kind, nm: x.kind === 'nonmotor' ? String(x.nm || '') : '', end: moneyDate(x.end) };
+    if (INCOME_TYPES.indexOf(rec.kind) < 0 || (rec.kind === 'nonmotor' && LAPSE_NM.indexOf(rec.nm) < 0)) throw err('bad_request', 'Invalid insurance type');
+    if (!rec.end || rec.end > day(32)) throw err('bad_request', 'Only a policy that ended or ends within 30 days');
+    let row = null;
+    if (x.rowId) {
+      if (rec.kind !== 'prb') throw err('bad_request', 'Invalid insurance type');
+      const f = prbAssertFile(String(x.rowId), 'prb'); row = parseObj(f.description);
+      if (moneyDate(row.end) !== rec.end) throw err('changed', 'The policy was changed meanwhile');
+      const ins = prbToInsured(prbRead(f.parents[0]));
+      Object.assign(rec, { rowId: f.id, insuredId: ins.id, name: ins.name, plate: line(row.plate, 40), province: line(row.province, 60), vin: line(row.vin, 40), vehicle: line([row.brand, row.model].filter(Boolean).join(' '), 80) });
+    }
+    if (x.cid) {
+      const c = assertCustomer(String(x.cid)), vid = String(x.vid || ''); let v = null;
+      if (vid === 'L:' + c.id) v = parseObj(c.description);
+      else if (vid) {
+        const a = assertVehicle(vid); if (a.customer !== c.id) throw err('bad_request', 'Vehicle belongs to another customer');
+        v = Object.assign({ plate: tagOf(a.file, 'plate') }, parseObj(a.file.description));
+      }
+      Object.assign(rec, { cid: c.id, vid, name: c.name });
+      if (v) Object.assign(rec, { plate: line(v.plate, 40), province: line(v.province, 60), vin: line(v.vin, 40), vehicle: line([v.brand, v.model].filter(Boolean).join(' ') || v.car, 80) });
+    } else if (!row) throw err('bad_request', 'A customer or a พ.ร.บ. record is needed');
+    const live = all.filter(f => !isDel(f)).map(moneyOut).find(l => l.kind === rec.kind && (l.nm || '') === rec.nm && l.end === rec.end && (l.cid || '') === (rec.cid || '') &&
+      (rec.cid ? (l.vid || '') === rec.vid || (!!plateKey(rec.plate) && plateKey(l.plate) === plateKey(rec.plate)) : l.rowId === rec.rowId));
+    if (live) return { lapse: live };   // somebody else marked it a moment ago
+    Object.assign(rec, { no: line(x.no, 80), insurer: line(x.insurer, 160), note: clean(x.note, 500), at: new Date().toISOString(), by: user.email });
+    Object.keys(rec).forEach(k => { if (rec[k] === '') delete rec[k]; });
+    return { lapse: moneyOut(moneyCreate('lapses', 'lapse', 'lapse.json', rec, { lrq: rq }, lapseLabel(rec), user)) };
+  });
+}
+
 /** The owner's daily records backup */
 function moneyBackupItems(items, root) {
   const app = appChild(root, 'app', '_app', false);
-  if (app) [['incomes', 'income', incomeLabel], ['prospects', 'prospect', r => r.name], ['quotes', 'quote', r => r.no]].forEach(([folder, type, label]) => {
+  if (app) [['incomes', 'income', incomeLabel], ['prospects', 'prospect', r => r.name], ['quotes', 'quote', r => r.no], ['lapses', 'lapse', lapseLabel]].forEach(([folder, type, label]) => {
     const dir = appChild(app, folder, folder, false);
     if (dir) listAll("'" + dir + "' in parents and " + tagQuery(type), true).filter(f => f.mimeType !== FOLDER)
       .forEach(f => { const json = parseObj(f.description); items.push({ type, id: f.id, cid: json.cid || '', name: label(json), json, del: tagOf(f, 'del') || '' }); });
@@ -5342,6 +5417,9 @@ Object.assign(ACTIONS, {
   quoteSave: { need: 'editor', run: (req, user) => quoteSave(req, user) },
   quoteStatus: { need: 'editor', run: (req, user) => quoteStatus(req, user) },
   quoteDelete: { need: 'admin', run: (req, user) => moneyDelete('quotes', 'quote', req.id, r => r.no, user) },
+  lapseList: { need: 'viewer', run: () => lapseList() },
+  lapseSave: { need: 'editor', run: (req, user) => lapseSave(req, user) },
+  lapseUndo: { need: 'editor', run: (req, user) => moneyDelete('lapses', 'lapse', req.id, lapseLabel, user) },   // takes back the mark only; soft, in History
   incomeList: { need: 'admin', run: () => incomeList() },
   incomeSave: { need: 'admin', run: (req, user) => incomeSave(req, user) },
   incomeDelete: { need: 'admin', run: (req, user) => incomeDelete(req, user) },

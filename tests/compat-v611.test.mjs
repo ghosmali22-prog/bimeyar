@@ -23,13 +23,15 @@ const f = await O.addFile(file(), { name: 'a.pdf', customerId: c.id, vehicleId: 
 const { prospect: p } = await N.prospectSave({ prospect: { name: 'ผู้สนใจ', plate: '99-2222', ptype: 'motor' }, reqId: 'compat_req_1' });
 const { quote: q } = await N.quoteSave({ quote: { pid: p.id, name: 'ผู้สนใจ', ptype: 'motor', issue: '2026-12-25', items: [{ insurer: 'X', price: '100' }] }, reqId: 'compat_req_2' });
 const { income: inc } = await N.incomeSave({ income: { cid: c.id, vid: v.id, amount: '100', date: '2026-12-01', ptype: 'motor' }, reqId: 'compat_req_3' });
-const from = E.revs.n, news = await E.sync(from); ok(news.kinds.includes('quote') && !news.full, 'an unknown kind of news does no harm');
+const near = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10), { lapse: lp } = await N.lapseSave({ lapse: { cid: c.id, vid: v.id, kind: 'prb', nm: '', end: near }, reqId: 'compat_req_4' });
+const from = E.revs.n, news = await E.sync(from); ok(news.kinds.includes('quote') && news.kinds.includes('lapse') && !news.full, 'an unknown kind of news does no harm');
 const lists = { customers: [], vehicles: [], files: [], invoices: [] }; applyNews(lists, news); eq([lists.customers.length, lists.vehicles.length, lists.files.length], [1, 1, 1], 'the old app still gets every normal change');
 const all = await E.loadAll(); eq([all.customers.map(x => x.id), all.vehicles.map(x => x.id), all.files.map(x => x.id), all.invoices], [[c.id], [v.id], [f.id], []], 'the list holds only customers, vehicles and files');
-for (const id of [p.id, q.id, inc.id]) ok(!JSON.stringify(all).includes(id), 'new records are not in the old list');
+eq([all.vehicles[0].prbEnd, (await N.lapseList()).map(l => l.id)], ['2027-01-09', [lp.id]], '"not renewed" is only a mark: the old app still shows the policy with its date');
+for (const id of [p.id, q.id, inc.id, lp.id]) ok(!JSON.stringify(all).includes(id), 'new records are not in the old list');
 const v2 = await E.saveVehicle({ id: v.id, color: 'แดง' }, { base: { color: '' }, lite: true }); eq([v2.color, v2.prbNo, v2.prbEnd], ['แดง', 'P-1', '2027-01-09'], 'an edit keeps the separate policies');
 eq((await O.billList()).bills, [], 'bills'); eq((await O.prbList()).rows, [], 'พ.ร.บ.'); ok('hide' in await O.staffHideGet());
-const hist = (await O.histList()).items; ok(hist.some(h => h.type === 'quote') && hist.every(h => h.target && Array.isArray(h.changes) && h.kind), 'the old history page can read every line');
+const hist = (await O.histList()).items; ok(hist.some(h => h.type === 'quote') && hist.some(h => h.type === 'lapse') && hist.every(h => h.target && Array.isArray(h.changes) && h.kind), 'the old history page can read every line');
 await O.deleteFile(f.id); await O.histRestore((await O.histList()).items[0].id); eq((await O.loadAll()).files.length, 1, 'delete + restore'); ok(S.customers);
 console.error = errLog;
 console.log(`v6.1.1 app with the new backend: ${n} passed`);

@@ -181,7 +181,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
 6. After deploying, test with the owner's account: sign in, list, add a customer, upload a photo and a PDF,
    open a file, then delete the test items.
 
-## v6.2 bills with files, net income, quotations (own files + own "MONEY SECTION" at the end of Code.gs)
+## v6.2 bills with files, net income, quotations, "not renewed" (own files + own "MONEY SECTION" at the end of Code.gs)
 
 - **Net income = OWNER AND ADMINS ONLY.** Files tagged `income` in root/_app/incomes. Only the `income*` actions
   (need `admin`), the owner's history and the owner's backup may read them. Never add income to `list`, search, bills,
@@ -194,9 +194,20 @@ to a production system. Talk to the owner (Pejman) in Persian.
 - **`prospectConvert`** creates the customer hidden (`del` + `cvp`), tagged with the prospect (`cvq`), makes the vehicle, then
   shows it with ONE last write. Keep that order; the test stops it at every Drive write.
 - **Bill draft** (`js/billdraft.js`): never store it unencrypted, never for another account; `clearDrafts()` at sign-out.
-- Flags in `me`: `bdraft`, `qt`, `inc` (admin). With an older backend the new screens stay hidden.
-- Order: deploy the backend first, then merge. **Rollback**: frontend to the previous `*-stable` tag, backend to the previous
-  version; the new folders in root/_app stay, unused, and nothing is lost.
+- **Convert dates**: `starts` = { motor, nonmotor, prb } → `policyStart`, `nmOtherStart`, `prbStart`. `{ cid }` without the plate
+  in that file answers `{ askCar }` (nothing written) until `car: true / false` is sent.
+- **"Not renewed"** (`lapse`, js/lapses.js pure + js/quoteui.js + the block in Code.gs): a mark in root/_app/lapses points to ONE
+  insurance (kind + nm + end date) of one vehicle or one พ.ร.บ. section row. It never writes to a policy, date or file.
+  `openLapses()` decides each time which marks count (a newer policy, a deleted car / customer ends them); `lapseOf()` hides
+  rows through `expiringAll({ hide })` and `computeStatus()` (status `lapsed`). A new list of end dates must use them too.
+  Marks travel with `list` (`lapses`; tags `lapses` + `lapse` are in `LIVE_TAGS`). `lid` on a prospect / quotation = the mark.
+  `lapseUndo` is for editors (it takes back a mark, not customer data), soft and in History.
+- **News**: prospects / quotations = kind `quote`, marks = kind `lapse`. Income actions are `NO_NEWS` in `CHANGES`; `newsOff()` keeps a
+  history or backup restore of income silent. Never give income a kind.
+- Flags in `me`: `bdraft`, `qt`, `lapse`, `inc` (admin). With an older backend the new screens stay hidden.
+- Order: deploy the backend first (**Version 35**; the v6.1.1 app works completely with it: `node tests/compat-v611.test.mjs`),
+  then merge. `APP_VERSION` 6.2.0, SW cache `bimeyar-v6.2.0`. **Rollback**: tag **`v6.1.1-stable`** + backend **Version 34**; the new
+  folders in root/_app stay, unused, and nothing is lost (marked policies then show as expired again).
 
 ## v6.1: saving, live updates, separate policies (read this before adding a write action)
 

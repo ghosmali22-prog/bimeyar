@@ -75,7 +75,7 @@ export function loadBackend(extra = 'ACTIONS, descSplit') {
     newBlob: (b, mime, name) => ({ b, mime, name, getBytes: () => typeof b === 'string' ? [...Buffer.from(b, 'utf8')] : b,
       getDataAsString: () => typeof b === 'string' ? b : Buffer.from(b).toString('utf8'), getContentType: () => mime }),
     formatDate: (d, tz, f) => f === 'yyyy-MM' ? '2026-11' : '2026-11-21',
-    DigestAlgorithm: { SHA_256: 'sha256' },
+    Charset: { UTF_8: 'utf8' }, DigestAlgorithm: { SHA_256: 'sha256' },
     computeDigest: (alg, s) => [...createHash('sha256').update(String(s), 'utf8').digest()].map(b => (b > 127 ? b - 256 : b)),
     base64EncodeWebSafe: bytes => Buffer.from(bytes.map(b => b & 255)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
   };

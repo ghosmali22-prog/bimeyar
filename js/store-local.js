@@ -2,14 +2,15 @@
 import { uid } from './util.js';
 import { calcTotals } from './invoice.js';
 import { uniqueIn, extOf, withExt } from './naming.js';
-import { VFIELDS, VSLOTS, plateKey, ymForVehicle, ymOf } from './vehicles.js';
+import { VFIELDS, VSLOTS, NM_KINDS, plateKey, ymForVehicle, ymOf } from './vehicles.js';
 import { withConsent } from './aiconsent.js';
 import { FOLDERS, CSLOTS } from './config.js';
 import { PRB_FIELDS, prbTotals, findDup } from './prb.js';
 import { noOf } from './custno.js';
 import { diffChanges, restoreChanges, historyPage } from './history.js';
+import { parseDate, addDays, isoToday } from './dates.js';
 import { cleanIncome, sameSale, INCOME_FIELDS } from './income.js';
-import { cleanProspect, cleanQuote, nextQuoteNo, prospectMatches, startFields, PROSPECT_KEYS, QUOTE_KEYS, DEAL_STATUS } from './quotes.js';
+import { cleanProspect, cleanQuote, nextQuoteNo, prospectMatches, startFields, PROSPECT_KEYS, QUOTE_KEYS, DEAL_STATUS, PTYPES as QTYPES } from './quotes.js';
 
 const CUSTOMER_FIELDS = ['name', 'phone', 'email', 'lineId', 'contact2', 'plate', 'car', 'nameEn', 'idNo', 'address', 'dob', 'brand', 'model', 'year', 'color', 'province', 'vin', 'engineNo',
   'insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'policyStart', 'policyExpiry', 'note', 'nick', 'contractDate'];
@@ -31,7 +32,7 @@ export class LocalStore {
   constructor() {
     // Serialize each complete read/modify/write action, including its history entry.
     for (const name of ['saveCustomer', 'saveVehicle', 'deleteCustomer', 'deleteVehicle', 'addFile', 'updateFile', 'moveFile', 'deleteFile',
-      'histRestore', 'billDelete', 'incomeSave', 'incomeDelete', 'prospectSave', 'prospectDelete', 'quoteSave', 'quoteStatus', 'quoteDelete', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
+      'histRestore', 'billDelete', 'incomeSave', 'incomeDelete', 'prospectSave', 'prospectDelete', 'quoteSave', 'quoteStatus', 'quoteDelete', 'lapseSave', 'lapseUndo', 'vehMerge', 'vehicleMonthMove', 'vehicleMonthUndo', 'cnoInit', 'cnoSwap', 'cnoUndo',
       'moveNew', 'moveUndo', 'renameFiles', 'renameUndo', 'restoreNames', 'restoreUndo', 'aiEditApply', 'aiEditUndo',
       'prbUpload', 'prbUpdate', 'prbDelete', 'prbDeleteInsured', 'prbImport', 'prbInvoice']) {
       const action = this[name].bind(this);
@@ -83,7 +84,7 @@ export class LocalStore {
     if (changes.length) this._historyAppend(this._historyEntry('edit', type, next, changes));
   }
   async _historyGet(type, id) {
-    if (type === 'prospect' || type === 'quote') { const r = this._qtRead(type); return Object.hasOwn(r, id) ? { ...r[id], id } : undefined; }
+    if (type === 'prospect' || type === 'quote' || type === 'lapse') { const r = this._qtRead(type); return Object.hasOwn(r, id) ? { ...r[id], id } : undefined; }
     if (type === 'income') { const r = this._incRead(); return Object.hasOwn(r, id) ? { ...r[id], id } : undefined; }   // v6.2
     if (type === 'prb' || type === 'prbins') {
       const d = this._prbLoad();
@@ -93,7 +94,7 @@ export class LocalStore {
     return rq(this.s(HISTORY_STORES[type]).get(type === 'legacy' ? id.slice(2) : id));
   }
   async _historyPut(type, f) {
-    if (type === 'prospect' || type === 'quote') { const r = this._qtRead(type), { id, ...rec } = f; r[id] = rec; localStorage.setItem('by_' + type + 's', JSON.stringify(r)); return; }
+    if (type === 'prospect' || type === 'quote' || type === 'lapse') { const r = this._qtRead(type), { id, ...rec } = f; r[id] = rec; localStorage.setItem('by_' + type + 's', JSON.stringify(r)); return; }
     if (type === 'income') { const r = this._incRead(), { id, ...rec } = f; r[id] = rec; localStorage.setItem('by_income', JSON.stringify(r)); return; }
     if (type === 'prb' || type === 'prbins') {
       const d = this._prbLoad(), rows = type === 'prbins' ? d.insured : d.rows.some(x => x.id === f.id) ? d.rows : d.invoices;
@@ -386,7 +387,7 @@ export class LocalStore {
   /* ---------- v6.2 prospects + quotations, same rules as the block in Code.gs ---------- */
   _qtRead(type) { const o = JSON.parse(localStorage.getItem('by_' + type + 's') || '{}'); if (!o || typeof o !== 'object' || Array.isArray(o)) throw this._billError('bad_data'); return o; }
   _qtLive(type) { return Object.entries(this._qtRead(type)).filter(([, r]) => r.del !== '1').map(([id, r]) => ({ ...r, id })); }
-  _qtTarget(type, r) { return { id: r.id, customerId: r.cid || '', name: type === 'quote' ? r.no : r.name }; }
+  _qtTarget(type, r) { return { id: r.id, customerId: r.cid || '', name: type === 'quote' ? r.no : type === 'lapse' ? [r.plate || r.name, r.end].filter(Boolean).join(' · ') : r.name }; }
   async _qtLiveOne(type, id) { const r = await this._historyGet(type, id); if (!r) throw this._billError('not_found'); if (r.del === '1') throw this._billError('deleted'); return r; }
   async _qtUpdate(type, old, next, keys) {
     const changes = diffChanges(old, next, keys);
@@ -415,7 +416,7 @@ export class LocalStore {
       return { prospect: await this._qtUpdate('prospect', old, { ...old, ...input }, PROSPECT_KEYS) };
     }
     const again = this._qtLive('prospect').find(p => p.prq === reqId); if (again) return { prospect: again };
-    return { prospect: await this._qtCreate('prospect', { ...input, at: nowIso(), by: 'demo', prq: reqId }) };
+    return { prospect: await this._qtCreate('prospect', { ...input, ...this._lid(prospect), at: nowIso(), by: 'demo', prq: reqId }) };
   }
   prospectDelete(id) { return this._qtDelete('prospect', id); }
   async quoteSave({ id = '', quote, reqId = '', was = '' }) {
@@ -428,7 +429,7 @@ export class LocalStore {
     if (!!quote.pid === !!quote.cid) throw this._billError('bad_request');
     if (quote.pid) await this._qtLiveOne('prospect', quote.pid); else await this._assert('customer', quote.cid);
     const next = nextQuoteNo(JSON.parse(localStorage.getItem('by_qtseq') || '{}'), input.issue, new Set(Object.values(this._qtRead('quote')).map(q => q.no)));
-    const rec = await this._qtCreate('quote', { ...(quote.pid ? { pid: quote.pid } : { cid: quote.cid }), ...input, no: next.no, status: 'waiting', at: nowIso(), by: 'demo', qrq: reqId });
+    const rec = await this._qtCreate('quote', { ...(quote.pid ? { pid: quote.pid } : { cid: quote.cid }), ...input, ...this._lid(quote), no: next.no, status: 'waiting', at: nowIso(), by: 'demo', qrq: reqId });
     localStorage.setItem('by_qtseq', JSON.stringify(next.seq));
     return { quote: rec };
   }
@@ -458,6 +459,37 @@ export class LocalStore {
     catch (e) { await this.deleteCustomer(c.id); throw e; }   // no half customer
     return done(c, vid);
   }
+  /* ---------- v6.2 "not renewed" marks, same rules as lapseSave in Code.gs ---------- */
+  async lapseList() { const ids = new Set((await rq(this.s('customers').getAll())).filter(c => c.del !== '1').map(c => c.id)); return this._qtLive('lapse').filter(l => l.end && (!l.cid || ids.has(l.cid))); }
+  async lapseSave({ id = '', was = '', note, skip, reqId = '', lapse: x = {} }) {
+    const text = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n), max = addDays(isoToday(), 31), bad = () => this._billError('bad_request');
+    if (id) {
+      const old = await this._qtLiveOne('lapse', id), next = { ...old }; if (was !== (old.upAt || old.at)) throw this._billError('changed');
+      if (note !== undefined) next.note = String(note).trim().slice(0, 500);
+      if (skip !== undefined) { next.skip = parseDate(skip) || ''; if (skip && (!next.skip || next.skip > max)) throw bad(); }
+      for (const k of ['note', 'skip']) if (!next[k] && !old[k]) delete next[k];
+      return { lapse: await this._qtUpdate('lapse', old, next, ['note', 'skip']) };
+    }
+    const again = this._qtLive('lapse').find(l => l.lrq === reqId); if (again) return { lapse: again };
+    const rec = { kind: x.kind, nm: x.kind === 'nonmotor' ? x.nm || '' : '', end: parseDate(x.end) || '' };
+    if (!QTYPES.includes(rec.kind) || (rec.kind === 'nonmotor' && !NM_KINDS.includes(rec.nm)) || !rec.end || rec.end > max || (x.rowId && rec.kind !== 'prb') || (!x.cid && !x.rowId)) throw bad();
+    const car = v => ({ plate: text(v.plate, 40), province: text(v.province, 60), vin: text(v.vin, 40), vehicle: text([v.brand, v.model].filter(Boolean).join(' ') || v.car, 80) });
+    if (x.rowId) {
+      const r = await this._assert('prb', x.rowId), ins = await this._assert('prbins', r.insuredId); if ((parseDate(r.end) || '') !== rec.end) throw this._billError('changed');
+      Object.assign(rec, { rowId: r.id, insuredId: ins.id, name: ins.name, ...car(r) });
+    }
+    if (x.cid) {
+      const c = await this._assert('customer', x.cid), v = x.vid === 'L:' + c.id ? c : x.vid ? await this._assert('vehicle', x.vid) : null; if (v && v !== c && v.customerId !== c.id) throw bad();
+      Object.assign(rec, { cid: c.id, vid: x.vid || '', name: c.name }, v ? car(v) : {});
+    }
+    const live = this._qtLive('lapse').find(l => l.kind === rec.kind && (l.nm || '') === rec.nm && l.end === rec.end && (l.cid || '') === (rec.cid || '') && (rec.cid ? (l.vid || '') === rec.vid || (plateKey(rec.plate) && plateKey(l.plate) === plateKey(rec.plate)) : l.rowId === rec.rowId));
+    if (live) return { lapse: live };
+    Object.assign(rec, { no: text(x.no, 80), insurer: text(x.insurer, 160), note: String(x.note || '').trim().slice(0, 500) });
+    for (const k of Object.keys(rec)) if (!rec[k]) delete rec[k];
+    return { lapse: await this._qtCreate('lapse', { ...rec, at: nowIso(), by: 'demo', lrq: reqId }) };
+  }
+  lapseUndo(id) { return this._qtDelete('lapse', id); }
+  _lid(x) { return x?.lid && this._qtLive('lapse').some(l => l.id === x.lid) ? { lid: x.lid } : {}; }
   /* ---------- v6.2 net income, same rules as the income block in Code.gs ---------- */
   _incRead() { const o = JSON.parse(localStorage.getItem('by_income') || '{}'); if (!o || typeof o !== 'object' || Array.isArray(o)) throw this._billError('bad_data'); return o; }
   async incomeList() { return Object.entries(this._incRead()).map(([id, r]) => ({ ...r, id })); }
@@ -672,7 +704,7 @@ export class LocalStore {
     const vids = new Set(vehicles.map(v => v.id));
     const files = (await rq(this.s('files').getAll())).filter(f => f.del !== '1' && cids.has(f.customerId) && (!f.vehicleId || vids.has(f.vehicleId))).map(f => ({ folder: '', cslot: '', ...f }));
     const invoices = (await rq(this.s('invoices').getAll())).filter(i => i.del !== '1' && cids.has(i.customerId) && (!i.vehicleId || vids.has(i.vehicleId)));
-    return { customers, files, invoices, vehicles, cno: { ready: this._seq() !== null, last: this._last() } };
+    return { customers, files, invoices, vehicles, cno: { ready: this._seq() !== null, last: this._last() }, lapses: this._qtLive('lapse').filter(l => l.end && (!l.cid || cids.has(l.cid))) };
   }
   /* v5.4 customer numbers, same rules as the backend (by_cno_seq = highest number ever given, never reused) */
   _seq() { try { return localStorage.getItem('by_cno_seq'); } catch { return null; } }

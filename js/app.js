@@ -34,6 +34,7 @@ import { initQuotes, quotesOn, quoteCard, quotePage, quoteBox, quoteFor, resetQu
 import { initBillSettings } from './billsetui.js';
 import { Saver, newUid, limiter } from './saver.js';
 import { applyNews, startLive, onKind } from './live.js';
+import { openLapses, lapseOf, lapseOfVehicle } from './lapses.js';
 import { initTrash, deleteVehicleSheet } from './trash.js';
 import { initBackups, backupChange } from './backupui.js';
 
@@ -161,7 +162,7 @@ function lockNow() {
   device.lock();
   closeSheet(); resetIncome(); resetQuotes();
   dropBg();
-  S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; S.pinLeft = null; S.pinMsg = '';
+  S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.lapses = []; S.lap = []; lapOwn.clear(); S.company = null; S.pinLeft = null; S.pinMsg = '';
   showGate('unlock');
 }
 device.watchIdle(() => { if (S.mode === 'cloud' && device.has()) lockNow(); });
@@ -172,13 +173,14 @@ function showGate(g, email = '') {
 }
 
 async function reload(remount = false) {
-  const { customers, files, invoices, vehicles, cno } = await S.store.loadAll();
+  const { customers, files, invoices, vehicles, cno, lapses } = await S.store.loadAll();
   S.customers = customers; sortCustomers();
   S.cno = cno || null;
   S.vehicles = vehicles || [];
   S.files = files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
   S.bills = null;   // v5.5 bills: loaded again when the Invoices page needs them
+  S.lapses = ownLapses(lapses || []);   // v6.2 "not renewed"
   staleQuotes();   // v6.2
   S.gate = null;
   keepPending();
@@ -225,6 +227,7 @@ function loadPrbDash() {
   Promise.resolve().then(() => store.prbList()).then(data => {
     if (S.store !== store || request !== S.prbDashRequest) return;
     S.prbDash = data; S.prbDashErr = false;
+    if (S.lapses?.length) computeStatus();   // v6.2
     drawCharts(); if (S.view === 'exp') drawExp(); syncChrome();
   }).catch(() => {
     if (S.store === store && request === S.prbDashRequest) { S.prbDash = null; S.prbDashErr = true; drawDues(); drawStats(false); }
@@ -391,6 +394,20 @@ async function thenNews(fn) {
 
 /* ---- live updates: what other people saved ---- */
 let live = null, lastFull = 0;
+onKind.set('lapse', () => {   // v6.2 somebody marked / took back "not renewed"; Drive's search can be some seconds late: asked twice
+  const st = S.store, get = () => S.store === st && st.lapseList?.().then(l => { if (S.store === st) { S.lapses = ownLapses(l); softDraw(); } }).catch(() => { });
+  get(); setTimeout(get, 8000);
+});
+/** Own marks of the last minute stay on the screen while Drive's search is late. id → [record | null = taken back, time] */
+const lapOwn = new Map();
+function ownLapses(list) {
+  for (const [id, [r, at]] of lapOwn) if (Date.now() - at > 60000) lapOwn.delete(id); else if (!r) list = list.filter(l => l.id !== id); else if (!list.some(l => l.id === id)) list = [...list, r];
+  return list;
+}
+function lapsePut(id, r) {
+  lapOwn.set(id, [r, Date.now()]); S.lapses = (S.lapses || []).filter(l => l.id !== id).concat(r ? [r] : []);
+  computeStatus(); drawDues(); drawStats(false); drawResults(false); syncChrome();
+}
 onKind.set('quote', () => staleQuotes(true));   // v6.2 prospects + quotations of other people. Net income has no kind: nobody is told about it.
 function onNews(n) {
   const st = S.store; if (!st || S.gate) return;
@@ -480,20 +497,28 @@ const stOf = d => d == null ? 'none' : d < 0 ? 'expired' : d <= 30 ? 'soon' : 'a
 function computeStatus() {
   const legacy = {};
   for (const f of S.files) if (f.expiry && f.type === 'policy' && f.folder !== 'prev' && f.vslot !== '5.2' && !f.cslot && !f.invoice && (!legacy[f.customerId] || f.expiry > legacy[f.customerId])) legacy[f.customerId] = f.expiry;
+  S.lap = openLapses(S.lapses, { customers: S.customers, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), prbReady: !!S.prbDash && S.prbDashStore === S.store, legacy });   // v6.2
+  const off = v => v.policyExpiry && lapseOfVehicle(S.lap, v);
   S.exp = {}; S.vexp = {}; S.renew = [];
   for (const c of S.customers) {
     const all = vehOf(c), latest = latestOf(all);
     for (const v of all) {
       const d = v.policyExpiry ? daysLeft(v.policyExpiry) : null;
-      S.vexp[v.id] = { exp: v.policyExpiry || '', d, st: latest.includes(v) ? stOf(d) : 'old' };
+      S.vexp[v.id] = { exp: v.policyExpiry || '', d, st: latest.includes(v) ? off(v) ? 'lapsed' : stOf(d) : 'old' };
     }
-    let best = null;
-    for (const v of latest) if (v.policyExpiry) { const x = { c, v, exp: v.policyExpiry, d: daysLeft(v.policyExpiry) }; S.renew.push(x); if (!best || x.d < best.d) best = x; }
-    if (best) { S.exp[c.id] = { exp: best.exp, legacy: false, d: best.d, st: stOf(best.d), plate: best.v.plate }; continue; }
+    let best = null, gone = null;
+    for (const v of latest) if (v.policyExpiry) {
+      const x = { c, v, exp: v.policyExpiry, d: daysLeft(v.policyExpiry) };
+      if (off(v)) { if (!gone || x.d < gone.d) gone = x; continue; }   // v6.2 "not renewed": out of every list and counter
+      S.renew.push(x); if (!best || x.d < best.d) best = x;
+    }
+    const b = best || gone;
+    if (b) { S.exp[c.id] = { exp: b.exp, legacy: false, d: b.d, st: best ? stOf(b.d) : 'lapsed', plate: b.v.plate }; continue; }
     const exp = legacy[c.id] || '';
     const d = exp ? daysLeft(exp) : null;
-    if (exp) S.renew.push({ c, v: null, exp, d });
-    S.exp[c.id] = { exp, legacy: !!exp, d, st: stOf(d) };
+    const lap = exp && lapseOf(S.lap, { kind: 'motor', nm: '', cid: c.id, vid: '', exp });
+    if (exp && !lap) S.renew.push({ c, v: null, exp, d });
+    S.exp[c.id] = { exp, legacy: !!exp, d, st: lap ? 'lapsed' : stOf(d) };
   }
 }
 const ST_CLS = { expired: 'bad', soon: 'warn', active: 'ok', none: 'none' };
@@ -973,7 +998,9 @@ function staffSeen() {
 }
 const prbRowsNow = () => S.prbDash && S.prbDashStore === S.store ? S.prbDash.rows || [] : [];
 const allVeh = () => S.customers.flatMap(vehOf);
-const expNow = () => expiringAll({ renew: S.renew, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), today: isoToday() });
+const expNow = () => expiringAll({ renew: S.renew, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), today: isoToday(), hide: S.lap?.length ? (x, v) => !!lapseOf(S.lap, x, v) : null });
+const rowKey = x => [x.kind, x.nm, x.cid, x.vid, x.row?.id, x.exp].join('|');
+const lapseOn = () => !!S.store?.lapseSave && (S.store.kind === 'local' || !!S.me?.lapse);
 const KIND_LABEL = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
 const kindChip = k => `<em class="kchip k-${k}" ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</em>`;
 function drawCharts() {
@@ -1033,7 +1060,7 @@ function expRow(x, i = 0) {
     <button class="emain" ${act}><b>${plate ? `<bdi dir="ltr">${esc(plate)}</bdi> · ` : ''}${esc(name)}</b><small>${kindOfRow(x)} ${esc([x.insurer, x.no].filter(Boolean).join(' · '))}</small></button>
     <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(x.exp)}</b></span>
     <em class="pill st ${d < 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
-    <span class="eacts">${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}" aria-label="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
+    <span class="eacts">${d <= 30 && lapseOn() && canEdit() ? `<button type="button" class="btn ghost sm lp-btn" data-act="lp-ask" data-key="${esc(rowKey(x))}">${t('lp.btn')}</button>` : ''}${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}" aria-label="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
       <button class="icon-btn" ${act} title="${t('a.open')}" aria-label="${t('a.open')}">${icon('chev', 17)}</button></span></div>`;
 }
 const checkNow = () => datesToCheck({ vehicles: allVeh(), files: S.files, prbRows: prbRowsNow() });
@@ -1186,7 +1213,7 @@ function drawPanel(anim) {
   const hitIds = new Set(hits.map(h => h.c.id));
   const rowsHtml = (q && hits.length ? [...hits.map(h => ({ x: h.c, v: h.v })), ...list.filter(x => !hitIds.has(x.id)).map(x => ({ x }))] : list.map(x => ({ x }))).map(({ x, v }, i) => {
     const m = v ? S.vexp[v.id] || { st: 'none' } : S.exp[x.id] || { st: 'none' };
-    const pill = m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
+    const pill = m.st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
     const vs = vehOf(x), nv = vs.length;
     const sub = v ? `<bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${ymText(v.ym)}` : esc((nv > 1 ? [t('vh.count', { n: nv }), x.nick] : [vs[0]?.plate || x.car || x.phone, x.nick]).filter(Boolean).join(' · ') || t('p.noinfo'));
     const on = x.id === S.sel && (!v || v.id === S.openVeh);
@@ -1226,7 +1253,7 @@ function otherPolicies(v) {
   const list = policiesOf(v).filter(p => p.kind !== 'motor' && !p.old), today = isoToday();
   const row = list.some(p => p.kind === 'prb') ? null : prbLinks(prbRowsNow(), allVeh()).get(v.id);
   if (row) list.unshift({ kind: 'prb', nm: '', no: row.policyNo || row.prbNo || '', insurer: row.insurer || '', start: parseDate(row.start) || '', end: parseDate(row.end) || '', premium: '', section: true });
-  return list.map(p => { const st = stOfDays(daysTo(p.end, today));
+  return list.map(p => { const st = isLapsed({ kind: p.kind, nm: p.nm, cid: v.customerId, vid: v.id, exp: p.end }, v) ? 'lapsed' : stOfDays(daysTo(p.end, today));
     return `<div class="vk wide"><dt>${p.kind === 'prb' ? '<span lang="th">พ.ร.บ.</span>' : `${KIND_LABEL.nonmotor} · ${esc(t('nm.' + p.nm))}`}${p.section ? ` <small>${t('vh.fromSection')}</small>` : ''}</dt><dd>
       ${[p.insurer, p.no].some(Boolean) ? `<span class="vk-sub">${[esc(p.insurer), p.no ? `<bdi dir="ltr">${esc(p.no)}</bdi>` : ''].filter(Boolean).join(' · ')}</span>` : ''}
       <span class="vk-period"><bdi>${p.start ? fmtDay(p.start) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${p.end ? fmtDay(p.end) : '…'}</bdi>${p.end ? secPill(st) : ''}</span></dd></div>`; }).join('');
@@ -1247,7 +1274,7 @@ function vehicleCard(c, v, mine, i) {
   const files = mine.filter(f => f.vehicleId === v.id && f.vslot);
   const open = S.openVeh === v.id;
   const m = S.vexp[v.id] || { st: 'none' };
-  const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
+  const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
   const what = [[v.brand, v.model].filter(Boolean).join(' '), v.insurer, v.policyExpiry ? t('vh.until', { d: fmtDay(v.policyExpiry) }) : ''].filter(Boolean).join(' · ');
   const has = s => files.some(f => f.vslot === s);
   const pk = new Set(policiesOf(v).map(p => p.kind));
@@ -1420,7 +1447,7 @@ function caseFile(c, mine) {
   const mchips = [['', t('p.all')], ...months.map(ym => ['m:' + ym, ymText(ym)]), ...(oldFiles.length ? [['old', t('vh.oldFolders')]] : [])]
     .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="tab" data-folder="${k}" aria-pressed="${tab === k}">${esc(l)}</button>`).join('');
   const nv = latestOf(all).length;
-  const stp = m.st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
+  const stp = m.st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : m.st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
   const cs = CSLOT[S.openCslot] ? S.openCslot : '';
   // files that are still in the old v3 folders / directly in the customer folder (v2)
   const oldSec = F => {
@@ -1509,12 +1536,16 @@ function drawExp() {
 /* ================= v5.2 section pages: Motor, Non-Motor, พ.ร.บ. (design-ref/4-motor-desktop.png) ================= */
 const NM_ICON = { carrier: 'truck2', cargo: 'truck', fire: 'shield', pa: 'users', liability: 'shield', other: 'file' };
 const worstSt = a => ['expired', 'soon', 'active'].find(s => a.includes(s)) || 'none';
-const secPill = st => st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
-const fileSt = f => stOfDays(daysTo(f.expiry, isoToday()));
+const secPill = st => st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
+/** v6.2: exactly this policy is marked "not renewed" (older policies of the same car stay "expired") */
+const isLapsed = (x, v) => !!x.exp && !!S.lap?.length && lapseOf(S.lap, x, v)?.end === parseDate(x.exp);
+const fileSt = f => isLapsed({ kind: kindOf(f), nm: nmKindOf(f), cid: f.customerId, vid: f.vehicleId || '', exp: f.expiry }, vehById(f.vehicleId)) ? 'lapsed' : stOfDays(daysTo(f.expiry, isoToday()));
+const rowSt = r => isLapsed({ kind: 'prb', nm: '', cid: '', vid: '', row: r, exp: r.end }) ? 'lapsed' : prbStatus(r);
 /** Motor policy status: the vehicle's expiry (incl. "renewed"), else the latest expiry of its policy files (v2 / v3) */
 function motorSt(p) {
   const m = p.v && S.vexp[p.v.id];
   if (m?.exp) return m.st;
+  if (!p.v && S.exp[p.files[0]?.customerId]?.st === 'lapsed') return 'lapsed';
   const exp = p.files.map(f => f.expiry || '').sort().pop();
   return exp ? stOfDays(daysTo(exp, isoToday())) : m?.st || 'none';
 }
@@ -1533,20 +1564,20 @@ function secPeople(kind, q = '') {
   if (kind === 'prb' && k && (pf || (prbData()?.rows || []).some(rowHit))) {
     return secPeople('prb').map(x => {
       const e = { ...x.e, rows: x.e.rows.filter(rowHit), files: x.e.files.filter(f => pf?.ids.has(f.vehicleId)) };
-      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      const sts = [...e.rows.map(rowSt), ...e.files.map(fileSt)];
       return { ...x, e, n: sts.length, sts, st: worstSt(sts) };
     }).filter(x => x.n);
   }
   if (kind !== 'prb' && pf) {
     return secPeople(kind).map(x => {
       const pol = x.pol.filter(p => pf.ids.has(kind === 'motor' ? p.v?.id : p.vid));
-      const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+      const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => fileSt(p.f));
       return { ...x, pol, n: pol.length, sts, st: worstSt(sts) };
     }).filter(x => x.n);
   }
   if (kind === 'prb') {
     return prbPeople(S.customers, S.files, prbData()).map(e => {
-      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      const sts = [...e.rows.map(rowSt), ...e.files.map(fileSt)];
       return { key: e.key, name: e.name, c: e.c, e, n: e.rows.length + e.files.length, sts, st: worstSt(sts) };
     }).filter(x => !nq || norm([x.name, ...x.e.rows.flatMap(r => [r.plate, r.prbNo, r.vin, r.barcode, r.model]), ...x.e.files.map(f => `${f.name} ${vehById(f.vehicleId)?.plate || ''}`)].join(' ')).includes(nq))
       // v5.4: customers by their fixed number, then insured people who are not customers (no number) by name
@@ -1556,7 +1587,7 @@ function secPeople(kind, q = '') {
   return customersWith(kind, S.customers, c => vehOf(c), S.files).map(c => {
     const pol = kind === 'motor' ? motorOf(c.id, vehOf(c), S.files) : nonmotorOf(c.id, S.files).filter(p => !nm || p.nm === nm);
     if (!pol.length) return null;
-    const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+    const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => fileSt(p.f));
     return { key: c.id, name: c.name, c, pol, n: pol.length, sts, st: worstSt(sts) };
   }).filter(Boolean).filter(x => !q || custMatch(x.c, q) || (kind === 'nonmotor' && x.pol.some(p => norm(p.f.name).includes(nq))));
 }
@@ -1669,7 +1700,7 @@ function secMain(kind, x) {
       const tot = prbTotals([r]);
       return pcard({ i, ic: 'shield',
         head: `<b dir="ltr">${esc(r.plate || '—')}</b><small>${esc([r.brand, r.model].filter(Boolean).join(' ') || r.vin || '')}</small>`,
-        pill: secPill(prbStatus(r)),
+        pill: secPill(rowSt(r)),
         meta: [[t('prb.prbNo'), r.prbNo ? `<bdi dir="ltr">${esc(r.prbNo)}</bdi>` : ''], [t('sec.period'), period(r.start, r.end)], [t('prb.total'), baht(tot.total)]],
         items: [{ id: r.id, name: r.name, mime: r.mime, pdf: /pdf/.test(r.mime || '') || /\.pdf$/i.test(r.name || ''), image: /^image\//.test(r.mime || ''), src: 'prb' }] });
     }).join('') + e.files.map((f, i) => {
@@ -3571,6 +3602,7 @@ async function loadPrb() {
       state.data = data; state.store = store;
       S.prbDashRequest++; // A completed PRB edit supersedes any older dashboard request.
       S.prbDash = data; S.prbDashStore = store;
+      if (S.lapses?.length) computeStatus();   // v6.2
       if (!data.insured.some(i => i.id === state.insured)) state.insured = data.insured[0]?.id || '';
     } catch (e) { if (state === P) { state.error = true; handleError(e); } }
     finally { state.loading = false; if (state === P && S.view === 'prb' && !S.gate) drawPrb(); }
@@ -4261,7 +4293,7 @@ const ACT = {
     if (S.store?.kind !== 'local') return;
     if (!await confirmBox(t('wipe.q'), t('wipe.ok'))) return;
     for (const c of S.customers) await S.store.deleteCustomer(c.id);
-    try { for (const k of ['by_income', 'by_prospects', 'by_quotes']) localStorage.removeItem(k); } catch { }   // demo data of this device only
+    try { for (const k of ['by_income', 'by_prospects', 'by_quotes', 'by_lapses']) localStorage.removeItem(k); } catch { }   // demo data of this device only
     resetIncome(); resetQuotes();
     await reload(true); toast(t('t.wiped'));
   },
@@ -4272,7 +4304,7 @@ const ACT = {
     const c = device.current();
     if (c && S.store) await S.store.revokeSession(c.sid).catch(() => { });
     device.forget();
-    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); resetIncome(); resetQuotes(); clearDrafts(); googleGate('signin');
+    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.lapses = []; S.lap = []; lapOwn.clear(); S.company = null; dropBg(); applyRole(); closeSheet(); resetIncome(); resetQuotes(); clearDrafts(); googleGate('signin');
   },
   async retry() {
     auth.drop();
@@ -4331,12 +4363,13 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   },
   }), initQuotes({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, canEdit, admin: isAdmin, hidden: staffHidden, delTip, download, fmtDay,
     store: () => S.store, me: () => S.me, today: isoToday, customer: cid => cid ? cust(cid) : undefined, latest: cid => latestOf(vehOf(cust(cid))), reload: () => reload(), openCustomer: (id, vid) => openCustomer(id, vid), thenNews, softDraw,
+    lapses: () => S.lap || [], lapseOn, lapsePut, expRow: k => expNow().rows.find(r => rowKey(r) === k), insured: id => insuredOf(id), openInsured: id => ACT['dues-prb']({ dataset: { id } }), vehicle: id => id ? vehById(id) : undefined, kindOfRow,
     redraw: () => { if (S.view === 'quotes') quotePage(); if (S.view === 'dash') drawCharts(); if (hasPanel() && S.sel) drawPanel(false); } }), initIncome({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, admin: isAdmin, store: () => S.store, me: () => S.me,
     customer: cid => cust(cid), vehiclesOf: cid => vehOf(cust(cid)), pickCustomer: () => pickCustomerSheet('income'), today: isoToday, fmtDay, ymText, be: () => dateFmt() === 'be',
     monthText: i => new Intl.DateTimeFormat(lang === 'th' ? 'th-TH-u-ca-gregory' : lang === 'fa' ? 'fa-IR-u-ca-gregory' : 'en-GB', { month: 'long' }).format(new Date(2026, i, 15)),
     vehicleGone: r => !!r.vid && !cust(r.cid) || !!r.vid && !vehOf(cust(r.cid)).some(v => v.id === r.vid || v.plate === r.plate),
     redraw: () => { if (S.view === 'payment') incomePage(); else if (hasPanel() && S.sel) drawPanel(false); } }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
-    owner: isOwner, admin: isAdmin, staffOn: staffOk, staffSeen, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
+    owner: isOwner, admin: isAdmin, staffOn: staffOk, staffSeen, fmtDay, ymText, handleError, reload: () => { lapOwn.clear(); return reload(); }, files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
     slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel }), initBackups({ t, esc, icon, sheet, toast, confirm: confirmBox, onClose: f => { sheetClose = f; },
     store: () => S.store, owner: isOwner, fmtDay, handleError, reload: () => reload(), fieldLabel }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));

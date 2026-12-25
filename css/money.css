@@ -117,3 +117,16 @@
   #qtpage .erow { flex-wrap: nowrap; }
   #qtpage .emain small { white-space: normal; }
 }
+
+/* ---------- "not renewed" + previous customers ---------- */
+.lp-btn { white-space: nowrap; }
+.lp-sub { margin: -8px 0 12px; }
+.lp-row .emain .lp-note { color: var(--ink); white-space: normal; overflow-wrap: anywhere; }
+#lpForm + .btn.block { margin-top: 14px; }
+@media (max-width: 900px) {
+  .btn.sm.lp-btn { min-height: 44px; height: 44px; }
+  #qtpage .lp-row { flex-wrap: wrap; }
+  #qtpage .lp-row .edate { order: 0; }
+  #qtpage .lp-row .eacts { flex: 1 1 100%; margin: 0; order: 5; }
+  #qtpage .lp-row .eacts .btn { flex: 1; }
+}

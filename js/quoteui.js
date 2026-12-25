@@ -1,12 +1,14 @@
 // v6.2 quotations (ใบเสนอราคา) and prospects: page, sheets, form with live preview, PDF, "Convert to customer", reminders.
 // Prospects are never mixed with S.customers. Everything lives in this module's memory and is dropped on lock / sign-out.
 import { DEAL_STATUS, PTYPES, VALID_DAYS, MAX_ITEMS, cleanProspect, cleanQuote, itemsOf, quoteTotal, validUntil, addDay, dealsOf, quoteAlerts, startsOf } from './quotes.js';
+import { lapseAlerts, dealsFor, nextStart } from './lapses.js';
+import { plateKey } from './vehicles.js';
 import { fmtSatang, satangOf } from './income.js';
 import { renderQuote } from './quotepaper.js';
 import { billFonts, PAGE } from './billpaper.js';
 import { DEF_SETTINGS } from './billset.js';
 
-let x = null, D = null, Q = null, PF = null, CV = null, SET = null, raf = 0, ro = null;
+let x = null, D = null, Q = null, PF = null, CV = null, LP = null, SET = null, raf = 0, ro = null;
 const KEEP = new Map();   // an unsaved quotation form that was closed by accident (this session only)
 const L = { f: 'all', q: '' };
 const $ = s => document.querySelector(s);
@@ -14,7 +16,7 @@ const TYPE = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
 const TONE = { waiting: 'warn', bought: 'ok', lost: 'bad' };
 const newReq = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 export const quotesOn = () => !!x && !!x.store()?.quoteData && (x.store().kind === 'local' || !!x.me()?.qt);
-export function resetQuotes() { D = null; Q = null; PF = null; CV = null; SET = null; KEEP.clear(); Object.assign(L, { f: 'all', q: '' }); }
+export function resetQuotes() { D = null; Q = null; PF = null; CV = null; LP = null; SET = null; KEEP.clear(); Object.assign(L, { f: 'all', q: '' }); }
 
 function data() {
   if (!quotesOn()) return null;
@@ -36,6 +38,12 @@ async function load(soft = false) {
   if (me.again) { me.again = false; load(true); }
 }
 const deals = () => D?.v ? dealsOf(D.v.prospects, D.v.quotes.filter(q => !q.cid || x.customer(q.cid))) : [];
+/** What needs attention. A customer marked "not renewed" is reminded once: a quotation made for the same policy does not add a second reminder. */
+function alerts() {
+  const all = deals(), open = x.lapses(), a = quoteAlerts(all, x.today());
+  a.again = a.again.filter(z => !open.some(l => dealsFor(l, [z]).length)); a.prev = lapseAlerts(open, all, x.today());
+  return { ...a, all, open };
+}
 const put = (k, r) => { if (!D?.v || !r) return; const a = D.v[k], i = a.findIndex(z => z.id === r.id); if (i < 0) a.push(r); else a[i] = r; };
 const drop = (k, id) => { if (D?.v) D.v[k] = D.v[k].filter(z => z.id !== id); };
 const chip = k => `<em class="kchip k-${k}" ${k === 'prb' ? 'lang="th"' : ''}>${TYPE[k]}</em>`;
@@ -46,11 +54,11 @@ const sum = q => { const n = quoteTotal(q); return n == null ? x.t('qt.offers', 
 /* ---------- dashboard card ---------- */
 export function quoteCard(head) {
   const { t, num } = x, d = data(), off = !quotesOn();
-  const a = d?.v ? quoteAlerts(deals(), x.today()) : null, n = a ? a.decide.length + a.again.length : 0;
-  const rows = a ? [...a.decide.map(z => ({ z, s: t('qt.expired', { x: x.fmtDay(z.until) }) })), ...a.again.map(z => ({ z, s: t('qt.remind', { x: x.fmtDay(z.due) }) }))].slice(0, 3) : [];
+  const a = d?.v ? alerts() : null, n = a ? a.decide.length + a.again.length + a.prev.length : 0;
+  const rows = a ? [...a.decide.map(z => ({ z, s: t('qt.expired', { x: x.fmtDay(z.until) }) })), ...a.prev.map(r => ({ l: r.l, s: t('lp.remind', { x: x.fmtDay(r.due) }) })), ...a.again.map(z => ({ z, s: t('qt.remind', { x: x.fmtDay(z.due) }) }))].slice(0, 3) : [];
   return `<article data-glass="4" class="card chart c-quote" data-act="go" data-view="quotes" style="--i:0">${head}
     <div class="ch-big">${a ? `<b>${num(n)}</b><span>${t('qt.need')}</span>` : `<i class="ch-dash"></i><span>${off ? t('ch.notSet') : ''}</span>`}</div>
-    ${rows.length ? `<div class="qt-cardrows">${rows.map(r => `<button type="button" data-act="qt-deal" data-key="${x.esc(r.z.key)}"><b><bdi>${x.esc(r.z.name)}</bdi></b><small>${r.s}</small></button>`).join('')}</div>` : a ? '' : '<div class="ch-skel" aria-hidden="true"><i></i><i></i><i></i></div>'}
+    ${rows.length ? `<div class="qt-cardrows">${rows.map(r => `<button type="button" ${r.l ? `data-act="lp-open" data-id="${x.esc(r.l.id)}"` : `data-act="qt-deal" data-key="${x.esc(r.z.key)}"`}><b><bdi>${x.esc(r.l ? lpName(r.l) : r.z.name)}</bdi></b><small>${r.s}</small></button>`).join('')}</div>` : a ? '' : '<div class="ch-skel" aria-hidden="true"><i></i><i></i><i></i></div>'}
     <p class="ch-foot">${a ? t('qt.waitingN', { n: a.waiting }) + ' · ' : ''}${t('ch.quotesFoot')}</p></article>`;
 }
 
@@ -60,22 +68,74 @@ export function quotePage() {
   const { t, esc, icon, num } = x, d = data(); if (!d) { el.innerHTML = ''; return; }
   if (d.err) { el.innerHTML = `<div class="empty"><div class="gate-ico">${icon('file', 34)}</div><h3>${t('qt.loadErr')}</h3><div class="gate-actions"><button class="btn ghost" data-act="qt-retry">${t('dr.retry')}</button></div></div>`; return; }
   if (!d.v) { el.innerHTML = `<p class="none"><span class="spin sm"></span> ${t('team.loading')}</p>`; return; }
-  const all = deals(), a = quoteAlerts(all, x.today()), key = L.q.toLowerCase();
+  const a = alerts(), all = a.all, key = L.q.toLowerCase(), due = new Map(a.prev.map(r => [r.l.id, r.due]));
   const note = (z, s, tone) => `<button type="button" class="erow card qt-alert ${tone}" data-act="qt-deal" data-key="${esc(z.key)}"><span class="ft">${icon(tone === 'warn' ? 'clock' : 'history', 19)}</span><span class="emain"><b><bdi>${esc(z.name)}</bdi>${plateOf(z.plate)}</b><small>${s}</small></span>${icon('chev', 16)}</button>`;
+  const noteL = r => `<button type="button" class="erow card qt-alert acc" data-act="lp-open" data-id="${esc(r.l.id)}"><span class="ft">${icon('history', 19)}</span><span class="emain"><b><bdi>${esc(lpName(r.l))}</bdi>${plateOf(r.l.plate)}</b><small>${x.kindOfRow(r.l)} ${t('lp.remind', { x: x.fmtDay(r.due) })}</small></span>${icon('chev', 16)}</button>`;
   const box = $('#qtq'), focus = box && box === document.activeElement ? box.selectionStart : -1;
   const count = s => all.filter(z => s === 'all' || z.status === s).length;
+  const prev = L.f !== 'all' && L.f !== 'prev' ? [] : a.open.filter(l => !key || [lpName(l), l.plate, l.no, l.insurer, l.vehicle, l.note].join(' ').toLowerCase().includes(key) || (!!plateKey(key) && plateKey(l.plate).includes(plateKey(key))))
+    .sort((m, n) => (due.has(n.id) - due.has(m.id)) || n.end.localeCompare(m.end));
   const rows = all.filter(z => (L.f === 'all' || z.status === L.f) && (!key || [z.name, z.plate, z.p?.phone, z.p?.lineId, z.p?.vehicle, ...z.quotes.map(q => q.no)].join(' ').toLowerCase().includes(key)))
     .sort((m, n) => String(n.quotes[0]?.at || n.p?.at).localeCompare(String(m.quotes[0]?.at || m.p?.at)));
   const row = z => `<button type="button" class="erow card qt-row" data-act="qt-deal" data-key="${esc(z.key)}"><span class="ft">${icon(z.p ? 'userplus' : 'users', 19)}</span>
     <span class="emain"><b><bdi>${esc(z.name)}</bdi>${plateOf(z.plate)}</b><small>${chip(z.ptype)} ${z.quotes.length ? `<bdi dir="ltr">${esc(z.quotes[0].no)}</bdi> · ${x.fmtDay(z.quotes[0].issue)} · ${sum(z.quotes[0])}${z.quotes.length > 1 ? ` · ${t('qt.more', { n: z.quotes.length - 1 })}` : ''}` : t('qt.noneYet')}</small></span>${pill(z.status)}</button>`;
   const sec = (title, list) => list.length ? `<div class="inc-h"><h2>${title}</h2><span>${num(list.length)}</span></div><div class="explist">${list.map(row).join('')}</div>` : '';
   el.innerHTML = `${a.decide.length ? `<div class="inc-h"><h2>${t('qt.decideT')}</h2></div><div class="explist">${a.decide.map(z => note(z, t('qt.expired', { x: x.fmtDay(z.until) }), 'warn')).join('')}</div>` : ''}
-    ${a.again.length ? `<div class="inc-h"><h2>${t('qt.againT')}</h2></div><div class="explist">${a.again.map(z => note(z, t('qt.remind', { x: x.fmtDay(z.due) }), 'acc')).join('')}</div>` : ''}
-    <div class="inc-top qt-tools"><div class="mchips" role="group">${['all', ...DEAL_STATUS].map(s => `<button type="button" class="${L.f === s ? 'on' : ''}" data-act="qt-filter" data-v="${s}" aria-pressed="${L.f === s}">${t(s === 'all' ? 'p.all' : 'qs.' + s)} ${num(count(s))}</button>`).join('')}</div>
+    ${a.again.length + a.prev.length ? `<div class="inc-h"><h2>${t('qt.againT')}</h2></div><div class="explist">${a.prev.map(noteL).join('')}${a.again.map(z => note(z, t('qt.remind', { x: x.fmtDay(z.due) }), 'acc')).join('')}</div>` : ''}
+    <div class="inc-top qt-tools"><div class="mchips" role="group">${['all', ...DEAL_STATUS].map(s => `<button type="button" class="${L.f === s ? 'on' : ''}" data-act="qt-filter" data-v="${s}" aria-pressed="${L.f === s}">${t(s === 'all' ? 'p.all' : 'qs.' + s)} ${num(count(s) + (s === 'all' ? a.open.length : 0))}</button>`).join('')}${a.open.length || L.f === 'prev' ? `<button type="button" class="${L.f === 'prev' ? 'on' : ''}" data-act="qt-filter" data-v="prev" aria-pressed="${L.f === 'prev'}">${t('lp.title')} ${num(a.open.length)}</button>` : ''}</div>
       <label class="f grow search">${icon('search', 18)}<input id="qtq" type="search" value="${esc(L.q)}" placeholder="${esc(t('qt.search'))}" autocomplete="off"></label></div>
-    ${rows.length ? sec(t('qt.prospects'), rows.filter(z => z.p)) + sec(t('qt.customers'), rows.filter(z => !z.p)) : `<div class="empty"><div class="gate-ico">${icon('file', 34)}</div><h3>${t(all.length ? 'qt.noHit' : 'qt.empty')}</h3><p>${all.length ? '' : t('qt.emptyText')}</p></div>`}`;
+    ${rows.length || prev.length ? sec(t('qt.prospects'), rows.filter(z => z.p)) + sec(t('qt.customers'), rows.filter(z => !z.p)) + (prev.length ? `<div class="inc-h"><h2>${t('lp.title')}</h2><span>${num(prev.length)}</span></div><p class="muted lp-sub">${t('lp.sub')}</p><div class="explist">${prev.map(lapseRow).join('')}</div>` : '') : `<div class="empty"><div class="gate-ico">${icon('file', 34)}</div><h3>${t(all.length + a.open.length ? 'qt.noHit' : 'qt.empty')}</h3><p>${all.length + a.open.length ? '' : t('qt.emptyText')}</p></div>`}`;
   const q = $('#qtq'); q.addEventListener('input', () => { L.q = q.value.trim(); clearTimeout(quotePage.t); quotePage.t = setTimeout(quotePage, 200); });
   if (focus >= 0) { q.focus(); q.setSelectionRange(focus, focus); }
+}
+
+/* ---------- previous customers: "not renewed" marks (js/lapses.js) ---------- */
+const lpName = l => (l.cid ? x.customer(l.cid)?.name : x.insured(l.insuredId)?.name) || l.name || '—';
+const lpOf = id => x.lapses().find(l => l.id === id);
+function lapseRow(l) {
+  const { t, esc, icon } = x, can = x.canEdit(), z = dealsFor(l, deals())[0];
+  return `<div class="erow card lp-row"><span class="ft">${icon('users', 19)}</span><button type="button" class="emain" data-act="lp-open" data-id="${esc(l.id)}"><b><bdi>${esc(lpName(l))}</bdi>${plateOf(l.plate)}</b><small>${x.kindOfRow(l)} ${esc(l.insurer || '')}</small>${l.note ? `<small class="lp-note"><bdi>${esc(l.note)}</bdi></small>` : ''}</button>
+    <span class="edate"><small>${t('e.expiry')}</small><b>${x.fmtDay(l.end)}</b></span>${z?.quotes.length ? pill(z.status) : ''}
+    ${can ? `<span class="eacts"><button type="button" class="btn ghost sm lp-btn" data-act="lp-undo" data-id="${esc(l.id)}">${icon('history', 15)}<span>${t('lp.undo')}</span></button><button type="button" class="btn primary sm lp-btn" data-act="lp-quote" data-id="${esc(l.id)}">${icon('file', 15)}<span>${t('qt.one')}</span></button></span>` : ''}</div>`;
+}
+const lpInfo = r => `<dl class="qt-info">${[['cf.ptype', x.kindOfRow(r)], ['cf.insurer', x.esc(r.insurer || '')], ['cf.policyNo', r.no ? `<bdi dir="ltr">${x.esc(r.no)}</bdi>` : ''], ['qt.vehicle', x.esc(r.vehicle || '')], ['e.expiry', x.fmtDay(r.exp || r.end)]].filter(i => i[1]).map(([k, v]) => `<dt>${x.t(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;
+/** The button in "Policies expiring": confirm, with an optional note */
+function askLapse(key) {
+  const { t, esc, icon } = x, r = x.expRow(key); if (!r) return x.toast(t('qt.changed'), 'err');
+  const v = x.vehicle(r.vid), name = (r.cid ? x.customer(r.cid)?.name : x.insured(r.insuredId)?.name) || '—', me = LP = { store: x.store(), reqId: newReq(), r, busy: false };
+  x.sheet({ title: t('lp.askT'), sub: `<bdi>${esc(name)}</bdi>${plateOf(v?.plate || r.row?.plate)}`, body: `<form class="form" id="lpForm" novalidate>${lpInfo(r)}
+      <label class="fld"><span class="fl">${t('cf.note')} (${t('qt.optional')})</span><textarea name="note" rows="2" maxlength="500"></textarea></label>
+      <p class="note">${icon('info', 15)}<span>${t('lp.askText')}</span></p></form>`,
+    foot: `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.cancel')}</button><button type="button" class="btn primary" data-act="lp-save" id="lpSave">${t('lp.btn')}</button>` });
+  x.onClose(() => { if (LP === me) LP = null; });
+}
+function lapseSheet(id) {
+  const l = lpOf(id); if (!l) return x.toast(x.t('qt.changed'), 'err');
+  const { t, esc, icon } = x, can = x.canEdit(), hid = x.hidden('note'), c = x.customer(l.cid), a = deals(), qs = dealsFor(l, a).flatMap(z => z.quotes), due = lapseAlerts([l], a, x.today())[0]?.due;
+  const me = LP = { store: x.store(), l, due, busy: false };
+  x.sheet({ title: `<bdi>${esc(lpName(l))}</bdi>`, sub: `${t('lp.pill')}${plateOf(l.plate)}`, body: `${due ? `<p class="note">${icon('history', 15)}<span>${t('lp.remind', { x: x.fmtDay(due) })}</span></p>` : ''}${lpInfo(l)}
+      ${hid ? '' : can ? `<form class="form" id="lpForm" novalidate><label class="fld"><span class="fl">${t('cf.note')}</span><textarea name="note" rows="2" maxlength="500">${esc(l.note || '')}</textarea></label><button type="button" class="btn ghost sm lp-btn" data-act="lp-note">${t('lp.saveNote')}</button></form>` : l.note ? `<dl class="qt-info"><dt>${t('cf.note')}</dt><dd><bdi>${esc(l.note)}</bdi></dd></dl>` : ''}
+      ${c ? `<button type="button" class="btn ghost block" data-act="open-customer" data-id="${esc(c.id)}" ${x.vehicle(l.vid) ? `data-veh="${esc(l.vid)}"` : ''}>${icon('users', 17)}<span>${t('qt.openCust', { x: esc(c.name) })}</span></button>` : l.insuredId ? `<button type="button" class="btn ghost block" data-act="lp-prb" data-id="${esc(l.insuredId)}">${icon('shield', 17)}<span>${t('lp.openPrb')}</span></button>` : ''}
+      <div class="inc-h qt-h"><h2>${t('quotes.title')}</h2></div><div class="dinv qt-list">${qs.map(quoteRow).join('') || `<p class="none">${t('qt.noneYet')}</p>`}</div>`,
+    foot: can ? `<button type="button" class="btn ghost" data-act="lp-undo" data-id="${esc(l.id)}">${icon('history', 16)}<span>${t('lp.undo')}</span></button><span class="sp"></span>${due ? `<button type="button" class="btn ghost" data-act="lp-skip">${t('lp.skip')}</button>` : ''}<button type="button" class="btn primary" data-act="lp-quote" data-id="${esc(l.id)}">${icon('file', 16)}<span>${t('qt.new')}</span></button>`
+      : `<span class="sp"></span><button type="button" class="btn ghost" data-act="close-sheet">${t('btn.close')}</button>` });
+  x.onClose(() => { if (LP === me) LP = null; });
+}
+/** One save of a mark; the answer goes straight to the screen. Returns the record, or null (the message was shown). */
+async function sendLapse(me, body, btn) {
+  if (me.busy) return null;
+  me.busy = true; if (btn) btn.disabled = true;
+  try { const { lapse } = await me.store.lapseSave(body); if (x.store() !== me.store) return null; x.lapsePut(lapse.id, lapse); return lapse; }
+  catch (e) { me.busy = false; if (btn) btn.disabled = false; if (x.store() === me.store) { if (e.code === 'changed') x.toast(x.t('qt.changed'), 'err'); else x.handleError(e); } return null; }
+}
+/** A quotation from the row: the customer itself, or (a พ.ร.บ. record that is no customer) ONE prospect that is used again next time */
+async function lapseQuote(l) {
+  for (let i = 0; data() && !D.v && !D.err && i < 150; i++) await new Promise(r => setTimeout(r, 100));
+  if (!D?.v) return x.toast(x.t('qt.loadErr'), 'err');
+  if (l.cid) return openQuote({ cid: l.cid, lap: l });
+  const p = D.v.prospects.filter(z => z.lid === l.id).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+  if (p) return p.cid && x.customer(p.cid) ? openQuote({ cid: p.cid, lap: l }) : openQuote({ pid: p.id, lap: l });
+  prospectSheet(null, { lid: l.id, name: lpName(l).slice(0, 120), plate: l.plate || '', vehicle: l.vehicle || '', ptype: l.kind, start: nextStart(l, x.today()) }, l);
 }
 
 /* ---------- quotations of a customer (customer panel) ---------- */
@@ -104,7 +164,7 @@ function dealSheet(key) {
     foot: `${p && x.admin() ? `<button type="button" class="btn danger-ghost" data-act="qt-pdel" data-id="${esc(p.id)}">${icon('trash', 16)}<span>${t('btn.delete')}</span></button>` : ''}<span class="sp"></span>
       ${p && can ? `<button type="button" class="btn ghost" data-act="qt-pedit" data-id="${esc(p.id)}">${icon('edit', 16)}<span>${t('btn.editP')}</span></button>${c ? '' : `<button type="button" class="btn primary" data-act="qt-convert" data-id="${esc(p.id)}">${icon('userplus', 16)}<span>${t('qt.convert')}</span></button>`}` : `<button type="button" class="btn ghost" data-act="close-sheet">${t('btn.close')}</button>`}` });
 }
-function prospectSheet(p = null) { PF = { store: x.store(), id: p?.id || '', was: p?.upAt || p?.at || '', reqId: newReq(), v: { ptype: 'motor', ...(p || {}) } }; drawProspect(); }
+function prospectSheet(p = null, first = {}, lap = null) { PF = { lap, store: x.store(), id: p?.id || '', was: p?.upAt || p?.at || '', reqId: newReq(), v: { ptype: 'motor', ...first, ...(p || {}) } }; drawProspect(); }
 function drawProspect(bad = false) {
   const { t, esc, icon } = x, v = PF.v, me = PF, hid = k => PF.id && x.hidden(k);
   const inp = (k, label, a = '') => hid(k) ? '' : `<label class="fld${bad && k === 'name' ? ' bad' : ''}"><span class="fl">${label}</span><input name="${k}" value="${esc(v[k] || '')}" autocomplete="off" ${a}></label>`;
@@ -121,9 +181,10 @@ function drawProspect(bad = false) {
 }
 
 /* ---------- quotation form + live preview ---------- */
-const keyOf = q => q.id || q.d.pid || q.d.cid;
-async function openQuote({ q = null, pid = '', cid = '' }) {
-  const store = x.store(), key = q?.id || pid || cid;
+const keyOf = q => q.id || q.key;
+/** lap = made from a "not renewed" row: filled with what is known about that insurance */
+async function openQuote({ q = null, pid = '', cid = '', lap = null }) {
+  const store = x.store(), key = q?.id || (lap ? 'l:' + lap.id : pid || cid);
   if (!SET || SET.store !== store) { try { SET = { store, v: await store.billSettingsGet() }; } catch { SET = null; } if (x.store() !== store) return; }
   if (KEEP.has(key)) { Q = KEEP.get(key); KEEP.delete(key); x.toast(x.t('qt.kept')); return drawQuote(); }
   const blank = { insurer: '', cls: '', cover: '', ded: '', price: '', remark: '' };
@@ -134,8 +195,12 @@ async function openQuote({ q = null, pid = '', cid = '' }) {
     d = { ...(p ? { pid, name: p.name, address: '', plate: p.plate, vehicle: p.vehicle, ptype: p.ptype, start: p.start } : { cid, name: c.name, address: c.address || '', plate: '', vehicle: '', ptype: 'motor', start: '' }),
       issue: x.today(), validDays: VALID_DAYS, mode: 'single', note: '', items: [blank] };
     if (c) fillVehicle(d, x.latest(cid)[0]);
+    if (lap) {
+      const v = x.vehicle(lap.vid);
+      Object.assign(d, { lid: lap.id, plate: v?.plate || lap.plate || '', vehicle: [v?.brand, v?.model].filter(Boolean).join(' ') || lap.vehicle || '', ptype: lap.kind, start: nextStart(lap, x.today()), items: [{ ...blank, insurer: lap.insurer || '', cls: lap.kind === 'motor' ? v?.policyType || '' : '' }] });
+    }
   }
-  Q = { store, id: q?.id || '', no: q?.no || '', was: q?.upAt || q?.at || '', reqId: newReq(), tab: 'edit', busy: '', d };
+  Q = { store, key, id: q?.id || '', no: q?.no || '', was: q?.upAt || q?.at || '', reqId: newReq(), tab: 'edit', busy: '', d };
   Q.mark = mark(); drawQuote();
 }
 function fillVehicle(d, v) { if (v) Object.assign(d, { plate: v.plate || '', vehicle: [v.brand, v.model].filter(Boolean).join(' '), start: v.policyExpiry || '' }); }
@@ -171,7 +236,7 @@ function drawQuote() {
     const m = k.match(/^items\.(\d+)\.(\w+)$/); if (m) Q.d.items[+m[1]][m[2]] = e.target.value; else Q.d[k] = e.target.value;
     $('#qtSum').innerHTML = sumHtml(); preview();
   });
-  f.addEventListener('change', e => { if ('qtVeh' in e.target.dataset && Q) { fillVehicle(Q.d, x.latest(Q.d.cid).find(v => v.id === e.target.value)); drawQuote(); } });
+  f.addEventListener('change', e => { if ('qtVeh' in e.target.dataset && Q) { fillVehicle(Q.d, x.latest(Q.d.cid).find(v => v.id === e.target.value)); delete Q.d.lid; drawQuote(); } });
   preview();
 }
 const sumHtml = () => { const n = quoteTotal(Q.d); return n == null ? `<div><span>${x.t('qt.noTotal')}</span></div>` : `<div class="grand"><span>${x.t('qt.total')}</span><b dir="ltr">${fmtSatang(n)} ฿</b></div>`; };
@@ -204,7 +269,7 @@ async function saveQuote(me, pdf = '') {
   try {
     const { quote } = await me.store.quoteSave({ id: me.id, was: me.was, reqId: me.reqId, quote: me.d, pdf });
     if (x.store() !== me.store) return null;
-    Object.assign(me, { id: quote.id, no: quote.no, was: quote.upAt || quote.at, mark: at }); put('quotes', quote); KEEP.delete(keyOf(me)); KEEP.delete(quote.pid || quote.cid);
+    Object.assign(me, { id: quote.id, no: quote.no, was: quote.upAt || quote.at, mark: at }); put('quotes', quote); KEEP.delete(keyOf(me)); KEEP.delete(me.key);
     return quote;
   } catch (e) { if (x.store() === me.store) { if (e.code === 'changed') { x.toast(x.t('qt.changed'), 'err'); load(); } else x.handleError(e); } return null; }
 }
@@ -243,8 +308,25 @@ async function convert(id, more = {}) {
   if (x.store() === store) x.openCustomer(r.customer.id, r.vehicleId || '');
 }
 
-const VIEW_OK = new Set(['qt-deal', 'qt-open', 'qt-filter', 'qt-retry', 'qt-tab', 'qt-pdf']);
+const VIEW_OK = new Set(['qt-deal', 'qt-open', 'qt-filter', 'qt-retry', 'qt-tab', 'qt-pdf', 'lp-open', 'lp-prb']);
 const ACTS = {
+  'lp-ask'(el) { if (x.lapseOn()) askLapse(el.dataset.key); },
+  'lp-open'(el) { lapseSheet(el.dataset.id); },
+  'lp-prb'(el) { x.close(); x.openInsured(el.dataset.id); },
+  async 'lp-save'(el) {
+    const me = LP, r = me?.r; if (!r) return;
+    const l = await sendLapse(me, { reqId: me.reqId, lapse: { cid: r.cid || '', vid: r.vid || '', rowId: r.row?.id || '', kind: r.kind, nm: r.nm || '', end: r.exp, no: r.no || '', insurer: r.insurer || '', note: $('#lpForm [name=note]').value.trim() } }, el);
+    if (l) { if (LP === me) x.close(); x.toast(x.t('lp.saved')); }
+  },
+  async 'lp-note'(el) { const me = LP; if (!me?.l) return; const l = await sendLapse(me, { id: me.l.id, was: me.l.upAt || me.l.at, note: $('#lpForm [name=note]').value.trim() }, el); if (l) { x.toast(x.t('t.saved')); if (LP === me) lapseSheet(l.id); } },
+  async 'lp-skip'(el) { const me = LP; if (!me?.due) return; const l = await sendLapse(me, { id: me.l.id, was: me.l.upAt || me.l.at, skip: me.due }, el); if (l) { if (LP === me) x.close(); x.toast(x.t('lp.skipped')); } },
+  async 'lp-undo'(el) {
+    const l = lpOf(el.dataset.id), store = x.store(); if (!l) return x.toast(x.t('qt.changed'), 'err');
+    if (!await x.confirm(x.t('lp.undoQ', { x: `<b><bdi>${x.esc(lpName(l))}</bdi></b>${plateOf(l.plate)}` }), x.t('lp.undo')) || x.store() !== store) return;
+    try { await store.lapseUndo(l.id); } catch (e) { if (e.code !== 'deleted') throw e; }   // somebody else took it back already
+    if (x.store() !== store) return; x.close(); x.lapsePut(l.id, null); x.toast(x.t('lp.undone'));
+  },
+  'lp-quote'(el) { const l = lpOf(el.dataset.id); return l ? lapseQuote(l) : x.toast(x.t('qt.changed'), 'err'); },
   'qt-deal'(el) { dealSheet(el.dataset.key); },
   'qt-filter'(el) { L.f = el.dataset.v; quotePage(); },
   'qt-retry'() { if (D) { D.err = false; D.at = 0; } x.redraw(); },
@@ -258,7 +340,7 @@ const ACTS = {
     try {
       const { prospect } = await me.store.prospectSave({ id: me.id, was: me.was, reqId: me.reqId, prospect: me.v });
       if (x.store() !== me.store) return;
-      put('prospects', prospect); x.close(); x.toast(x.t('t.saved')); x.redraw(); dealSheet(prospect.id);
+      put('prospects', prospect); x.close(); x.toast(x.t('t.saved')); x.redraw(); if (me.lap) await openQuote({ pid: prospect.id, lap: me.lap }); else dealSheet(prospect.id);
     } catch (e) {
       me.busy = false; if ($('#qtpSave')) $('#qtpSave').disabled = false;
       if (x.store() !== me.store) return;
