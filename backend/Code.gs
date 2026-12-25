@@ -280,7 +280,7 @@ function backupItems() {
   if (setFile) items.push({ type: 'billsettings', id: setFile.id, json: billSetRead(setFile) });
   items.push({ type: 'acl', id: 'ACL', json: aclGet() });
   const p = PropertiesService.getScriptProperties(), seq = {};
-  ['CNO_SEQ', 'INV_SEQ', 'BL_SEQ', 'PRB_SEQ'].forEach(k => { if (p.getProperty(k) != null) seq[k] = p.getProperty(k); });
+  ['CNO_SEQ', 'INV_SEQ', 'BL_SEQ', 'PRB_SEQ', 'QT_SEQ'].forEach(k => { if (p.getProperty(k) != null) seq[k] = p.getProperty(k); });
   items.push({ type: 'counters', id: 'sequences', json: seq });
   return items;
 }
@@ -345,7 +345,7 @@ function backupFields(item) {
   if (item.type==='customer') return ['name',...Object.keys(CFIELDS),'del'];
   if (item.type==='vehicle') return [...Object.keys(VFIELDS),'del'];
   if (item.type==='file') return ['name','type','expiry','note','ptype','nmtype','del'];
-  if (item.type==='prbins' || item.type==='prb' || item.type==='income') return [...Object.keys(item.json||{}),'del'];
+  if (item.type==='prbins' || item.type==='prb' || item.type==='income' || item.type==='prospect' || item.type==='quote') return [...Object.keys(item.json||{}),'del'];
   return [];
 }
 function backupValue(item, field) {
@@ -4916,7 +4916,7 @@ function billBaht(satang) {
    ===================================================================================================================== */
 
 /** What the app may show (feature flags only, never data) */
-function moneyFlags(role) { return role === 'admin' ? { bdraft: 1, inc: 1 } : { bdraft: 1 }; }   // `inc` exists for admins only: nobody else learns about it
+function moneyFlags(role) { return role === 'admin' ? { bdraft: 1, qt: 1, inc: 1 } : { bdraft: 1, qt: 1 }; }   // `inc` exists for admins only: nobody else learns about it
 
 /* ---------- bill: the saved files it was made from (ids + names only; a file is opened through getFile, which checks it) ---------- */
 function billSrcClean(list) {
@@ -5062,15 +5062,255 @@ function incomeUndo(req, user) {
   });
 }
 
+/* ---------- prospects + quotations (ใบเสนอราคา) ----------
+   root/_app/prospects (tag 'prospects') → one file per person who may buy (tag 'prospect'), data = JSON in its description.
+   root/_app/quotes (tag 'quotes') → one file per quotation (tag 'quote', qtNo) + its last PDF (tag 'quotepdf', qid).
+   None of these tags is ever 'item': they can not appear in the customer list, the customer search or the customer numbers.
+   Numbers QT-<BE year>-0001 come from Script property QT_SEQ, never from BL_SEQ / INV_SEQ / PRB_SEQ, and are never reused.
+   A quotation belongs to a prospect (pid) or to a customer (cid). Its price rows are a JSON string (`items`), so every edit
+   can be undone from Trash & History. After a prospect became a customer its quotations keep `pid`; the prospect has `cid`. */
+const PROSPECT_FIELDS = { name: 120, phone: 40, lineId: 60, plate: 40, vehicle: 80, ptype: 12, start: 'date', note: 500, status: 10 };
+const QUOTE_FIELDS = { name: 200, address: 300, plate: 80, vehicle: 120, ptype: 12, start: 'date', issue: 'date', note: 600 };
+const QUOTE_KEYS = Object.keys(QUOTE_FIELDS).concat(['validDays', 'mode', 'items', 'status']);
+const DEAL_STATUS = ['waiting', 'bought', 'lost'];
+function moneyDir(kind, create) {
+  const root = create ? rootId() : prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, kind, kind, create) : '';
+}
+function moneyFiles(folder, tag, deleted) {
+  const dir = moneyDir(folder, false);
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery(tag), true).filter(f => f.mimeType !== FOLDER && !f.trashed && (deleted || !isDel(f))) : [];
+}
+function moneyFile(folder, tag, id) {
+  const f = /^[\w-]{3,100}$/.test(String(id || '')) ? moneyFiles(folder, tag, true).find(x => x.id === id) : null;
+  if (!f) throw err('not_found', 'Not found');
+  if (isDel(f)) throw err('deleted', 'Item is deleted');
+  return f;
+}
+function moneyOut(f) { return Object.assign({}, parseObj(f.description), { id: f.id }); }
+function moneyReq(req) { if (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId)) throw err('bad_request', 'Invalid request id'); return req.reqId; }
+function moneyPick(x, caps) {
+  const out = {};
+  Object.keys(caps).forEach(k => { out[k] = caps[k] === 'date' ? moneyDate(x[k]) : k === 'note' || k === 'address' ? clean(x[k], caps[k]) : clean(x[k], caps[k]).replace(/\n/g, ' '); });
+  out.ptype = INCOME_TYPES.indexOf(out.ptype) >= 0 ? out.ptype : 'motor';
+  return out;
+}
+/** Staff never sees hidden fields, so on an edit the stored values stay (a NEW record keeps what Staff typed) */
+function moneyKeepHidden(next, old, user) {
+  if (old && roleOf(user.email) === 'staff') staffHide().forEach(k => { if (k in next) next[k] = old[k] || ''; });
+  return next;
+}
+/** One edit of a stored JSON record: history line first, then the merged data */
+function moneyUpdate(f, type, old, next, keys, label, user) {
+  const changes = histDiff(old, next, keys);
+  if (!changes.length) return moneyOut(f);
+  Object.assign(next, { upAt: new Date().toISOString(), upBy: user.email });
+  histAppend(histEntry('edit', type, { id: f.id, cid: old.cid || '', label }, changes, {}, user), true);
+  return moneyOut(Drive.Files.update({ description: JSON.stringify(next) }, f.id, null, { fields: FIELDS }));
+}
+function moneyCreate(folder, tag, name, rec, props, label, user) {
+  const f = Drive.Files.create({ name, mimeType: 'application/json', parents: [moneyDir(folder, true)], description: JSON.stringify(rec),
+    appProperties: Object.assign({ bimeyar: tag }, props) }, Utilities.newBlob('{}', 'application/json', name), { fields: FIELDS });
+  histRecord('create', tag, { id: f.id, cid: rec.cid || '', label }, [], { ops: [{ type: tag, id: f.id, cid: rec.cid || '', changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
+  return f;
+}
+function moneyDelete(folder, tag, id, labelOf, user) {
+  return withLock(() => {
+    const f = moneyFile(folder, tag, id), rec = parseObj(f.description);
+    const h = histEntry('delete', tag, { id: f.id, cid: rec.cid || '', label: labelOf(rec) }, [{ k: 'del', old: '', new: '1' }], {}, user);
+    histAppend(h, true); softTag(f.id, h.id);
+    return { h: h.id };
+  });
+}
+
+/** Everything for the quotations page. Quotations of a deleted prospect / customer are not sent (they come back with it). */
+function quoteData() {
+  const prospects = moneyFiles('prospects', 'prospect').map(moneyOut), ids = new Set(prospects.map(p => p.id));
+  let quotes = moneyFiles('quotes', 'quote').map(moneyOut);
+  if (quotes.some(q => q.cid)) {
+    const root = prbAppRoot();
+    listAll("'" + root + "' in parents and " + tagQuery('item')).forEach(f => { if (f.mimeType === FOLDER) ids.add(f.id); });
+  }
+  quotes = quotes.filter(q => ids.has(q.pid || q.cid));
+  return { prospects, quotes };
+}
+function prospectSave(req, user) {
+  const input = moneyPick(billSetObject(req.prospect), PROSPECT_FIELDS);
+  if (!input.name) throw err('bad_request', 'Name is required');
+  if (DEAL_STATUS.indexOf(input.status) < 0) input.status = 'waiting';
+  return withLock(() => {
+    if (req.id) {
+      const f = moneyFile('prospects', 'prospect', req.id), old = parseObj(f.description);
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Prospect was changed meanwhile');
+      return { prospect: moneyUpdate(f, 'prospect', old, moneyKeepHidden(Object.assign({}, old, input), old, user), Object.keys(PROSPECT_FIELDS), old.name, user) };
+    }
+    const rq = moneyReq(req), again = moneyFiles('prospects', 'prospect', true).find(f => tagOf(f, 'prq') === rq);
+    if (again) return { prospect: moneyOut(again) };   // the same click sent twice
+    const rec = Object.assign(input, { at: new Date().toISOString(), by: user.email });
+    return { prospect: moneyOut(moneyCreate('prospects', 'prospect', 'prospect.json', rec, { prq: rq }, rec.name, user)) };
+  });
+}
+/** Price rows: same rules as cleanItems() in js/quotes.js */
+function quoteItems(list) {
+  return (Array.isArray(list) ? list : []).slice(0, 10).map(r => {
+    r = billSetObject(r);
+    const m = v => { const a = incomeAmount(v); return a[0] === '-' ? '' : a; }, s = (v, n) => clean(v, n).replace(/\n/g, ' ');
+    return { insurer: s(r.insurer, 160), cls: s(r.cls, 60), cover: m(r.cover), ded: m(r.ded), price: m(r.price), remark: s(r.remark, 160) };
+  }).filter(r => Object.keys(r).some(k => r[k]));
+}
+function quoteClean(x) {
+  x = billSetObject(x);
+  const out = moneyPick(x, QUOTE_FIELDS), days = Number(x.validDays), items = quoteItems(x.items);
+  out.validDays = Number.isInteger(days) && days >= 1 && days <= 365 ? days : 30;
+  out.mode = x.mode === 'compare' ? 'compare' : 'single';
+  if (!out.name || !out.issue || !items.length || items.some(r => !r.price)) throw err('bad_request', 'Invalid quotation');
+  out.items = JSON.stringify(items);
+  return out;
+}
+/** Caller owns the script lock. Every quotation ever made counts, deleted and trashed ones too. */
+function nextQtNo(issue) {
+  const year = Number(issue.slice(0, 4)) + 543, seq = parseObj(PropertiesService.getScriptProperties().getProperty('QT_SEQ'));
+  const used = new Set(listAll("appProperties has { key='bimeyar' and value='quote' }", true).map(f => tagOf(f, 'qtNo')));
+  let n = Number(seq[year] || 0), no;
+  if (!Number.isSafeInteger(n) || n < 0) throw err('server', 'Invalid quotation sequence');
+  do { no = 'QT-' + year + '-' + String(++n).padStart(4, '0'); } while (used.has(no));
+  seq[year] = n;
+  return { no, seq };
+}
+function quoteSave(req, user) {
+  const input = quoteClean(req.quote), bytes = billPdfBytes(req.pdf == null ? '' : req.pdf);
+  return withLock(() => {
+    let f, rec;
+    if (req.id) {
+      f = moneyFile('quotes', 'quote', req.id); const old = parseObj(f.description);
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Quotation was changed meanwhile');
+      rec = moneyUpdate(f, 'quote', old, moneyKeepHidden(Object.assign({}, old, input), old, user), QUOTE_KEYS, old.no, user);
+    } else {
+      const rq = moneyReq(req), x = billSetObject(req.quote), again = moneyFiles('quotes', 'quote', true).find(q => tagOf(q, 'qrq') === rq);
+      if (again) { f = again; rec = moneyOut(again); }
+      else {
+        if (!!x.pid === !!x.cid) throw err('bad_request', 'A quotation needs one prospect or one customer');
+        const own = x.pid ? { pid: moneyFile('prospects', 'prospect', x.pid).id } : { cid: assertCustomer(String(x.cid)).id };
+        const next = nextQtNo(input.issue);
+        const data = Object.assign(own, input, { no: next.no, status: 'waiting', at: new Date().toISOString(), by: user.email });
+        f = moneyCreate('quotes', 'quote', 'quote_' + next.no + '.json', data, { qrq: rq, qtNo: next.no }, next.no, user);
+        PropertiesService.getScriptProperties().setProperty('QT_SEQ', JSON.stringify(next.seq));   // the record already holds its number if this fails
+        rec = moneyOut(f);
+      }
+    }
+    if (bytes) {
+      const name = rec.no + '.pdf', blob = Utilities.newBlob(bytes, 'application/pdf', name), dir = moneyDir('quotes', true);
+      const pdf = listAll("'" + dir + "' in parents and " + tagQuery('quotepdf') + " and appProperties has { key='qid' and value='" + f.id + "' }")[0];
+      if (pdf) Drive.Files.update({ name }, pdf.id, blob);
+      else Drive.Files.create({ name, mimeType: 'application/pdf', parents: [dir], appProperties: { bimeyar: 'quotepdf', qid: f.id } }, blob, { fields: 'id' });
+    }
+    return { quote: rec };
+  });
+}
+/** waiting / bought / lost of a quotation of an existing customer (a prospect has its own status) */
+function quoteStatus(req, user) {
+  if (DEAL_STATUS.indexOf(req.status) < 0) throw err('bad_request', 'Invalid status');
+  return withLock(() => {
+    const f = moneyFile('quotes', 'quote', req.id), old = parseObj(f.description);
+    return { quote: moneyUpdate(f, 'quote', old, Object.assign({}, old, { status: req.status }), ['status'], old.no, user) };
+  });
+}
+
+/** Customers that may be the same person: name, phone, LINE or plate (also the plates of their vehicles) */
+function prospectMatches(p) {
+  const name = s => String(s || '').toLowerCase().replace(/^(คุณ|นาย|นางสาว|นาง|บริษัท|บจก\.?|mrs?\.?\s|ms\.?\s)/, '').replace(/(จำกัด|\(มหาชน\)|co\.?,?\s*ltd\.?)/g, '').replace(/[\s.,\-]/g, '');
+  const phones = s => (String(s || '').match(/[\d+][\d\s\-]{7,}/g) || []).map(x => x.replace(/\D/g, '').slice(-9)).filter(x => x.length === 9);
+  const line = s => String(s || '').toLowerCase().replace(/[\s@]/g, '');
+  const live = cnoLive(), ids = {}, plates = {};
+  live.forEach(c => { ids[c.id] = c; plates[c.id] = [plateKey(c.d.plate)]; });
+  if (plateKey(p.plate)) vehicleTree(ids).vehicles.forEach(v => plates[v.customerId].push(plateKey(v.plate)));
+  return live.map(c => {
+    const why = [];
+    if (name(p.name) && name(p.name) === name(c.name)) why.push('name');
+    if (phones(p.phone).some(x => phones(c.d.phone).concat(phones(c.d.contact2)).indexOf(x) >= 0)) why.push('phone');
+    if (line(p.lineId) && line(p.lineId) === line(c.d.lineId)) why.push('lineId');
+    if (plateKey(p.plate) && plates[c.id].indexOf(plateKey(p.plate)) >= 0) why.push('plate');
+    return { id: c.id, name: c.name, no: c.no, why };
+  }).filter(c => c.why.length).sort((a, b) => b.why.length - a.why.length).slice(0, 10);
+}
+/** The policy start date goes to the field of its own insurance type (separate Motor / Non-Motor / พ.ร.บ. dates when they exist) */
+function prospectVehicle(p) {
+  const v = { plate: p.plate, model: p.vehicle }, k = { motor: 'policyStart', prb: 'prbStart', nonmotor: 'nmOtherStart' }[p.ptype];
+  if (p.start && Object.prototype.hasOwnProperty.call(VFIELDS, k)) v[k] = p.start;
+  return vehicleFields(v);
+}
+/**
+ * "Convert to customer". { id } → { dup: [...] } when a similar customer exists (nothing written), else a new customer.
+ * { id, cid } links to an existing customer (its data is not changed); { id, confirm: true } makes a new one anyway.
+ * Never a half or a double customer: the new folder is created HIDDEN (tag del + cvp) and tagged with the prospect (cvq);
+ * its vehicle is made inside; one last write shows it. After an error the next try continues with the same folder.
+ */
+function prospectConvert(req, user) {
+  return withLock(() => {
+    const f = moneyFile('prospects', 'prospect', req.id), p = parseObj(f.description);
+    const alive = id => { try { return assertCustomer(id); } catch (e) { if (e.code === 'not_found' || e.code === 'deleted') return null; throw e; } };
+    const done = c => {
+      if (p.cid !== c.id || p.status !== 'bought') moneyUpdate(f, 'prospect', p, Object.assign({}, p, { cid: c.id, status: 'bought' }), ['cid', 'status'], p.name, user);
+      return { customer: toCustomer(c), prospect: moneyOut(Drive.Files.get(f.id, { fields: FIELDS })) };
+    };
+    const linked = p.cid ? alive(p.cid) : null;
+    if (linked) return done(linked);
+    if (req.cid) return done(assertCustomer(String(req.cid)));
+    const root = rootId();
+    const mine = listAll("'" + root + "' in parents and " + tagQuery('item') + " and appProperties has { key='cvq' and value='" + f.id + "' }", true).filter(c => c.mimeType === FOLDER);
+    const ready = mine.find(c => !isDel(c));
+    if (ready) return done(ready);   // made by an earlier try that stopped before the prospect was marked
+    if (req.confirm !== true) { const dup = prospectMatches(p); if (dup.length) return { dup }; }
+    let c = mine.find(x => tagOf(x, 'cvp') === '1');
+    const d = { by: user.email }, car = prospectVehicle(p);   // checked before anything is created
+    ['phone', 'lineId', 'note'].forEach(k => { if (p[k]) d[k] = p[k]; });
+    if (!car.plate && p.vehicle) d.car = p.vehicle;   // without a plate there is no vehicle folder: the text stays with the customer
+    if (c) { const n = cnoOf(parseObj(c.description)); if (n) d.no = n; } else if (cnoSeq() !== null) d.no = cnoTop(cnoLive()) + 1;
+    const description = JSON.stringify(d);
+    if (c) c = Drive.Files.update({ name: p.name, description }, c.id, null, { fields: FIELDS });
+    else {
+      c = Drive.Files.create({ name: p.name, description, mimeType: FOLDER, parents: [root], appProperties: { bimeyar: 'item', kind: 'customer', by: user.email.slice(0, 100),
+        cvq: f.id, cvp: '1', del: '1', delAt: new Date().toISOString(), delH: 'convert' } }, null, { fields: FIELDS });
+      if (d.no) PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(d.no));
+    }
+    let vid = '';
+    if (car.plate) {
+      const v = vehicleMerge({}, car, user, false), ym = ymOf(v), mid = monthFolder(c.id, ym, true);
+      const old = listAll(tagQuery('vehicle') + " and appProperties has { key='cvq' and value='" + f.id + "' }", true).filter(x => !isDel(x) && x.mimeType === FOLDER);
+      const same = old.find(x => (x.parents || [])[0] === mid && plateKey(tagOf(x, 'plate')) === plateKey(v.plate));
+      old.filter(x => x !== same).forEach(x => softTag(x.id, 'convert'));   // the prospect was corrected between two tries
+      vid = same ? Drive.Files.update({ description: JSON.stringify(v) }, same.id).id : Drive.Files.create({ name: fileName(v.plate), mimeType: FOLDER, parents: [mid],
+        description: JSON.stringify(v), appProperties: { bimeyar: 'vehicle', plate: tagVal(v.plate), year: ym.slice(0, 4), month: ym.slice(5, 7), cvq: f.id } }, null, { fields: 'id' }).id;
+    }
+    histAppend(histEntry('create', 'customer', { id: c.id, cid: c.id, label: p.name }, [], { ops: [{ type: 'customer', id: c.id, cid: c.id, changes: [{ k: 'del', old: '1', new: '' }] }] }, user), true);
+    c = Drive.Files.update({ appProperties: { del: null, delAt: null, delH: null, cvp: null } }, c.id, null, { fields: FIELDS });   // from here on it is a normal customer
+    liveReset();
+    if (vid) try { vehicleSlots(vid, true); } catch (e) { console.error('convert: folders later', e && e.message); }   // an upload makes the missing ones
+    return done(c);
+  });
+}
+
 /** The owner's daily records backup */
 function moneyBackupItems(items, root) {
-  const app = appChild(root, 'app', '_app', false), dir = app ? appChild(app, 'incomes', 'incomes', false) : '';
-  if (dir) listAll("'" + dir + "' in parents and " + tagQuery('income'), true).filter(f => f.mimeType !== FOLDER)
-    .forEach(f => { const json = parseObj(f.description); items.push({ type: 'income', id: f.id, cid: json.cid || '', name: incomeLabel(json), json, del: tagOf(f, 'del') || '' }); });
+  const app = appChild(root, 'app', '_app', false);
+  if (app) [['incomes', 'income', incomeLabel], ['prospects', 'prospect', r => r.name], ['quotes', 'quote', r => r.no]].forEach(([folder, type, label]) => {
+    const dir = appChild(app, folder, folder, false);
+    if (dir) listAll("'" + dir + "' in parents and " + tagQuery(type), true).filter(f => f.mimeType !== FOLDER)
+      .forEach(f => { const json = parseObj(f.description); items.push({ type, id: f.id, cid: json.cid || '', name: label(json), json, del: tagOf(f, 'del') || '' }); });
+  });
 }
 
 Object.assign(ACTIONS, {
   billDraftCheck: { need: 'editor', run: req => billDraftCheck(req) },
+  quoteData: { need: 'viewer', run: () => quoteData() },
+  prospectSave: { need: 'editor', run: (req, user) => prospectSave(req, user) },
+  prospectConvert: { need: 'editor', run: (req, user) => prospectConvert(req, user) },
+  prospectDelete: { need: 'admin', run: (req, user) => moneyDelete('prospects', 'prospect', req.id, r => r.name, user) },
+  quoteSave: { need: 'editor', run: (req, user) => quoteSave(req, user) },
+  quoteStatus: { need: 'editor', run: (req, user) => quoteStatus(req, user) },
+  quoteDelete: { need: 'admin', run: (req, user) => moneyDelete('quotes', 'quote', req.id, r => r.no, user) },
   incomeList: { need: 'admin', run: () => incomeList() },
   incomeSave: { need: 'admin', run: (req, user) => incomeSave(req, user) },
   incomeDelete: { need: 'admin', run: (req, user) => incomeDelete(req, user) },

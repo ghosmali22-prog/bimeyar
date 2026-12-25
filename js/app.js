@@ -30,6 +30,7 @@ import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill, billDrafts } from './billui.js';
 import { clearDrafts } from './billdraft.js';
 import { initIncome, incomeOn, incomeBox, incomePage, incomeAdd, resetIncome } from './incomeui.js';
+import { initQuotes, quotesOn, quoteCard, quotePage, quoteBox, quoteFor, resetQuotes } from './quoteui.js';
 import { initBillSettings } from './billsetui.js';
 import { Saver, newUid, limiter } from './saver.js';
 import { applyNews, startLive, onKind } from './live.js';
@@ -98,7 +99,7 @@ const POLICY_TYPES = ['ชั้น 1', 'ชั้น 2+', 'ชั้น 2', '�
 
 /* ================= connect & load ================= */
 async function connect() {
-  resetPrb(); resetIncome();
+  resetPrb(); resetIncome(); resetQuotes();
   S.store = null; S.gate = null;
   if (S.mode === 'local') {
     const l = new LocalStore();
@@ -158,7 +159,7 @@ async function googleGate(kind = 'signin') {
 /** Auto-lock (15 min without use) and the device locking for any other reason: data leaves the screen and memory. */
 function lockNow() {
   device.lock();
-  closeSheet(); resetIncome();
+  closeSheet(); resetIncome(); resetQuotes();
   dropBg();
   S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; S.pinLeft = null; S.pinMsg = '';
   showGate('unlock');
@@ -167,7 +168,7 @@ device.watchIdle(() => { if (S.mode === 'cloud' && device.has()) lockNow(); });
 
 function showGate(g, email = '') {
   S.gate = g; S.denied = email || S.denied;
-  closeSheet(); if (!S.store) resetIncome(); mount(); drawTray();
+  closeSheet(); if (!S.store) { resetIncome(); resetQuotes(); } mount(); drawTray();
 }
 
 async function reload(remount = false) {
@@ -560,7 +561,7 @@ const VIEWS = {
   dash: () => `<section class="title-row hello" id="hello"></section>
     <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
     <section class="panel" id="panel" data-glass="3"></section>`,
-  quotes: () => `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,
+  quotes: () => quotesOn() ? `${titleRow('quotes', `<button class="btn ghost" data-act="qt-pnew">${icon('userplus')}<span>${t('qt.pNew')}</span></button><button class="btn primary" data-act="qt-pick">${icon('plus')}<span>${t('qt.new')}</span></button>`)}<section id="qtpage"></section>` : `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,   // v6.2
   dues: () => `${titleRow('pd')}<section id="duespage"></section>`,
   // v5.0: own pages for the sections (the content of Motor / Non-Motor / Payment comes in v5.2)
   customers: () => `${titleRow('cu', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
@@ -643,6 +644,7 @@ function drawResults(anim) {
   if (S.view === 'dues') drawDuesPage();
   if (S.view === 'inv') drawInv();
   if (S.view === 'payment') incomePage();
+  if (S.view === 'quotes') quotePage();
   loadThumbs();
 }
 
@@ -989,12 +991,7 @@ function drawCharts() {
     ...bk.weeks.slice(0, 7).map(b => ({ ...b, label: `${fmtDay(b.start)} – ${fmtDay(b.end)}`, short: fmtDayShort(b.start), tone: '' }))]);
   const tot = Math.max(1, ex.soon.length), seg = k => ex.counts[k] ? `<i class="k-${k}" style="flex:${Math.max(ex.counts[k] / tot, .06)}"></i>` : '';
   el.innerHTML = `
-  <article data-glass="4" class="card chart c-quote" data-act="go" data-view="quotes" style="--i:0">
-    ${head('file', 'lime', t('ch.quotes'), lang === 'th' ? '' : 'ใบเสนอราคา', true)}
-    <div class="ch-big"><i class="ch-dash"></i><span>${t('ch.notSet')}</span><em class="soon-tag">${t('soon.tag')}</em></div>
-    <div class="ch-skel" aria-hidden="true"><i></i><i></i><i></i></div>
-    <p class="ch-foot">${t('ch.quotesFoot')}</p>
-  </article>
+  ${quoteCard(head('file', 'lime', t('ch.quotes'), lang === 'th' ? '' : 'ใบเสนอราคา', true))}
   <article data-glass="4" class="card chart c-pay" data-act="go" data-view="dues" style="--i:1">
     ${head('wallet', 'warn', t('pay.title'), t('ch.paySub'))}
     <div class="ch-big"><b>${num(month.length)}</b><span>${t('ch.payMonth')}</span>${overdue.length ? `<button type="button" class="pill bad dotted" data-act="dues-list" data-group="${duesGroup('pay', t('pay.overdue'), overdue)}">${esc(t('ch.overdue', { n: overdue.length }))}</button>` : ''}</div>
@@ -1468,6 +1465,7 @@ function caseFile(c, mine) {
           <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="${inv.bill ? 'open-bill' : 'open-invoice'}" data-id="${esc(inv.id)}">
             <span class="cmain"><b dir="ltr">${esc(inv.no)}</b><small>${fmtDay(inv.issue)}${inv.veh?.plate ? ` · <bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''}</small></span><b class="amt">${baht(inv.t?.total || 0)}</b>${invPillDark(inv.status)}</button>`).join('') : `<p class="none">${t('inv.noneHere')}</p>`}</div>
         </section>
+        ${quoteBox(c)}
       </div>`;
 }
 const invPillDark = s => `<em class="pill ${INV_CLS[s] === 'ok' ? 'ok' : INV_CLS[s] === 'bad' ? 'bad' : 'warn'}">${t('is.' + s)}</em>`;
@@ -4174,6 +4172,7 @@ const ACT = {
     const id = el.dataset.id;
     if (el.dataset.next === 'invoice') return openBill(cust(id));
     if (el.dataset.next === 'income') return incomeAdd(id);
+    if (el.dataset.next === 'quote') return quoteFor(id);
     S.sel = id;
     sourceSheet(files => startUpload(files, { cid: id }));
   },
@@ -4260,8 +4259,8 @@ const ACT = {
     if (S.store?.kind !== 'local') return;
     if (!await confirmBox(t('wipe.q'), t('wipe.ok'))) return;
     for (const c of S.customers) await S.store.deleteCustomer(c.id);
-    try { localStorage.removeItem('by_income'); } catch { }   // demo data of this device only
-    resetIncome();
+    try { for (const k of ['by_income', 'by_prospects', 'by_quotes']) localStorage.removeItem(k); } catch { }   // demo data of this device only
+    resetIncome(); resetQuotes();
     await reload(true); toast(t('t.wiped'));
   },
   async 'mode-local'() { setMode('local'); closeSheet(); S.company = null; await connect(); },
@@ -4271,7 +4270,7 @@ const ACT = {
     const c = device.current();
     if (c && S.store) await S.store.revokeSession(c.sid).catch(() => { });
     device.forget();
-    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); resetIncome(); clearDrafts(); googleGate('signin');
+    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); resetIncome(); resetQuotes(); clearDrafts(); googleGate('signin');
   },
   async retry() {
     auth.drop();
@@ -4328,7 +4327,9 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
     if (r?.id && !S.vehicles.some(v => v.id === r.id)) S.vehicles.push(r);
     return r.id;
   },
-  }), initIncome({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, admin: isAdmin, store: () => S.store, me: () => S.me,
+  }), initQuotes({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, canEdit, admin: isAdmin, hidden: staffHidden, delTip, download, fmtDay,
+    store: () => S.store, me: () => S.me, today: isoToday, customer: cid => cid ? cust(cid) : undefined, latest: cid => latestOf(vehOf(cust(cid))), reload: () => reload(), openCustomer: id => openCustomer(id),
+    redraw: () => { if (S.view === 'quotes') quotePage(); if (S.view === 'dash') drawCharts(); if (hasPanel() && S.sel) drawPanel(false); } }), initIncome({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, admin: isAdmin, store: () => S.store, me: () => S.me,
     customer: cid => cust(cid), vehiclesOf: cid => vehOf(cust(cid)), pickCustomer: () => pickCustomerSheet('income'), today: isoToday, fmtDay, ymText, be: () => dateFmt() === 'be',
     monthText: i => new Intl.DateTimeFormat(lang === 'th' ? 'th-TH-u-ca-gregory' : lang === 'fa' ? 'fa-IR-u-ca-gregory' : 'en-GB', { month: 'long' }).format(new Date(2026, i, 15)),
     vehicleGone: r => !!r.vid && !cust(r.cid) || !!r.vid && !vehOf(cust(r.cid)).some(v => v.id === r.vid || v.plate === r.plate),

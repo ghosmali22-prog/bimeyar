@@ -15,6 +15,8 @@ const KIND_ICON = { edit: 'edit', delete: 'trash', restore: 'history', move: 'mo
 function val(v) {
   const s = v == null ? '' : String(v);
   if (!s) return '—';
+  if (s.startsWith('[{"insurer"')) try { return JSON.parse(s).map(r => [r.insurer, r.price].filter(Boolean).join(' ')).join(' · ').slice(0, 120); } catch { }   // v6.2 price rows of a quotation
+  if (['waiting', 'bought', 'lost'].includes(s)) return x.t('qs.' + s);
   return ISO.test(s) ? x.fmtDay(s) : s.length > 60 ? s.slice(0, 57) + '…' : s;
 }
 function when(at) {

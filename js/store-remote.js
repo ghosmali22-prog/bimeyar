@@ -245,6 +245,14 @@ export class ApiStore {
     return r;
   }
   blSeqReset() { return call('blSeqReset'); }
+  // v6.2 prospects + quotations
+  quoteData() { return call('quoteData'); }
+  prospectSave(q) { return call('prospectSave', q); }
+  prospectConvert(q) { return call('prospectConvert', q); }
+  prospectDelete(id) { return call('prospectDelete', { id }); }
+  quoteSave(q) { return call('quoteSave', q); }
+  quoteStatus(id, status) { return call('quoteStatus', { id, status }); }
+  quoteDelete(id) { return call('quoteDelete', { id }); }
   // v6.2 net income (admin only on the server; kept in memory only on the device)
   async incomeList() { return (await call('incomeList')).items; }
   incomeSave(q) { return call('incomeSave', q); }
