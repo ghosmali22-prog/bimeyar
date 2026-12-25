@@ -1,5 +1,25 @@
 # Changelog
 
+## v6.1.0 (2026-12-25) — faster, live updates, separate policies, plate search; needs backend Version 34
+
+- **Plate search**: a plate (any spelling, also a part of it) shows only the matching vehicle(s) with the customer's
+  name; a click opens that vehicle. Search by name is unchanged.
+- **Separate policies per vehicle**: Motor, Non-Motor and พ.ร.บ. each have their own number, insurer, start, end and
+  premium (new optional fields, old records unchanged). A พ.ร.บ. / Non-Motor file fills only its own fields, in any
+  order of files. Next year's พ.ร.บ. is a new record; when it is not clear, the app asks.
+- **End dates on the home page** for all three types, with a filter; records with missing or mixed dates are listed to
+  check and never changed by the app.
+- **Speed**: the app opens with one request (`boot`); the list is read with one Drive query instead of ~35 calls; after
+  a save only the changed record is updated, the whole list is not loaded again.
+- **Saving in the background** with a small "saving…" state; a failed save keeps everything typed (Try again / Open the
+  form). Uploads run 3 at a time with a state per file; only the failed file is sent again and nothing is saved twice.
+  Closing the page with unfinished work gives a warning.
+- **Live updates**: changes made by others appear within about 12 seconds, never while a form is open.
+- **Two people, one record**: if the same field was changed by somebody else, both values are shown to choose from.
+- Backend: `boot`, `sync`, `vehicleFolders`, one shared marker `changed()` / `CHANGES`, `checkBase`, `uid`. No new
+  scopes. The v6.0.1 app works with it. New Script property `CHG_N` (made by the app, a counter).
+- Fixed: in Persian the number of "vehicles in another month" was shown as "ناعدد".
+
 ## v6.0.1 (2026-12-20) — "public link removed" in Trash & History; needs backend Version 33
 
 - `unshareFile` writes one history line (kind `unshare`, type `file`, with the caller's role) whenever a public link
