@@ -1242,7 +1242,7 @@ const V5_TEXT = {
   'cm.undo': ['Put the last AI edit back', 'ย้อนกลับการแก้ไขด้วย AI ล่าสุด', 'بازگرداندن آخرین ویرایش AI'],
   'cf.call': ['Call', 'โทร', 'تماس'],
   'cf.upload': ['Upload file', 'อัปโหลดไฟล์', 'آپلود فایل'],
-  'ex.sub30': ['Motor, Non‑Motor and พ.ร.บ. that expire within 30 days, and the ones already expired', 'Motor, Non‑Motor และ พ.ร.บ. ที่จะหมดอายุภายใน 30 วัน รวมถึงที่หมดอายุแล้ว', 'بیمه‌نامه‌های Motor، Non‑Motor و พ.ร.บ.‎ که در ۳۰ روز آینده منقضی می‌شوند و مواردی که قبلاً منقضی شده‌اند'],
+  'ex.sub30': ['End dates of Motor, Non‑Motor and พ.ร.บ., nearest first', 'วันหมดอายุของ Motor, Non‑Motor และ พ.ร.บ. เรียงจากใกล้ที่สุด', 'تاریخ پایان Motor، Non‑Motor و พ.ร.บ.، نزدیک‌ترین اول'],
 
   // v5.1.1 photo wallpapers
   'bg.sky': ['Sky', 'ท้องฟ้า', 'آسمان'],
@@ -1407,6 +1407,20 @@ const V61_TEXT = {
   'su.otherYear': ['This vehicle already has a policy of this kind with another number or period. The old data stays as it is; only the file is saved here.', 'รถคันนี้มีกรมธรรม์ประเภทนี้อยู่แล้ว (เลขที่หรือช่วงเวลาอื่น) ข้อมูลเดิมจะไม่ถูกแก้ไข บันทึกเฉพาะไฟล์', 'این ماشین از همین نوع بیمه یکی با شماره یا دورهٔ دیگر دارد. اطلاعات قبلی دست نمی‌خورد؛ فقط فایل ذخیره می‌شود.'],
   'vh.from.prb': ['from the พ.ร.บ.', 'จาก พ.ร.บ.', 'از พ.ร.บ.'],
   'vh.from.nonmotor': ['from the Non-Motor policy', 'จากกรมธรรม์ Non-Motor', 'از بیمهٔ Non-Motor'],
+  'g.motor': ['Motor policy', 'กรมธรรม์ Motor', 'بیمه‌نامهٔ Motor'],
+  'vh.fromSection': ['(from the พ.ร.บ. section)', '(จากหมวด พ.ร.บ.)', '(از بخش พ.ร.บ.)'],
+  'ex.all': ['All', 'ทั้งหมด', 'همه'],
+  'ex.box': ['Insurance end dates', 'วันหมดอายุประกัน', 'تاریخ پایان بیمه‌ها'],
+  'ex.later': ['Later', 'ภายหลัง', 'بعداً'],
+  'ex.none': ['No end dates here', 'ไม่มีวันหมดอายุในรายการนี้', 'اینجا تاریخ پایانی نیست'],
+  'ex.allRows': ['Show all {n}', 'ดูทั้งหมด {n} รายการ', 'نمایش همهٔ {n} مورد'],
+  'ex.check': ['To check', 'ต้องตรวจสอบ', 'برای بررسی'],
+  'ex.checkSub': ['Missing or mixed dates in older records. Nothing is changed automatically.', 'วันที่หายไปหรือปนกันในข้อมูลเก่า ระบบไม่แก้ไขเอง', 'تاریخ‌های خالی یا قاطی‌شده در رکوردهای قدیمی. چیزی خودکار عوض نمی‌شود.'],
+  'ex.why.prbInMotor': ['A พ.ร.บ. is written in the Motor fields', 'ข้อมูล พ.ร.บ. อยู่ในช่อง Motor', 'اطلاعات พ.ร.บ. در بخش Motor نوشته شده'],
+  'ex.why.samePrb': ['Motor has the same number or dates as the พ.ร.บ.', 'Motor มีเลขที่หรือวันที่เหมือน พ.ร.บ.', 'شماره یا تاریخ Motor با พ.ร.บ. یکی است'],
+  'ex.why.order': ['Start and end date do not fit together', 'วันเริ่มและวันสิ้นสุดไม่สอดคล้องกัน', 'تاریخ شروع و پایان با هم جور نیست'],
+  'ex.why.noEnd': ['A policy has no end date', 'กรมธรรม์ไม่มีวันสิ้นสุด', 'یک بیمه تاریخ پایان ندارد'],
+  'ex.why.prbNoDate': ['There is a พ.ร.บ. file, but no end date', 'มีไฟล์ พ.ร.บ. แต่ไม่มีวันสิ้นสุด', 'فایل พ.ร.บ. هست، ولی تاریخ پایان ندارد'],
   'cf.basicFrom': ['Source of the basic data', 'ที่มาของข้อมูลพื้นฐาน', 'منبع اطلاعات پایه'],
 };
 // labels of the separate policy fields (js/vehicles.js POLICY_FIELDS)

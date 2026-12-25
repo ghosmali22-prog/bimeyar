@@ -233,6 +233,8 @@ function share(a, b) {
   const from = cmpIso(a.start, b.start) > 0 ? a.start : b.start, to = cmpIso(a.end, b.end) < 0 ? a.end : b.end;
   return Math.max(0, daysBetween(from, to)) / Math.max(1, daysBetween(a.start, a.end));
 }
+/** Of several records of a plate: the one whose insurance year is mostly this period, else the newest */
+export const bestRecord = (p, list) => list.map(x => ({ x, s: share(period(p.start, p.end), recordPeriod(x)) })).sort((a, b) => b.s - a.s || b.x.ym.localeCompare(a.x.ym))[0]?.x || null;
 const noKey = s => latinDigits(s).replace(/[\s.\-/]/g, '').toUpperCase();
 /** true = the same policy, false = another one, null = cannot tell */
 export function samePolicy(a, b) {

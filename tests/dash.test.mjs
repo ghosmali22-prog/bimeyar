@@ -93,5 +93,25 @@ eq(ex.rows.filter(x => x.kind === 'nonmotor' && x.vid === 'V1').length, 1, 'newe
 eq(ex.rows.filter(x => x.kind === 'prb').length, 1, 'newest พ.ร.บ. per chassis only');
 eq(JSON.stringify({ files, renew, prbRows }), before, 'expiringAll never changes the records');
 
+/* v6.1: separate end dates of Motor, Non-Motor and พ.ร.บ.; a row opens the vehicle; "to check" list */
+{
+  const VV = [
+    { id: 'A1', customerId: 'C1', plate: '99-1234', vin: 'FAKEVIN001', ym: '2025-06', policyNo: 'M-0', policyStart: '2025-06-10', policyExpiry: '2026-06-10', policyType: 'ชั้น 1', prbNo: 'P-0', prbStart: '2025-06-01', prbEnd: '2026-06-01' },
+    { id: 'A2', customerId: 'C1', plate: '99-1234', vin: 'FAKEVIN001', ym: '2026-06', policyNo: 'M-1', policyStart: '2026-06-10', policyExpiry: '2027-06-10', policyType: 'ชั้น 1', prbNo: 'P-1', prbStart: '2025-12-15', prbEnd: '2026-12-15', nmCarrierNo: 'N1', nmCarrierEnd: '2026-12-01', nmCargoNo: 'N2', nmCargoEnd: '2027-01-30' },
+    { id: 'B1', customerId: 'C2', plate: '88-0001', ym: '2026-02', policyType: 'พ.ร.บ.', policyNo: 'P-7', policyStart: '2026-02-01', policyExpiry: '2027-02-01' },
+    { id: 'D1', customerId: 'C2', plate: '77-0001', ym: '2026-03', policyNo: 'M-3', policyStart: '2026-03-01' },
+    { id: 'E1', customerId: 'C2', plate: '66-0001', ym: '2026-03', policyNo: 'S-1', policyStart: '2026-03-01', policyExpiry: '2027-03-01', prbNo: 'S-1', prbStart: '2026-03-01', prbEnd: '2027-03-01' },
+    { id: 'G1', customerId: 'C2', plate: '55-0001', vin: 'FAKEVIN055', ym: '2026-03' },
+  ];
+  const FF = [{ id: 'x1', customerId: 'C1', vehicleId: 'A2', vslot: '2', expiry: '2026-12-01' }, { id: 'x2', customerId: 'C2', vehicleId: 'G1', vslot: '3', expiry: '' }, { id: 'x3', customerId: 'C1', vehicleId: 'A1', vslot: '5.2', expiry: '2020-01-01' }];
+  const RR = [{ id: 'r1', insuredId: 'I1', vin: 'FAKEVIN001', plate: '99 1234', start: '2025-12-15', end: '2026-12-15' }, { id: 'r2', insuredId: 'I2', plate: '11-9999', end: '2026-12-31' }];
+  const rn = [{ c: { id: 'C1' }, v: VV[1], exp: '2027-06-10', d: 199 }, { c: { id: 'C2' }, v: VV[2], exp: '2027-02-01', d: 70 }];
+  const snap = JSON.stringify([VV, FF, RR]), all = D.expiringAll({ renew: rn, vehicles: VV, files: FF, prbRows: RR, today });
+  eq(all.rows.map(x => [x.kind, x.nm, x.vid, x.exp].join('|')), ['nonmotor|carrier|A2|2026-12-01', 'prb||A2|2026-12-15', 'prb|||2026-12-31', 'nonmotor|cargo|A2|2027-01-30', 'prb||B1|2027-02-01', 'prb||E1|2027-03-01', 'motor||A2|2027-06-10'], 'all types, nearest first, one row per policy, each with its vehicle');
+  eq(all.rows.some(x => x.vid === 'A1'), false, 'the renewed year is replaced by the newer record');
+  eq(D.datesToCheck({ vehicles: VV, files: FF, prbRows: RR }).map(x => x.vid + ':' + x.why), ['B1:prbInMotor', 'D1:noEnd', 'E1:samePrb', 'G1:prbNoDate'], 'old records to check');
+  eq(D.prbLinks(RR, VV).get('A2').id + D.prbLinks(RR, VV).size, 'r11', 'a section row belongs to the record of the same insurance year');
+  eq(JSON.stringify([VV, FF, RR]), snap, 'nothing is changed or copied');
+}
 console.log(`dash: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

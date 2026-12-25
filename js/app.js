@@ -11,15 +11,15 @@ import { baht, invoiceHtml, INVOICE_CSS } from './invoice.js';
 import { prepare, normalize, diff, fileNote, FIELD_GROUPS, DATE_FIELDS } from './ai.js';
 import { checkCustomer, findDuplicates, thaiPhone, money, latinDigits } from './validate.js';
 import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, monthOf, extOf, withExt, safeName, uniqueIn } from './naming.js';
-import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, allVehicles, monthMismatches, searchVehicles, plateHits, plateQuery, plateHas, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
+import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, NM_KINDS, polKeys, policyOf, policiesOf, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, allVehicles, monthMismatches, searchVehicles, plateHits, plateQuery, plateHas, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
-import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll } from './dash.js';
+import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll, datesToCheck, prbLinks } from './dash.js';
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
-import { docKind, policyDiff, bestDiff, fieldsToSave, composeVehicle, planBatch, newVehicle, choices, rowConf, isC, BASICS } from './policies.js';
+import { docKind, policyDiff, bestDiff, fieldsToSave, composeVehicle, markBasics, basicFrom, planBatch, newVehicle, choices, rowConf, isC, BASICS } from './policies.js';
 import { PTYPES, aiTypeOf, NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
 import { openViewer, closeViewer, viewerOpen, viewerDocked, pdfjs } from './viewer.js';
 import { openConvert } from './convertui.js';
@@ -46,6 +46,7 @@ const S = {
   prbDash: null, prbDashStore: null, prbDashRequest: 0, payScale: 'weeks',
   view: 'dash', customers: [], files: [], invoices: [], vehicles: [], exp: {}, vexp: {}, renew: [], company: null, sel: null, store: null,
   allVeh: false,         // v6.1: "show all vehicles" pressed during a plate search
+  expKind: '',   // v6.1: type filter of the end dates ('' = all)
   openVeh: '', openSlot: '', openCslot: '',   // v4: the open vehicle card and folder in the case file; v5.1 customer-level folder
   gate: null,            // null | 'loading' | 'signin' | 'expired' | 'deny' | 'config' | 'gis' | 'unlock' | 'setpin' (v3.3)
   pinLeft: null, pinMsg: '',   // unlock screen: wrong attempts left / message
@@ -347,6 +348,7 @@ const VIEWS = {
   // v5.1 dashboard (design-ref/1-dashboard-desktop.png): greeting, three chart cards, the customers panel
   dash: () => `<section class="title-row hello" id="hello"></section>
     <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
+    <section class="xbox" id="expbox" data-glass="3"></section>
     <section class="panel" id="panel" data-glass="3"></section>`,
   quotes: () => `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,
   dues: () => `${titleRow('pd')}<section id="duespage"></section>`,
@@ -754,7 +756,8 @@ function staffSeen() {
   $('#hello .staff-new')?.remove();
 }
 const prbRowsNow = () => S.prbDash && S.prbDashStore === S.store ? S.prbDash.rows || [] : [];
-const expNow = () => expiringAll({ renew: S.renew, files: S.files, prbRows: prbRowsNow(), today: isoToday() });
+const allVeh = () => S.customers.flatMap(vehOf);
+const expNow = () => expiringAll({ renew: S.renew, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), today: isoToday() });
 const KIND_LABEL = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
 const kindChip = k => `<em class="kchip k-${k}" ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</em>`;
 function drawCharts() {
@@ -791,6 +794,7 @@ function drawCharts() {
     <div class="stack" aria-hidden="true">${seg('motor')}${seg('nonmotor')}${seg('prb')}${ex.soon.length ? '' : '<i class="k-none" style="flex:1"></i>'}</div>
     <ul class="legend">${['motor', 'nonmotor', 'prb'].map(k => `<li><i class="k-${k}"></i><span ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</span><b>${num(ex.counts[k])}</b></li>`).join('')}</ul>
   </article>`;
+  drawExpBox(ex);
   const dots = $('#chartDots');
   if (dots) dots.innerHTML = [0, 1, 2].map(i => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('');
   el.onscroll = () => {   // phone carousel: the dot of the card in view
@@ -799,6 +803,42 @@ function drawCharts() {
   };
 }
 const drawDues = drawCharts;
+/* ---------- v6.1 end dates of Motor, Non-Motor and พ.ร.บ. together (home + Renewals page) ---------- */
+const kindOfRow = x => `${kindChip(x.kind)}${x.nm && x.nm !== 'other' ? ` <span>${esc(t('nm.' + x.nm))}</span>` : ''}`;
+/** All / Motor / Non-Motor / พ.ร.บ. with the number of rows of each */
+const kindTabs = rows => `<div class="mchips xk" role="group" aria-label="${esc(t('fl.ptype'))}">${['', 'motor', 'nonmotor', 'prb'].map(k => {
+  const n = k ? rows.filter(x => x.kind === k).length : rows.length;
+  return `<button type="button" class="${S.expKind === k ? 'on' : ''}" data-act="exp-kind" data-k="${k}" aria-pressed="${S.expKind === k}" ${k === 'prb' ? 'lang="th"' : ''}>${k ? KIND_LABEL[k] : t('ex.all')} ${num(n)}</button>`; }).join('')}</div>`;
+const insuredOf = id => S.prbDash?.insured?.find(i => i.id === id);
+/** One row: type, plate, customer, end date, days left; it opens that vehicle (a พ.ร.บ. without a vehicle: its insured) */
+function expRow(x, i = 0) {
+  const c = x.cid ? cust(x.cid) : null, v = x.vid ? vehById(x.vid) : null, d = x.d;
+  const name = c?.name || insuredOf(x.insuredId)?.name || x.row?.insuredName || '—', plate = v?.plate || x.row?.plate || '';
+  const act = c ? `data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}` : `data-act="dues-prb" data-id="${esc(x.insuredId || '')}"`;
+  return `<div class="erow frost" style="--i:${Math.min(i, 14)}">${c ? avaHtml(c) : `<span class="ft">${icon('shield', 20)}</span>`}
+    <button class="emain" ${act}><b>${plate ? `<bdi dir="ltr">${esc(plate)}</bdi> · ` : ''}${esc(name)}</b><small>${kindOfRow(x)} ${esc([x.insurer, x.no].filter(Boolean).join(' · '))}</small></button>
+    <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(x.exp)}</b></span>
+    <em class="pill st ${d < 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
+    ${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
+    <button class="icon-btn" ${act} title="${t('a.open')}" aria-label="${t('a.open')}">${icon('chev', 17)}</button></div>`;
+}
+const checkNow = () => datesToCheck({ vehicles: allVeh(), files: S.files, prbRows: prbRowsNow() });
+/** "To check": old records with missing or mixed dates; opening the vehicle is all it does, nothing is changed */
+function checkBox(open = false) {
+  const list = checkNow(); if (!list.length) return '';
+  const byV = new Map(); for (const x of list) byV.set(x.vid, [...(byV.get(x.vid) || []), x]);
+  return `<details class="xcheck" ${open ? 'open' : ''}><summary>${icon('alert', 16)}<b>${t('ex.check')}</b> <em class="cnt">${num(byV.size)}</em><small>${t('ex.checkSub')}</small></summary>
+    <div class="dues-list">${[...byV].map(([vid, a]) => { const v = vehById(vid), c = cust(a[0].cid); return `<div class="dues-row"><button class="dues-row-main" data-act="open-customer" data-id="${esc(a[0].cid)}" data-veh="${esc(vid)}"><b><bdi dir="ltr">${esc(v?.plate || '—')}</bdi> · ${esc(c?.name || '')}</b>${a.map(x => `<small>${t('ex.why.' + x.why)}</small>`).join('')}</button></div>`; }).join('')}</div></details>`;
+}
+const HOME_EXP = () => narrow() ? 4 : 8;
+function drawExpBox(ex = expNow()) {
+  const el = $('#expbox'); if (!el) return;
+  const all = ex.rows, rows = all.filter(x => !S.expKind || x.kind === S.expKind), near = rows.filter(x => x.d >= -30), list = (near.length ? near : rows).slice(0, HOME_EXP());
+  el.hidden = !all.length && !checkNow().length;
+  el.innerHTML = el.hidden ? '' : `<header class="xbox-h"><h2>${t('ex.box')}</h2>${kindTabs(all)}</header>
+    <div class="explist">${list.map(expRow).join('') || `<p class="none">${t('ex.none')}</p>`}</div>
+    <footer class="xbox-f">${rows.length > list.length ? `<button type="button" class="btn ghost sm" data-act="go" data-view="exp">${icon('clock', 15)}<span>${t('ex.allRows', { n: rows.length })}</span></button>` : ''}</footer>${checkBox()}`;
+}
 /** Payments due page (from the chart): overdue, the next 7 days, later */
 function drawDuesPage() {
   const el = $('#duespage'); if (!el) return;
@@ -975,6 +1015,16 @@ function slotBtn(v, s, files, open) {
 }
 /** v5.1.3: the long / rare vehicle fields stay in the "Details" expander; the key ones are shown by vehKey. */
 const VEH_MORE = ['vin', 'engineNo', 'year', 'color', 'body', 'province', 'contractDate'];
+/** v6.1: the พ.ร.บ. and Non-Motor policies of a vehicle, each with its own number and dates */
+function otherPolicies(v) {
+  const list = policiesOf(v).filter(p => p.kind !== 'motor' && !p.old), today = isoToday();
+  const row = list.some(p => p.kind === 'prb') ? null : prbLinks(prbRowsNow(), allVeh()).get(v.id);
+  if (row) list.unshift({ kind: 'prb', nm: '', no: row.policyNo || row.prbNo || '', insurer: row.insurer || '', start: parseDate(row.start) || '', end: parseDate(row.end) || '', premium: '', section: true });
+  return list.map(p => { const st = stOfDays(daysTo(p.end, today));
+    return `<div class="vk wide"><dt>${p.kind === 'prb' ? '<span lang="th">พ.ร.บ.</span>' : `${KIND_LABEL.nonmotor} · ${esc(t('nm.' + p.nm))}`}${p.section ? ` <small>${t('vh.fromSection')}</small>` : ''}</dt><dd>
+      ${[p.insurer, p.no].some(Boolean) ? `<span class="vk-sub">${[esc(p.insurer), p.no ? `<bdi dir="ltr">${esc(p.no)}</bdi>` : ''].filter(Boolean).join(' · ')}</span>` : ''}
+      <span class="vk-period"><bdi>${p.start ? fmtDay(p.start) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${p.end ? fmtDay(p.end) : '…'}</bdi>${p.end ? secPill(st) : ''}</span></dd></div>`; }).join('');
+}
 /** v5.1.3 key info at the top of an open vehicle card: vehicle, insurer, policy no., class, premium, period + status. */
 function vehKey(v, pill) {
   const cell = (label, val, cls = '') => val ? `<div class="vk ${cls}"><dt>${label}</dt><dd>${val}</dd></div>` : '';
@@ -982,7 +1032,7 @@ function vehKey(v, pill) {
   const period = v.policyStart || v.policyExpiry
     ? `<span class="vk-period"><bdi>${v.policyStart ? fmtDay(v.policyStart) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${v.policyExpiry ? fmtDay(v.policyExpiry) : '…'}</bdi>${pill}</span>` : '';
   const cells = cell(t('vh.car'), esc(car)) + cell(t('cf.insurer'), esc(v.insurer || '')) + cell(t('cf.policyNo'), v.policyNo ? `<bdi dir="ltr">${esc(v.policyNo)}</bdi>` : '')
-    + cell(t('cf.policyType'), esc(v.policyType || '')) + cell(t('cf.premium'), v.premium ? baht(+v.premium) : '') + cell(t('vh.period'), period, 'wide');
+    + cell(t('cf.policyType'), esc(v.policyType || '')) + cell(t('cf.premium'), v.premium ? baht(+v.premium) : '') + cell(t('vh.period'), period, 'wide') + otherPolicies(v);
   return cells ? `<dl class="vkey">${cells}</dl>` : `<p class="vkey none">${t('g.notFilled')}</p>`;
 }
 /** A vehicle (one plate in one month) inside the case file (v5.1: design-ref/1-dashboard-desktop.png): plate + type
@@ -994,7 +1044,8 @@ function vehicleCard(c, v, mine, i) {
   const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
   const what = [[v.brand, v.model].filter(Boolean).join(' '), v.insurer, v.policyExpiry ? t('vh.until', { d: fmtDay(v.policyExpiry) }) : ''].filter(Boolean).join(' · ');
   const has = s => files.some(f => f.vslot === s);
-  const kinds = [has('1') || v.policyNo ? 'motor' : '', has('2') ? 'nonmotor' : '', has('3') ? 'prb' : ''].filter(Boolean);
+  const pk = new Set(policiesOf(v).map(p => p.kind));
+  const kinds = [has('1') || v.policyNo ? 'motor' : '', has('2') || pk.has('nonmotor') ? 'nonmotor' : '', has('3') || pk.has('prb') ? 'prb' : ''].filter(Boolean);
   let body = '';
   if (open) {
     const slot = FILE_SLOTS.includes(S.openSlot) ? S.openSlot : '';
@@ -1233,30 +1284,19 @@ function drawExp() {
     const vs = searchVehicles(q, [x.c], S.vehicles);
     return x.v && vs.length ? vs.some(h => h.v.id === x.v.id) || vs.every(h => h.c.id === x.c.id) && vs.length === vehOf(x.c).length : custMatch(x.c, q);
   };
-  // v5.1: all types together (Motor + Non-Motor + พ.ร.บ.), from 30 days before the expiry; grouped expired / 7 / 30 days
-  const ins = id => S.prbDash?.insured?.find(i => i.id === id);
-  const rows = expNow().rows.filter(x => x.d <= 30).map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
-    if (x.kind === 'prb') { if (F.customer) return false; if (pk && plateHas(plateOnly(x.row.plate, x.row.province), pk)) return true; if (pf) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
-    return x.c && (!F.customer || x.c.id === F.customer) && (x.kind === 'motor' || pf ? hit(x) : !q || custMatch(x.c, q));
+  // v6.1: the end dates of all three types, nearest first; grouped expired / 7 / 30 days / later
+  const ins = insuredOf;
+  const found = expNow().rows.map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
+    if (x.kind === 'prb' && !x.c) { if (F.customer) return false; if (pk && plateHas(plateOnly(x.row.plate, x.row.province), pk)) return true; if (pf) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
+    return x.c && (!F.customer || x.c.id === F.customer) && (x.v || x.kind === 'motor' || pf ? hit(x) : !q || custMatch(x.c, q));
   });
-  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7]];
+  const rows = found.filter(x => !S.expKind || x.kind === S.expKind);
+  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7 && x.d <= 30], ['later', x => x.d > 30]];
   let i = 0;
-  const one = x => {
-    const { c, v, exp, d } = x;
-    if (x.kind === 'prb') return `<div class="erow frost" style="--i:${Math.min(i++, 14)}"><span class="ft">${icon('shield', 20)}</span>
-      <button class="emain" data-act="dues-prb" data-id="${esc(x.insuredId)}"><b>${esc(ins(x.insuredId)?.name || x.row.insuredName || '—')}${x.row.plate ? ` · <bdi dir="ltr">${esc(x.row.plate)}</bdi>` : ''}</b><small>${kindChip('prb')} ${esc(x.row.prbNo || x.row.policyNo || '')}</small></button>
-      <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span><em class="pill st ${d < 0 ? 'bad' : 'warn'}">${daysText(d)}</em></div>`;
-    return `<div class="erow frost" style="--i:${Math.min(i++, 14)}">${avaHtml(c)}
-      <button class="emain" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}><b>${esc(c.name)}${v?.plate ? ` · <bdi dir="ltr">${esc(v.plate)}</bdi>` : ''}</b><small>${kindChip(x.kind)} ${esc([v?.insurer, v?.policyNo].filter(Boolean).join(' · ') || c.phone || '')}</small></button>
-      <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span>
-      <em class="pill st ${d < 0 ? 'bad' : 'warn'}">${daysText(d)}</em>
-      ${c.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
-      <button class="icon-btn" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} title="${t('a.open')}">${icon('chev', 17)}</button></div>`;
-  };
-  el.innerHTML = rows.length ? groups.map(([k, fn]) => {
+  el.innerHTML = kindTabs(found) + checkBox() + (rows.length ? groups.map(([k, fn]) => {
     const g = rows.filter(fn); if (!g.length) return '';
-    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(one).join('')}`;
-  }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.empty')}</h3><p>${t('ex.emptyText')}</p></div>`;
+    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(x => expRow(x, i++)).join('')}`;
+  }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.none')}</h3><p>${t('ex.emptyText')}</p></div>`);
 }
 
 /* ================= v5.2 section pages: Motor, Non-Motor, พ.ร.บ. (design-ref/4-motor-desktop.png) ================= */
@@ -1768,7 +1808,7 @@ async function saveCustomerForm(form) {
 let VF = null;
 /** v = a vehicle record, a legacy vehicle ("L:…": saving makes a real record, the customer details stay) or nothing (new) */
 function vehicleSheet(cid, v = null) {
-  VF = { cid, id: v && !v.legacy ? v.id : '', legacy: !!v?.legacy, v: { ...(v || {}) } };
+  VF = { cid, id: v && !v.legacy ? v.id : '', legacy: !!v?.legacy, v: { ...(v || {}) }, was: { ...(v || {}) } };
   drawVehicleSheet();
 }
 function drawVehicleSheet(errors = {}) {
@@ -1777,8 +1817,9 @@ function drawVehicleSheet(errors = {}) {
   sheet({ title: t(VF.id ? 'vh.edit' : 'vh.new'), sub: esc(c?.name || ''), cls: 'wide',
     body: `<form class="form" data-form="vehicle" id="vform" novalidate>
       ${VF.legacy ? `<p class="note">${icon('info', 15)}<span>${t('vh.legacyEdit')}</span></p>` : ''}
-      ${fieldset(t('g.vehicle'), VGROUPS.vehicle, v, { errors, plateReq: true })}
-      ${fieldset(t('g.policy'), VGROUPS.policy, v, { errors })}
+      ${fieldset(t('g.vehicle'), VGROUPS.vehicle, v, { errors, plateReq: true, notes: Object.fromEntries(BASICS.filter(k => basicFrom(v, k)).map(k => [k, 'vh.from.' + basicFrom(v, k)])) })}
+      ${fieldset(t('g.motor'), VGROUPS.policy, v, { errors })}
+      ${policyFields(v, errors)}
       <fieldset class="fgroup"><legend>${t('pay.payment')}</legend><div class="fgrid">${['payDays', 'paid', 'paidDate'].map(k => fieldInput(k, v[k], { err: errors[k] })).join('')}</div><p class="muted" id="payDueHint" aria-live="polite"></p></fieldset>
       <fieldset class="fgroup"><legend>${t('vh.month')}</legend>
         ${VF.id ? `<p class="sh-text"><b>${iso(ymFolder(v.ym))}</b></p><p class="muted">${t('vh.monthFixed')}</p>`
@@ -1809,6 +1850,13 @@ function drawVehicleSheet(errors = {}) {
   $('#payDueHint').textContent = t('pay.dueHint', { date: payDue(v).due ? fmtDay(payDue(v).due) : '—' });
   if (!VF.id) setTimeout(() => $('#vform input[name=plate]')?.focus(), 350);
 }
+/** v6.1: own dates of the พ.ร.บ. and of each kind of Non-Motor policy (a kind is folded until it has data) */
+function policyFields(v, errors) {
+  const grid = keys => `<div class="fgrid">${keys.map(k => fieldInput(k, v[k], { err: errors[k] })).join('')}</div>`;
+  const kinds = NM_KINDS.map(nm => { const K = Object.values(polKeys('nonmotor', nm)), on = K.some(k => v[k] || errors[k]); return { nm, K, on }; });
+  return `<fieldset class="fgroup"><legend lang="th">พ.ร.บ.</legend>${grid(Object.values(polKeys('prb')))}</fieldset>
+    <fieldset class="fgroup"><legend>${KIND_LABEL.nonmotor}</legend>${kinds.map(x => `<details class="nmf" ${x.on ? 'open' : ''}><summary>${icon(NM_ICON[x.nm], 16)}<span>${esc(t('nm.' + x.nm))}</span></summary>${grid(x.K)}</details>`).join('')}</fieldset>`;
+}
 async function saveVehicleForm(form) {
   const v = tidy({ ...VF.v, ...readForm(form, VFIELDS) });
   v.paid = form.elements.paid.checked ? '1' : '';
@@ -1820,6 +1868,8 @@ async function saveVehicleForm(form) {
   if (v.paidDate && !errors.paidDate) v.paidDate = parseDate(v.paidDate);
   if (!v.plate) errors.plate = 'vh.needPlate';
   if (v.policyStart && v.policyExpiry && v.policyExpiry <= v.policyStart) errors.policyExpiry = 'v.order';
+  for (const K of [polKeys('prb'), ...NM_KINDS.map(k => polKeys('nonmotor', k))]) if (v[K.start] && v[K.end] && v[K.end] <= v[K.start]) errors[K.end] = 'v.order';
+  if (v.basicFrom) v.basicFrom = markBasics(v, BASICS.filter(k => (v[k] || '') !== (VF.was?.[k] || '')));   // typed by hand: no longer "from the พ.ร.บ."
   VF.v = v;
   if (form.ym?.value) VF.v.ym = form.ym.value;
   if (Object.keys(errors).length) { drawVehicleSheet(errors); return toast(t('v.fix'), 'err'); }
@@ -3817,6 +3867,7 @@ const ACT = {
     if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; }
     S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) scrollTo({ top: 0 }); },
   back() { S.mobileDetail = false; drawPanel(false); if (narrow()) $('#panel')?.scrollIntoView({ block: 'start' }); },
+  'exp-kind'(el) { S.expKind = el.dataset.k; if (S.view === 'exp') drawExp(); else drawExpBox(); },
   'veh-all'() { S.allVeh = true; drawPanel(false); loadThumbs(); },
   tab(el) { S.folderTab = el.dataset.folder; drawPanel(true); loadThumbs(); },
   'clear-filters'() { S.filters = noFilters(); drawFilters(true); drawResults(true); },

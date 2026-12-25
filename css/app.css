@@ -1815,3 +1815,21 @@ html[dir=rtl] .cv-q { padding: 4px 12px 4px 4px; }
   .bk-diff { grid-template-columns: auto minmax(0, 1fr); }
   .bk-diff .role-chip { grid-column: 2; justify-self: start; }
 }
+
+/* v6.1: end dates of all three insurances (home), "to check" list, folded Non-Motor fields */
+.xbox { position: relative; margin: 0 0 18px; padding: 16px; border-radius: var(--corner); }
+.xbox[hidden] { display: none; }
+.xbox-h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.xbox-h h2 { font-size: 17px; font-weight: 800; margin-inline-end: auto; }
+.xbox .explist { display: grid; gap: 8px; }
+.xbox-f { display: flex; justify-content: center; margin-top: 10px; }
+.xbox-f:empty { display: none; }
+.explist > .xk { margin-bottom: 10px; }
+.xcheck { margin: 12px 0 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 4px 14px; background: var(--s1); }
+.xcheck > summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 44px; cursor: pointer; }
+.xcheck > summary small { color: var(--ink-2); }
+.xcheck .dues-row-main small { display: block; }
+.nmf { border-top: 1px solid var(--line); }
+.nmf > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-weight: 600; }
+.nmf .fgrid { padding-bottom: 12px; }
+.vk-sub { display: block; }

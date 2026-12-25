@@ -5,6 +5,7 @@ import { compressImage } from './util.js';
 import { toIsoDate, thaiPhone, thaiId, money, latinDigits, beToCe } from './validate.js';
 import { yearLooksWrong } from './dates.js';
 import { aiTypeOf } from './sections.js';
+import { POLICY_FIELDS } from './vehicles.js';
 
 /** Customer fields, grouped for the forms. */
 export const FIELD_GROUPS = {
@@ -13,7 +14,7 @@ export const FIELD_GROUPS = {
   policy: ['insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'contractDate', 'policyStart', 'policyExpiry'],
 };
 export const ALL_FIELDS = [...FIELD_GROUPS.customer, ...FIELD_GROUPS.vehicle, ...FIELD_GROUPS.policy];
-export const DATE_FIELDS = new Set(['dob', 'contractDate', 'policyStart', 'policyExpiry']);
+export const DATE_FIELDS = new Set(['dob', 'contractDate', 'policyStart', 'policyExpiry', ...POLICY_FIELDS.filter(k => /(Start|End)$/.test(k))]);
 
 /** Which customer fields a document type may change */
 const UPDATES = {
