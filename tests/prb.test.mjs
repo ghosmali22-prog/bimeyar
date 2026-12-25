@@ -110,13 +110,14 @@ function fixture() {
       return { getId: () => f.id, getBody: () => body, saveAndClose() { record.closed = true; } };
     },
   };
+  const CacheService = (() => { const m = {}; return { getScriptCache: () => ({ get: k => m[k] ?? null, getAll: ks => Object.fromEntries(ks.filter(k => k in m).map(k => [k, m[k]])), put: (k, v) => { m[k] = String(v); }, remove: k => { delete m[k]; } }) }; })();
   const ContentService = { MimeType: { JSON: 'json' }, createTextOutput: s => ({ setMimeType: () => s }) };
   // Authentication is stubbed at the boundary; the real doPost ACL/router checks still run.
-  const B = new Function('Drive', 'PropertiesService', 'LockService', 'Utilities', 'DriveApp', 'DocumentApp', 'ContentService', 'console', `${gs}
+  const B = new Function('Drive', 'PropertiesService', 'LockService', 'Utilities', 'DriveApp', 'DocumentApp', 'ContentService', 'CacheService', 'console', `${gs}
     verify = token => ({ email: token, name: 'Synthetic test' });
     ownerEmail = () => 'owner@example.invalid';
     return { ACTIONS, doPost, prbTotals, prbFields, nextPrbInvoiceNo, withLock, assertFile, assertCustomer };
-  `)(Drive, PropertiesService, LockService, Utilities, DriveApp, DocumentApp, ContentService, { error() {} });
+  `)(Drive, PropertiesService, LockService, Utilities, DriveApp, DocumentApp, ContentService, CacheService, { error() {} });
   const user = { email: 'owner@example.invalid' };
   const run = (action, req = {}) => B.ACTIONS[action].run(req, user, 'admin');
   const folder = (name, parent, tags = {}) => Drive.Files.create({ name, mimeType: FOLDER, parents: parent ? [parent] : [], appProperties: tags }).id;

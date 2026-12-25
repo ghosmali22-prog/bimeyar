@@ -11,14 +11,15 @@ import { baht, invoiceHtml, INVOICE_CSS } from './invoice.js';
 import { prepare, normalize, diff, fileNote, FIELD_GROUPS, DATE_FIELDS } from './ai.js';
 import { checkCustomer, findDuplicates, thaiPhone, money, latinDigits } from './validate.js';
 import { buildName, docNameFromOld, plateOnly, plateFromName, followsPattern, monthOf, extOf, withExt, safeName, uniqueIn } from './naming.js';
-import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, findCustomer, findVehicle, allVehicles, monthMismatches, batchHint, searchVehicles, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
+import { VSLOTS, VSLOT, FILE_SLOTS, VFIELDS, VGROUPS, NM_KINDS, polKeys, policyOf, policiesOf, vehiclesOf, latestOf, byMonth, ymText, ymFolder, ymForVehicle, vehicleFileName, slotFromAi, allVehicles, monthMismatches, searchVehicles, plateHits, plateQuery, plateHas, movePlan, moveName, plateKey, nameKey, needsAiRead, detectVehicles, aiEditSuggest } from './vehicles.js';
 import { PRB_FIELDS, prbStatus, sortRows, prbTotals, vatCheck, prbFileName, rowFromAi, isPrbDoc, findDup, prbSanity, suggestInsured, groupInsured, prbPost, suggestPolicyNo, majorityName, consensusName, spellingChoices } from './prb.js';
 import { parseDate, isoToday, fmtDMY } from './dates.js';
 import * as look from './appearance.js';
-import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll } from './dash.js';
+import { payDue, paymentItems, paymentBuckets, greetingOf, payThisMonth, expiringAll, datesToCheck, prbLinks } from './dash.js';
 import * as glass from './glass.js';
 import { attachSlider, syncSliders } from './tabslide.js';
 import { viewDir, pageFrames } from './motion.js';
+import { docKind, policyDiff, bestDiff, fieldsToSave, composeVehicle, markBasics, basicFrom, planBatch, newVehicle, choices, rowConf, isC, BASICS } from './policies.js';
 import { PTYPES, aiTypeOf, NMTYPES, kindOf, nmKindOf, motorOf, nonmotorOf, prbPeople, invKind, customersWith, stOfDays, daysTo } from './sections.js';
 import { openViewer, closeViewer, viewerOpen, viewerDocked, pdfjs } from './viewer.js';
 import { openConvert } from './convertui.js';
@@ -28,6 +29,8 @@ import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill } from './billui.js';
 import { initBillSettings } from './billsetui.js';
+import { Saver, newUid, limiter } from './saver.js';
+import { applyNews, startLive, onKind } from './live.js';
 import { initTrash, deleteVehicleSheet } from './trash.js';
 import { initBackups, backupChange } from './backupui.js';
 
@@ -44,6 +47,8 @@ try { savedMode = localStorage.getItem('by_mode'); } catch { }
 const S = {
   prbDash: null, prbDashStore: null, prbDashRequest: 0, payScale: 'weeks',
   view: 'dash', customers: [], files: [], invoices: [], vehicles: [], exp: {}, vexp: {}, renew: [], company: null, sel: null, store: null,
+  allVeh: false,         // v6.1: "show all vehicles" pressed during a plate search
+  expKind: '',   // v6.1: type filter of the end dates ('' = all)
   openVeh: '', openSlot: '', openCslot: '',   // v4: the open vehicle card and folder in the case file; v5.1 customer-level folder
   gate: null,            // null | 'loading' | 'signin' | 'expired' | 'deny' | 'config' | 'gis' | 'unlock' | 'setpin' (v3.3)
   pinLeft: null, pinMsg: '',   // unlock screen: wrong attempts left / message
@@ -160,7 +165,7 @@ device.watchIdle(() => { if (S.mode === 'cloud' && device.has()) lockNow(); });
 
 function showGate(g, email = '') {
   S.gate = g; S.denied = email || S.denied;
-  closeSheet(); mount();
+  closeSheet(); mount(); drawTray();
 }
 
 async function reload(remount = false) {
@@ -172,6 +177,7 @@ async function reload(remount = false) {
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
   S.bills = null;   // v5.5 bills: loaded again when the Invoices page needs them
   S.gate = null;
+  keepPending();
   computeStatus();
   if (!cust(S.sel)) S.sel = S.customers[0]?.id || null;
   if (S.filters.customer && !cust(S.filters.customer)) S.filters.customer = '';
@@ -181,6 +187,7 @@ async function reload(remount = false) {
   if (remount) mount(); else drawAll(false);
   loadPrbDash();
   cnoNumberAll();
+  goLive(); drawTray();
 }
 
 /**
@@ -219,6 +226,210 @@ function loadPrbDash() {
     if (S.store === store && request === S.prbDashRequest) { S.prbDash = null; S.prbDashErr = true; drawDues(); drawStats(false); }
   });
 }
+
+/* ================= v6.1 saving in the background, live updates ================= */
+/**
+ * A change is on the screen at once, marked "saving…"; only the server's answer makes it "saved". If the save fails the
+ * old values come back, a card at the bottom keeps what was typed ("Try again" / "Open the form").
+ * PEND: record id -> { srv: the record as the server knows it, jobs: running saves whose values lie on top }.
+ */
+const SV = new Saver(job => { drawTray(); if (job.state === 'done') softDraw(); });
+const PEND = new Map(), REC_LIST = { customer: 'customers', vehicle: 'vehicles', file: 'files' };
+const who = () => S.mode === 'cloud' ? S.me?.email || '' : 'local';
+const sheetOpen = () => !!$('#sheet-root .overlay.in');
+function showRec(kind, id) {
+  const p = PEND.get(id); if (!p) return;
+  const list = S[REC_LIST[kind]], i = list.findIndex(x => x.id === id), rec = { ...p.srv };
+  for (const j of p.jobs) Object.assign(rec, j.patch);
+  if (p.jobs.size) rec._saving = true; else { delete rec._saving; PEND.delete(id); }
+  if (i >= 0) list[i] = rec;
+}
+/** News about a record that is being saved: remembered below the values on their way (see applyNews) */
+const holdNews = (kind, rec) => { const p = PEND.get(rec.id); if (!p) return false; p.srv = { ...p.srv, ...rec }; showRec(kind, rec.id); return true; };
+/** After the list was loaded again: running saves stay on top of the fresh records */
+function keepPending() {
+  for (const [id, p] of PEND) for (const kind of Object.keys(REC_LIST)) {
+    const rec = S[REC_LIST[kind]].find(x => x.id === id);
+    if (rec) { p.srv = rec; showRec(kind, id); }
+  }
+}
+/** One record from a server answer into the lists */
+function putRec(kind, rec) { applyNews(S, { [REC_LIST[kind]]: [rec] }, holdNews); if (kind === 'customer') sortCustomers(); }
+
+/** Draws again after a change that did not come from a click: never while a form, an open file or a text field is in use */
+let dirty = false;
+function inUse() {
+  const a = document.activeElement;
+  return sheetOpen() || viewerOpen() || !!(a?.closest('#view') && a.matches('input, textarea, select, [contenteditable]') && a.dataset.f !== 'q')
+    || (!getSelection()?.isCollapsed && !!getSelection()?.anchorNode?.parentElement?.closest('#view'));
+}
+function softDraw() {
+  if (S.gate || !S.store) return;
+  computeStatus();
+  if (!cust(S.sel)) S.sel = S.customers[0]?.id || null;
+  if (inUse()) { dirty = true; return; }
+  dirty = false;
+  drawDues(); drawStats(false); drawFilters(false); drawResults(false); syncChrome();
+}
+setInterval(() => { if (dirty && !document.hidden && !inUse()) softDraw(); }, 700);
+
+const FILE_KEYS = ['name', 'type', 'expiry', 'note', 'ptype', 'nmtype'];
+const AUTH_CODES = ['auth', 'locked', 'bad_pin', 'forbidden'];
+const errText = e => { const k = e?.key || MSG_ERR[e?.message] || ERR[e?.code] || (e?.code === 'busy' ? 'sv.busy' : ''); return k ? t(k) : e?.message || t('err.generic'); };
+const theStore = () => { if (!S.store) throw Object.assign(new Error('locked'), { code: 'locked' }); return S.store; };
+const SEND = {
+  customer: j => theStore().saveCustomer({ id: j.rid, ...(theStore().fast ? {} : { name: cust(j.rid)?.name }), ...j.patch }, { base: j.base }),
+  vehicle: j => theStore().saveVehicle({ id: j.rid, ...j.patch }, { ...j.opts, base: j.base, lite: true }),
+  file: j => theStore().updateFile({ ...S.files.find(f => f.id === j.rid), ...j.patch, id: j.rid }, { base: j.base }),
+};
+/**
+ * Saves changed fields of ONE existing record. patch = only the changed fields, was = the record as the form showed it.
+ * o = { label, opts, form (to open it again), done(answer) }
+ */
+function saveEdit(kind, id, patch, was, o = {}) {
+  return SV.add({
+    kind, rid: id, key: id, who: who(), patch, base: Object.fromEntries((kind === 'file' ? FILE_KEYS : Object.keys(patch)).map(k => [k, was?.[k] ?? ''])),   // a file is sent whole: the server keeps the fields this form did not touch
+    label: o.label || '', opts: o.opts || {}, form: o.form,
+    start(j) {
+      let p = PEND.get(id);
+      if (!p) { const rec = S[REC_LIST[kind]].find(x => x.id === id); if (!rec) return; PEND.set(id, p = { srv: rec, jobs: new Set() }); }
+      p.jobs.add(j); showRec(kind, id); softDraw();
+    },
+    run: j => SEND[kind](j),
+    done(r, j) {
+      const p = PEND.get(id);
+      if (p) { p.srv = { ...p.srv, ...r, ...(kind === 'vehicle' ? { folders: p.srv.folders } : {}), ...(kind === 'file' ? { thumb: p.srv.thumb } : {}) }; p.jobs.delete(j); showRec(kind, id); }
+      if (kind === 'customer') sortCustomers();
+      if (S.gate || who() !== j.who) return;
+      if (o.done) o.done(r); else toast(t('t.saved'));
+    },
+    fail(e, j) {
+      const p = PEND.get(id); if (p) { p.jobs.delete(j); showRec(kind, id); }
+      saveFailed(e, j);
+    },
+  });
+}
+function saveFailed(e, j) {
+  if (kindOfErr(e) === 'conflict') j.ask = 'conflict';
+  else if (e.code === 'plate_confirm') j.ask = 'plate';
+  if (AUTH_CODES.includes(e.code) || e.auth) return S.store ? handleError(e) : undefined;
+  if (['not_found', 'deleted'].includes(e.code) && S.store) reload().catch(() => { });   // the record is gone: show what is really there
+  softDraw();
+  if (j.ask && !sheetOpen()) return askJob(j);
+  toast(j.ask ? t('sv.needYou', { x: j.label }) : t('sv.failedT', { x: j.label, y: errText(e) }), 'err');
+}
+const kindOfErr = e => e?.code === 'edit_conflict' && e.fields?.length ? 'conflict' : '';
+/** A new record: nothing is on the screen before the server confirmed it, only the card "saving…" */
+function saveNew(o) { return SV.add({ who: who(), fail: saveFailed, ...o }); }
+const unsaved = () => [...SV.jobs, ...UPS].some(x => !who() || x.who === who());
+addEventListener('beforeunload', e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
+
+/** The card(s) at the bottom: running saves, failed saves, uploads */
+function drawTray() {
+  const el = $('#tray'); if (!el) return;
+  const me = who(), jobs = S.gate ? [] : SV.jobs.filter(j => j.who === me), ups = S.gate ? [] : UPS.filter(u => u.who === me);
+  el.innerHTML = jobs.map(j => j.state === 'busy'
+    ? `<div class="tr" role="status"><span class="spin sm"></span><span class="tr-t">${t('sv.saving', { x: `<bdi>${esc(j.label)}</bdi>` })}</span></div>`
+    : `<div class="tr err" role="alert">${icon('alert', 17)}<span class="tr-t"><b>${t(j.ask ? 'sv.needYou' : 'sv.failed', { x: `<bdi>${esc(j.label)}</bdi>` })}</b>${j.ask ? '' : `<small>${esc(errText(j.err))}</small>`}</span>
+      <span class="tr-b">${j.ask ? `<button class="btn primary sm" data-act="sv-ask" data-id="${j.id}">${t('sv.show')}</button>` : `<button class="btn primary sm" data-act="sv-retry" data-id="${j.id}">${t('sv.retry')}</button>${j.form ? `<button class="btn ghost sm" data-act="sv-form" data-id="${j.id}">${t('sv.form')}</button>` : ''}`}
+      <button class="icon-btn sm" data-act="sv-drop" data-id="${j.id}" aria-label="${t('sv.drop')}">${icon('x', 15)}</button></span></div>`).join('') + ups.map(upCard).join('');
+}
+async function dropJob(j) {
+  if (!j || j.state === 'busy') return;
+  if (await confirmBox(t('sv.dropQ', { x: `<b><bdi>${esc(j.label)}</bdi></b>` }), t('sv.drop'))) SV.drop(j);
+}
+/** Opens the form again with everything that was typed */
+function openJobForm(j) {
+  if (!j?.form || j.state === 'busy') return;
+  SV.drop(j); j.form();
+}
+/** The save needs an answer: somebody else changed the same field, or the server saw another plate */
+async function askJob(j) {
+  if (!j?.ask) return;
+  if (j.ask === 'plate') {
+    const e = j.err;
+    if (!await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(e.old || '')}</b>`, b: `<b dir="ltr">${esc(e.new || j.patch.plate || '')}</b>` }), t('vh.plateOk'), false)) return;
+    j.ask = ''; j.opts.confirmPlate = true; return void SV.go(j);
+  }
+  const show = (k, v) => k === 'type' ? esc(typeLabel(v)) : v ? esc(fmtVal(k, v)) : `<i>${t('sv.empty')}</i>`;
+  const lab = k => ({ type: t('fl.type'), expiry: t('fl.expiry'), ptype: t('fl.ptype'), nmtype: t('fl.nmtype') })[k] || (j.kind === 'file' && k === 'name' ? t('u.fileName') : fieldLabel(k));
+  CFL = j;
+  sheet({ title: t('sv.confT'), sub: `<bdi>${esc(j.label)}</bdi>`, cls: 'wide', body: `<p class="note warn">${icon('alert', 15)}<span>${t('sv.confTip', { x: `<bdi>${esc(j.err.by || t('sv.someone'))}</bdi>` })}</span></p>
+    <form id="cflForm">${j.err.fields.map(f => `<fieldset class="fgroup cfl"><legend>${esc(lab(f.k))}</legend>
+      <label class="cfl-o"><input type="radio" name="${esc(f.k)}" value="now" checked><span><small>${t('sv.now')}</small><b><bdi>${show(f.k, f.now)}</bdi></b></span></label>
+      <label class="cfl-o"><input type="radio" name="${esc(f.k)}" value="mine"><span><small>${t('sv.mine')}</small><b><bdi>${show(f.k, f.mine)}</bdi></b></span></label></fieldset>`).join('')}</form>`,
+    foot: `<span class="sp"></span><button class="btn ghost" data-act="close-sheet">${t('sv.later')}</button><button class="btn primary" data-act="sv-pick">${t('btn.save')}</button>` });
+  sheetClose = () => { CFL = null; };
+}
+let CFL = null;
+function pickConflict() {
+  const j = CFL, form = $('#cflForm'); if (!j || !form) return;
+  for (const f of j.err.fields) {
+    if (form.elements[f.k].value === 'mine') j.base[f.k] = f.now; else { delete j.patch[f.k]; delete j.base[f.k]; }
+  }
+  // the other person's values are the ones to show from now on
+  const p = S[REC_LIST[j.kind]].find(x => x.id === j.rid);
+  if (p) putRec(j.kind, { id: j.rid, ...Object.fromEntries(j.err.fields.map(f => [f.k, f.now])) });
+  j.ask = ''; closeSheet();
+  if (Object.keys(j.patch).length) return void SV.go(j);
+  SV.drop(j); softDraw(); toast(t('sv.keptOther'));
+}
+/** Runs a save that has its own code path, then fetches only what it changed (no full reload) */
+async function thenNews(fn) {
+  const st = S.store, from = st.revs?.n;
+  const out = await fn();
+  if (S.store !== st) return out;
+  const news = st.fast && st.sync && from != null ? await st.sync(from).catch(() => null) : null;
+  if (!news || news.full) await reload().catch(() => { });
+  else { onNews(news); }
+  return out;
+}
+
+/* ---- live updates: what other people saved ---- */
+let live = null, lastFull = 0;
+function onNews(n) {
+  const st = S.store; if (!st || S.gate) return;
+  if (n.role && n.role !== S.role) return accessChanged();
+  if (n.full) return void reload().catch(e => console.warn('live reload', e?.code || e));
+  const kinds = new Set(n.kinds || []);
+  if (applyNews(S, n, holdNews)) { sortCustomers(); sortFiles(); softDraw(); }
+  if (n.rev > st.revs.n) st.revs.reset(n.rev);
+  if (kinds.has('prb')) { if (S.view === 'prb' && P.data && !sheetOpen()) loadPrb(); else loadPrbDash(); }
+  if (kinds.has('bill')) { if (S.view === 'inv' && !sheetOpen()) loadBills(true); else S.bills = null; }
+  if (kinds.has('avatar')) loadAvatars();
+  if (kinds.has('settings')) st.getSettings().then(c => { S.company = c; }).catch(() => { });
+  if (kinds.has('access') && isStaff()) st.refreshMe().then(me => { S.me = me; return reload(); }).catch(() => { });
+  for (const k of kinds) onKind.get(k)?.(n);
+}
+/** The owner changed this person's role: start again with the new rights (after open forms are finished) */
+function accessChanged() {
+  if (sheetOpen() || unsaved()) return;   // asked again by the next check
+  toast(t('lv.role')); enterCloud();
+}
+function goLive() {
+  lastFull = Date.now();
+  live ||= startLive({
+    who: () => S.mode === 'cloud' && !S.gate && S.store?.fast && S.me ? S.me.email + '|' + S.role : '',
+    rev: () => S.store?.revs?.n ?? 0,
+    ask: async () => {
+      // changes made directly in Google Drive have no change number: the whole list again every 30 minutes
+      if (Date.now() - lastFull > 30 * 60000 && !unsaved()) { await reload(); return null; }
+      return S.store.sync(S.store.revs.n);
+    },
+    news: onNews,
+    error: e => {
+      if (AUTH_CODES.includes(e?.code) || e?.auth) handleError(e);
+      return false;
+    },
+  });
+  // Drive's search can be some seconds late right after a change: the newest records are read once more, one by one
+  const st = S.store;
+  if (st?.fast && st.soon != null) setTimeout(() => { if (S.store === st && !S.gate) st.sync(st.soon, true).then(n => { if (n && !n.full) onNews({ ...n, rev: 0 }); }).catch(() => { }); }, 4000);
+}
+const sortFiles = () => {
+  S.files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  S.invoices.sort((a, b) => String(b.no).localeCompare(String(a.no)));
+};
 
 function applyRole() {
   document.body.classList.toggle('ro', !canEdit());
@@ -286,6 +497,16 @@ const stPill = st => `<em class="pill st ${ST_CLS[st]}">${t('st.' + st)}</em>`;
 const invPill = s => `<em class="pill st ${INV_CLS[s] || ''}">${t('is.' + s)}</em>`;
 
 /* ================= filters ================= */
+/** v6.1 plate search: the text names plates -> { k, ids: Set of matching vehicle ids }, else null (name search as before) */
+let pfMemo = null;   // one drawing asks many times: remembered until the current task ends
+function plateFind(q) {
+  if (pfMemo?.q === q) return pfMemo.r;
+  if (!pfMemo) queueMicrotask(() => { pfMemo = null; });
+  const hits = q ? plateHits(q, S.customers, S.vehicles) : [];
+  const r = hits.length ? { k: plateQuery(q), hits, ids: new Set(hits.map(h => h.v.id)) } : null;
+  pfMemo = { q, r };
+  return r;
+}
 const FKEYS = { dash: ['customer', 'status', 'q'], customers: ['customer', 'status', 'q'], files: ['customer', 'type', 'period', 'q'], exp: ['customer', 'q'], inv: ['customer', 'inv', 'q'] };
 function matchFile(f, { skipCustomer = false, skipType = false } = {}) {
   const F = S.filters;
@@ -293,6 +514,8 @@ function matchFile(f, { skipCustomer = false, skipType = false } = {}) {
   if (!skipType && F.type && f.type !== F.type) return false;
   if (F.period && Date.now() - new Date(f.createdAt) > F.period * 864e5) return false;
   if (F.q) {
+    const pf = plateFind(F.q);
+    if (pf) return pf.ids.has(f.vehicleId) || (!f.vehicleId && plateHas(plateFromName(f.name), pf.k));
     const c = cust(f.customerId) || {};
     if (!norm(`${f.name} ${f.note || ''} ${c.name || ''} ${c.plate || ''} ${c.phone || ''} ${c.car || ''}`).includes(norm(F.q))) return false;
   }
@@ -333,6 +556,7 @@ const VIEWS = {
   // v5.1 dashboard (design-ref/1-dashboard-desktop.png): greeting, three chart cards, the customers panel
   dash: () => `<section class="title-row hello" id="hello"></section>
     <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
+    <section class="xbox" id="expbox" data-glass="3"></section>
     <section class="panel" id="panel" data-glass="3"></section>`,
   quotes: () => `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,
   dues: () => `${titleRow('pd')}<section id="duespage"></section>`,
@@ -740,7 +964,8 @@ function staffSeen() {
   $('#hello .staff-new')?.remove();
 }
 const prbRowsNow = () => S.prbDash && S.prbDashStore === S.store ? S.prbDash.rows || [] : [];
-const expNow = () => expiringAll({ renew: S.renew, files: S.files, prbRows: prbRowsNow(), today: isoToday() });
+const allVeh = () => S.customers.flatMap(vehOf);
+const expNow = () => expiringAll({ renew: S.renew, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), today: isoToday() });
 const KIND_LABEL = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
 const kindChip = k => `<em class="kchip k-${k}" ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</em>`;
 function drawCharts() {
@@ -777,6 +1002,7 @@ function drawCharts() {
     <div class="stack" aria-hidden="true">${seg('motor')}${seg('nonmotor')}${seg('prb')}${ex.soon.length ? '' : '<i class="k-none" style="flex:1"></i>'}</div>
     <ul class="legend">${['motor', 'nonmotor', 'prb'].map(k => `<li><i class="k-${k}"></i><span ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</span><b>${num(ex.counts[k])}</b></li>`).join('')}</ul>
   </article>`;
+  drawExpBox(ex);
   const dots = $('#chartDots');
   if (dots) dots.innerHTML = [0, 1, 2].map(i => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('');
   el.onscroll = () => {   // phone carousel: the dot of the card in view
@@ -785,6 +1011,42 @@ function drawCharts() {
   };
 }
 const drawDues = drawCharts;
+/* ---------- v6.1 end dates of Motor, Non-Motor and พ.ร.บ. together (home + Renewals page) ---------- */
+const kindOfRow = x => `${kindChip(x.kind)}${x.nm && x.nm !== 'other' ? ` <span>${esc(t('nm.' + x.nm))}</span>` : ''}`;
+/** All / Motor / Non-Motor / พ.ร.บ. with the number of rows of each */
+const kindTabs = rows => `<div class="mchips xk" role="group" aria-label="${esc(t('fl.ptype'))}">${['', 'motor', 'nonmotor', 'prb'].map(k => {
+  const n = k ? rows.filter(x => x.kind === k).length : rows.length;
+  return `<button type="button" class="${S.expKind === k ? 'on' : ''}" data-act="exp-kind" data-k="${k}" aria-pressed="${S.expKind === k}" ${k === 'prb' ? 'lang="th"' : ''}>${k ? KIND_LABEL[k] : t('ex.all')} ${num(n)}</button>`; }).join('')}</div>`;
+const insuredOf = id => S.prbDash?.insured?.find(i => i.id === id);
+/** One row: type, plate, customer, end date, days left; it opens that vehicle (a พ.ร.บ. without a vehicle: its insured) */
+function expRow(x, i = 0) {
+  const c = x.cid ? cust(x.cid) : null, v = x.vid ? vehById(x.vid) : null, d = x.d;
+  const name = c?.name || insuredOf(x.insuredId)?.name || x.row?.insuredName || '—', plate = v?.plate || x.row?.plate || '';
+  const act = c ? `data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}` : `data-act="dues-prb" data-id="${esc(x.insuredId || '')}"`;
+  return `<div class="erow frost" style="--i:${Math.min(i, 14)}">${c ? avaHtml(c) : `<span class="ft">${icon('shield', 20)}</span>`}
+    <button class="emain" ${act}><b>${plate ? `<bdi dir="ltr">${esc(plate)}</bdi> · ` : ''}${esc(name)}</b><small>${kindOfRow(x)} ${esc([x.insurer, x.no].filter(Boolean).join(' · '))}</small></button>
+    <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(x.exp)}</b></span>
+    <em class="pill st ${d < 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
+    ${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
+    <button class="icon-btn" ${act} title="${t('a.open')}" aria-label="${t('a.open')}">${icon('chev', 17)}</button></div>`;
+}
+const checkNow = () => datesToCheck({ vehicles: allVeh(), files: S.files, prbRows: prbRowsNow() });
+/** "To check": old records with missing or mixed dates; opening the vehicle is all it does, nothing is changed */
+function checkBox(open = false) {
+  const list = checkNow(); if (!list.length) return '';
+  const byV = new Map(); for (const x of list) byV.set(x.vid, [...(byV.get(x.vid) || []), x]);
+  return `<details class="xcheck" ${open ? 'open' : ''}><summary>${icon('alert', 16)}<b>${t('ex.check')}</b> <em class="cnt">${num(byV.size)}</em><small>${t('ex.checkSub')}</small></summary>
+    <div class="dues-list">${[...byV].map(([vid, a]) => { const v = vehById(vid), c = cust(a[0].cid); return `<div class="dues-row"><button class="dues-row-main" data-act="open-customer" data-id="${esc(a[0].cid)}" data-veh="${esc(vid)}"><b><bdi dir="ltr">${esc(v?.plate || '—')}</bdi> · ${esc(c?.name || '')}</b>${a.map(x => `<small>${t('ex.why.' + x.why)}</small>`).join('')}</button></div>`; }).join('')}</div></details>`;
+}
+const HOME_EXP = () => narrow() ? 4 : 8;
+function drawExpBox(ex = expNow()) {
+  const el = $('#expbox'); if (!el) return;
+  const all = ex.rows, rows = all.filter(x => !S.expKind || x.kind === S.expKind), near = rows.filter(x => x.d >= -30), list = (near.length ? near : rows).slice(0, HOME_EXP());
+  el.hidden = !all.length && !checkNow().length;
+  el.innerHTML = el.hidden ? '' : `<header class="xbox-h"><h2>${t('ex.box')}</h2>${kindTabs(all)}</header>
+    <div class="explist">${list.map(expRow).join('') || `<p class="none">${t('ex.none')}</p>`}</div>
+    <footer class="xbox-f">${rows.length > list.length ? `<button type="button" class="btn ghost sm" data-act="go" data-view="exp">${icon('clock', 15)}<span>${t('ex.allRows', { n: rows.length })}</span></button>` : ''}</footer>${checkBox()}`;
+}
 /** Payments due page (from the chart): overdue, the next 7 days, later */
 function drawDuesPage() {
   const el = $('#duespage'); if (!el) return;
@@ -814,8 +1076,9 @@ async function duesPaid(el) {
   el.disabled = true;
   try {
     const real = await realVehicle(v, v.customerId);
-    await S.store.saveVehicle({ id: real.id, paid: '1', paidDate: isoToday() });
-    closeSheet(); await reload();
+    if (v.legacy) putRec('vehicle', real);
+    closeSheet();
+    saveEdit('vehicle', real.id, { paid: '1', paidDate: isoToday() }, real, { label: v.plate });
   } finally { el.disabled = false; }
 }
 
@@ -910,14 +1173,19 @@ function drawPanel(anim) {
   }
   // v5.1 (design-ref/1-dashboard-desktop.png): header with count, search, All / Expiring / Expired, round +; rows numbered
   const F = S.filters, q = F.q.trim(), st = F.status === 'soon' || F.status === 'expired' ? F.status : '';
-  const found = S.customers.filter(c => !q || custMatch(c, q) || S.files.some(f => f.customerId === c.id && matchFile(f, { skipCustomer: true, skipType: true })));
-  const cnt = { '': found.length, soon: found.filter(c => S.exp[c.id]?.st === 'soon').length, expired: found.filter(c => S.exp[c.id]?.st === 'expired').length };
-  const list = found.filter(c => !st || S.exp[c.id]?.st === st);
+  // v6.1: a plate search lists only the matching vehicles (with their customer), never the customer's other vehicles
+  const pf = plateFind(q), hitC = pf && new Set(pf.hits.map(h => h.c.id));
+  const vst = v => S.vexp[v.id]?.st;
+  const found = pf ? S.customers.filter(c => hitC.has(c.id)) : S.customers.filter(c => !q || custMatch(c, q) || S.files.some(f => f.customerId === c.id && matchFile(f, { skipCustomer: true, skipType: true })));
+  const cnt = pf ? { '': pf.hits.length, soon: pf.hits.filter(h => vst(h.v) === 'soon').length, expired: pf.hits.filter(h => vst(h.v) === 'expired').length }
+    : { '': found.length, soon: found.filter(c => S.exp[c.id]?.st === 'soon').length, expired: found.filter(c => S.exp[c.id]?.st === 'expired').length };
+  const pfHits = pf ? pf.hits.filter(h => !st || vst(h.v) === st) : [];
+  const list = pf ? found.filter(c => pfHits.some(h => h.c.id === c.id)) : found.filter(c => !st || S.exp[c.id]?.st === st);
   if (list.length && !list.some(c => c.id === S.sel)) S.sel = list[0].id;
   const c = list.length ? cust(S.sel) : null;
   const mine = c ? S.files.filter(f => f.customerId === c.id) : [];
   // v4 search: one row per vehicle ("customer · plate · July 2026")
-  const hits = q ? searchVehicles(q, list, S.vehicles) : [];
+  const hits = pf ? list.flatMap(c => pfHits.filter(h => h.c.id === c.id)) : q ? searchVehicles(q, list, S.vehicles) : [];
   const hitIds = new Set(hits.map(h => h.c.id));
   const rowsHtml = (q && hits.length ? [...hits.map(h => ({ x: h.c, v: h.v })), ...list.filter(x => !hitIds.has(x.id)).map(x => ({ x }))] : list.map(x => ({ x }))).map(({ x, v }, i) => {
     const m = v ? S.vexp[v.id] || { st: 'none' } : S.exp[x.id] || { st: 'none' };
@@ -956,6 +1224,16 @@ function slotBtn(v, s, files, open) {
 }
 /** v5.1.3: the long / rare vehicle fields stay in the "Details" expander; the key ones are shown by vehKey. */
 const VEH_MORE = ['vin', 'engineNo', 'year', 'color', 'body', 'province', 'contractDate'];
+/** v6.1: the พ.ร.บ. and Non-Motor policies of a vehicle, each with its own number and dates */
+function otherPolicies(v) {
+  const list = policiesOf(v).filter(p => p.kind !== 'motor' && !p.old), today = isoToday();
+  const row = list.some(p => p.kind === 'prb') ? null : prbLinks(prbRowsNow(), allVeh()).get(v.id);
+  if (row) list.unshift({ kind: 'prb', nm: '', no: row.policyNo || row.prbNo || '', insurer: row.insurer || '', start: parseDate(row.start) || '', end: parseDate(row.end) || '', premium: '', section: true });
+  return list.map(p => { const st = stOfDays(daysTo(p.end, today));
+    return `<div class="vk wide"><dt>${p.kind === 'prb' ? '<span lang="th">พ.ร.บ.</span>' : `${KIND_LABEL.nonmotor} · ${esc(t('nm.' + p.nm))}`}${p.section ? ` <small>${t('vh.fromSection')}</small>` : ''}</dt><dd>
+      ${[p.insurer, p.no].some(Boolean) ? `<span class="vk-sub">${[esc(p.insurer), p.no ? `<bdi dir="ltr">${esc(p.no)}</bdi>` : ''].filter(Boolean).join(' · ')}</span>` : ''}
+      <span class="vk-period"><bdi>${p.start ? fmtDay(p.start) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${p.end ? fmtDay(p.end) : '…'}</bdi>${p.end ? secPill(st) : ''}</span></dd></div>`; }).join('');
+}
 /** v5.1.3 key info at the top of an open vehicle card: vehicle, insurer, policy no., class, premium, period + status. */
 function vehKey(v, pill) {
   const cell = (label, val, cls = '') => val ? `<div class="vk ${cls}"><dt>${label}</dt><dd>${val}</dd></div>` : '';
@@ -963,7 +1241,7 @@ function vehKey(v, pill) {
   const period = v.policyStart || v.policyExpiry
     ? `<span class="vk-period"><bdi>${v.policyStart ? fmtDay(v.policyStart) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${v.policyExpiry ? fmtDay(v.policyExpiry) : '…'}</bdi>${pill}</span>` : '';
   const cells = cell(t('vh.car'), esc(car)) + cell(t('cf.insurer'), esc(v.insurer || '')) + cell(t('cf.policyNo'), v.policyNo ? `<bdi dir="ltr">${esc(v.policyNo)}</bdi>` : '')
-    + cell(t('cf.policyType'), esc(v.policyType || '')) + cell(t('cf.premium'), v.premium ? baht(+v.premium) : '') + cell(t('vh.period'), period, 'wide');
+    + cell(t('cf.policyType'), esc(v.policyType || '')) + cell(t('cf.premium'), v.premium ? baht(+v.premium) : '') + cell(t('vh.period'), period, 'wide') + otherPolicies(v);
   return cells ? `<dl class="vkey">${cells}</dl>` : `<p class="vkey none">${t('g.notFilled')}</p>`;
 }
 /** A vehicle (one plate in one month) inside the case file (v5.1: design-ref/1-dashboard-desktop.png): plate + type
@@ -975,7 +1253,8 @@ function vehicleCard(c, v, mine, i) {
   const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
   const what = [[v.brand, v.model].filter(Boolean).join(' '), v.insurer, v.policyExpiry ? t('vh.until', { d: fmtDay(v.policyExpiry) }) : ''].filter(Boolean).join(' · ');
   const has = s => files.some(f => f.vslot === s);
-  const kinds = [has('1') || v.policyNo ? 'motor' : '', has('2') ? 'nonmotor' : '', has('3') ? 'prb' : ''].filter(Boolean);
+  const pk = new Set(policiesOf(v).map(p => p.kind));
+  const kinds = [has('1') || v.policyNo ? 'motor' : '', has('2') || pk.has('nonmotor') ? 'nonmotor' : '', has('3') || pk.has('prb') ? 'prb' : ''].filter(Boolean);
   let body = '';
   if (open) {
     const slot = FILE_SLOTS.includes(S.openSlot) ? S.openSlot : '';
@@ -999,7 +1278,7 @@ function vehicleCard(c, v, mine, i) {
     <button class="vcard-h" data-act="veh-open" data-id="${esc(v.id)}" aria-expanded="${open}">
       <span class="fico vtype" title="${esc(t('vc.t.' + look.guessType(v)))}">${icon(look.guessType(v), 20)}</span>
       <span class="cmain"><span class="vplate"><b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b>${kinds.map(kindChip).join('')}</span><small>${esc(what) || t('g.notFilled')}</small></span>
-      ${pill}${icon('chev', 18)}</button>${body}</article>`;
+      ${v._saving ? `<em class="sv-mini"><span class="spin sm"></span>${t('sv.mini')}</em>` : ''}${pill}${icon('chev', 18)}</button>${body}</article>`;
 }
 /**
  * v5.1.3 smooth open / close of vehicle cards without re-rendering the case file: the closing card's body shrinks
@@ -1134,7 +1413,9 @@ function caseFile(c, mine) {
   if (S.folderTab && !(S.folderTab === 'old' ? oldFiles.length : months.includes(S.folderTab.slice(2)))) S.folderTab = '';
   const tab = S.folderTab;
   // v5.1: one list of vehicle cards (no month headings); the months are filter chips
-  const vlist = tab === 'old' ? [] : all.filter(v => !tab || tab === 'm:' + v.ym);
+  // v6.1: during a plate search only the matching vehicles; one button shows the others
+  const pf = hasPanel() && !S.allVeh ? plateFind(S.filters.q.trim()) : null, only = pf && all.some(v => pf.ids.has(v.id)) && !all.every(v => pf.ids.has(v.id)) ? pf.ids : null;
+  const vlist = tab === 'old' ? [] : all.filter(v => (!tab || tab === 'm:' + v.ym) && (!only || only.has(v.id)));
   // v5.1.3: every vehicle card starts closed; one opens only when tapped or when a link / search / upload names it.
   // An open vehicle hidden by the month filter is closed, so it can never stay the (invisible) upload target.
   if (S.openVeh && !vlist.some(v => v.id === S.openVeh)) { S.openVeh = ''; S.openSlot = ''; }
@@ -1180,7 +1461,8 @@ function caseFile(c, mine) {
           <button class="icon-btn sm" data-act="veh-add" data-id="${esc(c.id)}" data-need="edit" title="${t('vh.add')}" aria-label="${t('vh.add')}">${icon('plus', 16)}</button></div>
         ${all.length ? '' : `<p class="dnote">${icon('info', 15)}<span>${t('vh.none')}</span></p>`}
         <div class="vcards">${vlist.map((v, i) => vehicleCard(c, v, mine, i)).join('')}</div>
-        ${!tab || tab === 'old' ? oldHtml : ''}
+        ${only ? `<button class="btn ghost sm veh-all" data-act="veh-all">${icon('car', 15)}<span>${t('vh.showAll', { n: all.length })}</span></button>` : ''}
+        ${(!tab && !only) || tab === 'old' ? oldHtml : ''}
         <section class="dsec">
           <header class="dsec-h"><span class="fico">${icon('invoice', 16)}</span><div><b>${t('inv.title')}</b></div><em class="cnt">${num(invs.length)}</em>
             ${!['nonmotor', 'prb'].includes(S.view) ? `<button class="icon-btn glassy sm" data-act="new-invoice" data-id="${esc(c.id)}" data-need="edit" title="${t('inv.create')}">${icon('plus', 16)}</button>` : ''}</header>
@@ -1203,36 +1485,27 @@ function drawGrid() {
 function drawExp() {
   const el = $('#explist'); if (!el) return;
   const F = S.filters, q = F.q.trim();
+  const pf = plateFind(q), pk = plateQuery(q);
   // a search that names vehicles (plate, chassis, month) shows only those; a customer name shows all of their vehicles
   const hit = x => {
     if (!q) return true;
+    if (pf) return !!x.v && pf.ids.has(x.v.id);
     const vs = searchVehicles(q, [x.c], S.vehicles);
     return x.v && vs.length ? vs.some(h => h.v.id === x.v.id) || vs.every(h => h.c.id === x.c.id) && vs.length === vehOf(x.c).length : custMatch(x.c, q);
   };
-  // v5.1: all types together (Motor + Non-Motor + พ.ร.บ.), from 30 days before the expiry; grouped expired / 7 / 30 days
-  const ins = id => S.prbDash?.insured?.find(i => i.id === id);
-  const rows = expNow().rows.filter(x => x.d <= 30).map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
-    if (x.kind === 'prb') { if (F.customer) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
-    return x.c && (!F.customer || x.c.id === F.customer) && (x.kind === 'motor' ? hit(x) : !q || custMatch(x.c, q));
+  // v6.1: the end dates of all three types, nearest first; grouped expired / 7 / 30 days / later
+  const ins = insuredOf;
+  const found = expNow().rows.map(x => ({ ...x, c: x.cid ? cust(x.cid) : null, v: x.vid ? vehById(x.vid) : null })).filter(x => {
+    if (x.kind === 'prb' && !x.c) { if (F.customer) return false; if (pk && plateHas(plateOnly(x.row.plate, x.row.province), pk)) return true; if (pf) return false; const n = norm(`${ins(x.insuredId)?.name || x.row.insuredName || ''} ${x.row.plate || ''} ${x.row.vin || ''}`); return !q || n.includes(norm(q)); }
+    return x.c && (!F.customer || x.c.id === F.customer) && (x.v || x.kind === 'motor' || pf ? hit(x) : !q || custMatch(x.c, q));
   });
-  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7]];
+  const rows = found.filter(x => !S.expKind || x.kind === S.expKind);
+  const groups = [['expired', x => x.d < 0], ['d7', x => x.d >= 0 && x.d <= 7], ['d30', x => x.d > 7 && x.d <= 30], ['later', x => x.d > 30]];
   let i = 0;
-  const one = x => {
-    const { c, v, exp, d } = x;
-    if (x.kind === 'prb') return `<div class="erow frost" style="--i:${Math.min(i++, 14)}"><span class="ft">${icon('shield', 20)}</span>
-      <button class="emain" data-act="dues-prb" data-id="${esc(x.insuredId)}"><b>${esc(ins(x.insuredId)?.name || x.row.insuredName || '—')}${x.row.plate ? ` · <bdi dir="ltr">${esc(x.row.plate)}</bdi>` : ''}</b><small>${kindChip('prb')} ${esc(x.row.prbNo || x.row.policyNo || '')}</small></button>
-      <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span><em class="pill st ${d < 0 ? 'bad' : 'warn'}">${daysText(d)}</em></div>`;
-    return `<div class="erow frost" style="--i:${Math.min(i++, 14)}">${avaHtml(c)}
-      <button class="emain" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''}><b>${esc(c.name)}${v?.plate ? ` · <bdi dir="ltr">${esc(v.plate)}</bdi>` : ''}</b><small>${kindChip(x.kind)} ${esc([v?.insurer, v?.policyNo].filter(Boolean).join(' · ') || c.phone || '')}</small></button>
-      <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(exp)}</b></span>
-      <em class="pill st ${d < 0 ? 'bad' : 'warn'}">${daysText(d)}</em>
-      ${c.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
-      <button class="icon-btn" data-act="open-customer" data-id="${esc(c.id)}" ${v ? `data-veh="${esc(v.id)}"` : ''} title="${t('a.open')}">${icon('chev', 17)}</button></div>`;
-  };
-  el.innerHTML = rows.length ? groups.map(([k, fn]) => {
+  el.innerHTML = kindTabs(found) + checkBox() + (rows.length ? groups.map(([k, fn]) => {
     const g = rows.filter(fn); if (!g.length) return '';
-    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(one).join('')}`;
-  }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.empty')}</h3><p>${t('ex.emptyText')}</p></div>`;
+    return `<h2 class="egroup g-${k}">${t('ex.' + k)}<span>${num(g.length)}</span></h2>${g.map(x => expRow(x, i++)).join('')}`;
+  }).join('') : `<div class="empty"><div class="gate-ico">${icon('clock', 34)}</div><h3>${t('ex.none')}</h3><p>${t('ex.emptyText')}</p></div>`);
 }
 
 /* ================= v5.2 section pages: Motor, Non-Motor, พ.ร.บ. (design-ref/4-motor-desktop.png) ================= */
@@ -1257,6 +1530,22 @@ function prbData() {
 /** People of a section page with their policies and statuses; q = search text */
 function secPeople(kind, q = '') {
   q = q.trim(); const nq = norm(q), today = isoToday();
+  // v6.1 plate search: only the policies of the matching vehicles, not all policies of their customer
+  const k = plateQuery(q), pf = plateFind(q), rowHit = r => plateHas(plateOnly(r.plate, r.province), k);
+  if (kind === 'prb' && k && (pf || (prbData()?.rows || []).some(rowHit))) {
+    return secPeople('prb').map(x => {
+      const e = { ...x.e, rows: x.e.rows.filter(rowHit), files: x.e.files.filter(f => pf?.ids.has(f.vehicleId)) };
+      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      return { ...x, e, n: sts.length, sts, st: worstSt(sts) };
+    }).filter(x => x.n);
+  }
+  if (kind !== 'prb' && pf) {
+    return secPeople(kind).map(x => {
+      const pol = x.pol.filter(p => pf.ids.has(kind === 'motor' ? p.v?.id : p.vid));
+      const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+      return { ...x, pol, n: pol.length, sts, st: worstSt(sts) };
+    }).filter(x => x.n);
+  }
   if (kind === 'prb') {
     return prbPeople(S.customers, S.files, prbData()).map(e => {
       const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
@@ -1546,7 +1835,8 @@ function openCustomer(id, vid = '') {
   const st = S.exp[id]?.st;
   if (S.filters.status && S.filters.status !== st) S.filters.status = '';
   if (S.filters.customer && S.filters.customer !== id) S.filters.customer = '';
-  if (S.filters.q && !custMatch(cust(id) || {}, S.filters.q.trim())) S.filters.q = '';
+  const pf = plateFind(S.filters.q.trim());   // v6.1: opened from elsewhere = never hidden by an old plate search
+  if (S.filters.q && (pf ? !(vid ? pf.ids.has(vid) : pf.hits.some(h => h.c.id === id)) : !custMatch(cust(id) || {}, S.filters.q.trim()))) S.filters.q = '';
   mount();
   requestAnimationFrame(() => (vid && $(`.vcard[data-veh="${CSS.escape(vid)}"]`) || $(narrow() ? '#panel' : '#detail'))?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }
@@ -1665,7 +1955,7 @@ const fieldset = (legend, keys, v, opts = {}) => `<fieldset class="fgroup"><lege
 
 let CF = null;   // customer form state
 function customerSheet(c = {}) {
-  CF = { id: c.id || '', v: { ...c } };
+  CF = { id: c.id || '', v: { ...c }, was: { ...c } };
   drawCustomerSheet();
 }
 /** v4: the customer form has only the customer's own details; vehicles and policies are on the vehicles. */
@@ -1715,29 +2005,46 @@ async function saveCustomerForm(form) {
   // only the fields the form shows are sent; the backend merges them into the saved details (old vehicle fields stay)
   const payload = { id: CF.id || undefined, name: v.name };
   for (const k of CUSTOMER_FORM_KEYS) if (k in v && !(CF.id && staffHidden(k))) payload[k] = v[k];
-  const isNew = !CF.id;
-  const c = await S.store.saveCustomer(payload);
-  CF = null; closeSheet(); await reload();
-  toast(t(isNew ? 't.customerAdded' : 't.customerUpdated'));
-  openCustomer(c.id);
-  if (isNew && canEdit()) vehicleSheet(c.id);   // the first vehicle right away
+  const form0 = CF, id = CF.id, was = CF.was || {};
+  const again = () => { CF = form0; drawCustomerSheet(); };
+  CF = null; closeSheet();
+  if (id) {
+    const patch = {};
+    for (const k of ['name', ...CUSTOMER_FORM_KEYS]) if (k in payload && (payload[k] || '') !== (was[k] || '')) patch[k] = payload[k];
+    if (Object.keys(patch).length) saveEdit('customer', id, patch, was, { label: v.name, form: again, done: () => toast(t('t.customerUpdated')) });
+    else toast(t('sv.same'));
+    return openCustomer(id);
+  }
+  // v6.1 a new customer: the form for the first vehicle opens at once; its save waits until the customer is saved
+  const sel = S.sel, uid = newUid();
+  const job = saveNew({ label: v.name, form: again,
+    run: j => theStore().saveCustomer(payload, { uid, retry: j.tries > 1 }),
+    done: c => {
+      putRec('customer', c);
+      if (VF?.cjob === job) { VF.cid = c.id; VF.cjob = null; }
+      if (S.gate) return;
+      toast(t('t.customerAdded'));
+      if (S.sel === sel) { S.sel = c.id; if (!sheetOpen()) openCustomer(c.id); }
+    } });
+  if (canEdit()) vehicleSheet('', null, job);
 }
 
 /* ---------- vehicle form (v4): add / edit / remove ---------- */
 let VF = null;
 /** v = a vehicle record, a legacy vehicle ("L:…": saving makes a real record, the customer details stay) or nothing (new) */
-function vehicleSheet(cid, v = null) {
-  VF = { cid, id: v && !v.legacy ? v.id : '', legacy: !!v?.legacy, v: { ...(v || {}) } };
+function vehicleSheet(cid, v = null, cjob = null) {
+  VF = { cid, cjob, id: v && !v.legacy ? v.id : '', legacy: !!v?.legacy, v: { ...(v || {}) }, was: { ...(v || {}) } };
   drawVehicleSheet();
 }
 function drawVehicleSheet(errors = {}) {
   const v = VF.v, c = cust(VF.cid);
   const ym = VF.id ? v.ym : v.ym || ymForVehicle(v, todayIso());
-  sheet({ title: t(VF.id ? 'vh.edit' : 'vh.new'), sub: esc(c?.name || ''), cls: 'wide',
+  sheet({ title: t(VF.id ? 'vh.edit' : 'vh.new'), sub: esc(c?.name || VF.cjob?.label || ''), cls: 'wide',
     body: `<form class="form" data-form="vehicle" id="vform" novalidate>
       ${VF.legacy ? `<p class="note">${icon('info', 15)}<span>${t('vh.legacyEdit')}</span></p>` : ''}
-      ${fieldset(t('g.vehicle'), VGROUPS.vehicle, v, { errors, plateReq: true })}
-      ${fieldset(t('g.policy'), VGROUPS.policy, v, { errors })}
+      ${fieldset(t('g.vehicle'), VGROUPS.vehicle, v, { errors, plateReq: true, notes: Object.fromEntries(BASICS.filter(k => basicFrom(v, k)).map(k => [k, 'vh.from.' + basicFrom(v, k)])) })}
+      ${fieldset(t('g.motor'), VGROUPS.policy, v, { errors })}
+      ${policyFields(v, errors)}
       <fieldset class="fgroup"><legend>${t('pay.payment')}</legend><div class="fgrid">${['payDays', 'paid', 'paidDate'].map(k => fieldInput(k, v[k], { err: errors[k] })).join('')}</div><p class="muted" id="payDueHint" aria-live="polite"></p></fieldset>
       <fieldset class="fgroup"><legend>${t('vh.month')}</legend>
         ${VF.id ? `<p class="sh-text"><b>${iso(ymFolder(v.ym))}</b></p><p class="muted">${t('vh.monthFixed')}</p>`
@@ -1768,6 +2075,13 @@ function drawVehicleSheet(errors = {}) {
   $('#payDueHint').textContent = t('pay.dueHint', { date: payDue(v).due ? fmtDay(payDue(v).due) : '—' });
   if (!VF.id) setTimeout(() => $('#vform input[name=plate]')?.focus(), 350);
 }
+/** v6.1: own dates of the พ.ร.บ. and of each kind of Non-Motor policy (a kind is folded until it has data) */
+function policyFields(v, errors) {
+  const grid = keys => `<div class="fgrid">${keys.map(k => fieldInput(k, v[k], { err: errors[k] })).join('')}</div>`;
+  const kinds = NM_KINDS.map(nm => { const K = Object.values(polKeys('nonmotor', nm)), on = K.some(k => v[k] || errors[k]); return { nm, K, on }; });
+  return `<fieldset class="fgroup"><legend lang="th">พ.ร.บ.</legend>${grid(Object.values(polKeys('prb')))}</fieldset>
+    <fieldset class="fgroup"><legend>${KIND_LABEL.nonmotor}</legend>${kinds.map(x => `<details class="nmf" ${x.on ? 'open' : ''}><summary>${icon(NM_ICON[x.nm], 16)}<span>${esc(t('nm.' + x.nm))}</span></summary>${grid(x.K)}</details>`).join('')}</fieldset>`;
+}
 async function saveVehicleForm(form) {
   const v = tidy({ ...VF.v, ...readForm(form, VFIELDS) });
   v.paid = form.elements.paid.checked ? '1' : '';
@@ -1779,47 +2093,61 @@ async function saveVehicleForm(form) {
   if (v.paidDate && !errors.paidDate) v.paidDate = parseDate(v.paidDate);
   if (!v.plate) errors.plate = 'vh.needPlate';
   if (v.policyStart && v.policyExpiry && v.policyExpiry <= v.policyStart) errors.policyExpiry = 'v.order';
+  for (const K of [polKeys('prb'), ...NM_KINDS.map(k => polKeys('nonmotor', k))]) if (v[K.start] && v[K.end] && v[K.end] <= v[K.start]) errors[K.end] = 'v.order';
+  if (v.basicFrom) v.basicFrom = markBasics(v, BASICS.filter(k => (v[k] || '') !== (VF.was?.[k] || '')));   // typed by hand: no longer "from the พ.ร.บ."
   VF.v = v;
   if (form.ym?.value) VF.v.ym = form.ym.value;
   if (Object.keys(errors).length) { drawVehicleSheet(errors); return toast(t('v.fix'), 'err'); }
-  const payload = { id: VF.id || undefined, customerId: VF.cid };
-  for (const k of VFIELDS) payload[k] = v[k] || '';
+  const payload = { customerId: VF.cid }, was = VF.was || {};
+  // v6.1: an existing vehicle sends only what changed in this form
+  for (const k of VFIELDS) if (!VF.id || (v[k] || '') !== (was[k] || '')) payload[k] = v[k] || '';
   if (!VF.id) payload.ym = form.ym?.value || ymForVehicle(v, todayIso());
   const cid = VF.cid, keep = VF, old = VF.id ? vehById(VF.id) : null;
   const opts = { fromLegacy: VF.legacy || undefined };
   // v5.6: a changed plate renames ONLY the plate folder (never the files), after the user confirms
-  if (old && plateKey(old.plate) !== plateKey(payload.plate)) {
+  if (old && payload.plate !== undefined && plateKey(old.plate) !== plateKey(payload.plate)) {
     sheetClose = null;
     const ok = await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(old.plate)}</b>`, b: `<b dir="ltr">${esc(payload.plate)}</b>` }), t('vh.plateOk'), false);
     VF = keep;
     if (!ok) return drawVehicleSheet();
     opts.confirmPlate = true;
   }
-  let x;
-  const st = S.store;
-  try { x = await S.store.saveVehicle(payload, opts); }
-  catch (e) {
-    VF = keep;
-    if (e.code !== 'plate_confirm' || opts.confirmPlate) throw e;
-    // the server saw a plate change the app did not (spelling): ask once, then save with the confirmation
-    sheetClose = null;
-    const ok = await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(e.old || old?.plate || '')}</b>`, b: `<b dir="ltr">${esc(e.new || payload.plate)}</b>` }), t('vh.plateOk'), false);
-    VF = keep;
-    if (!ok) return drawVehicleSheet();
-    x = await S.store.saveVehicle(payload, { ...opts, confirmPlate: true });
-  }
-  if (S.store !== st) return;   // v5.6.2: locked meanwhile
+  // v6.1: the save runs in the background (js/saver.js); a failure keeps the form's values
+  const again = () => { VF = keep; drawVehicleSheet(); };
   sheetClose = null; VF = null; closeSheet();
-  await reload();
-  toast(t('vh.saved'));
-  openCustomer(cid, x.id);
-  // v5.6: the corrected start date belongs to another month: ask before moving the SAME folder (files untouched, undo)
+  if (old) {
+    delete payload.customerId;
+    if (!Object.keys(payload).length) { toast(t('sv.same')); return openCustomer(cid, old.id); }
+    saveEdit('vehicle', old.id, payload, was, { label: v.plate, opts, form: again, done: x => { toast(t('vh.saved')); monthAsk(x, cid); } });
+    return openCustomer(cid, old.id);
+  }
+  const cjob = keep.cjob, sel = S.sel, fromLegacy = !!opts.fromLegacy;
+  saveNew({ label: v.plate, form: again,
+    run: async () => {
+      const id = cid || cjob?.result?.id || (await cjob.promise.catch(() => { throw Object.assign(new Error('sv.waitCust'), { key: 'sv.waitCust' }); })).id;
+      keep.cid = id; keep.cjob = null;
+      return theStore().saveVehicle({ ...payload, customerId: id }, { ...opts, lite: true });
+    },
+    done: async x => {
+      const { monthMove, ...rec } = x;
+      putRec('vehicle', rec);
+      theStore().vehicleFolders(x.id).catch(e => console.warn('vehicle folders', e?.code || e));   // also made by the first upload if this fails
+      if (fromLegacy) await reload().catch(() => { });
+      if (S.gate) return;
+      toast(t('vh.saved'));
+      if (!sheetOpen() && (S.sel === sel || S.sel === x.customerId)) openCustomer(x.customerId, x.id);
+      monthAsk(x, x.customerId);
+    } });
+}
+/** v5.6: the corrected start date belongs to another month: ask before moving the SAME folder (files untouched, undo) */
+async function monthAsk(x, cid) {
   const mm = x.monthMove;
   if (mm?.to && mm.to !== mm.from) {
+    if (sheetOpen()) return;   // v6.1: another form is open by now; the month tool in Settings shows this vehicle too
     if (!isAdmin() || !S.store.vehicleMonthMove) return toast(t('vh.monthAskAdmin', { x: ymText(mm.to) }));
     const go = await confirmBox(t('vh.monthQ', { x: `<b dir="ltr">${esc(x.plate || '')}</b>`, a: `<b>${esc(ymText(mm.from))}</b>`, b: `<b>${esc(ymText(mm.to))}</b>` }), t('mc.move'), false);
     if (!go) return;
-    try { await S.store.vehicleMonthMove(x.id, mm.to); await reload(); toast(t('mc.moved', { x: ymText(mm.to) }), 'ok'); openCustomer(cid, x.id); }
+    try { await thenNews(() => S.store.vehicleMonthMove(x.id, mm.to)); toast(t('mc.moved', { x: ymText(mm.to) }), 'ok'); openCustomer(cid, x.id); }
     catch (e) { if (e.code === 'conflict') toast(t('mc.conflict', { x: ymText(mm.to) }), 'err'); else handleError(e); }
   }
 }
@@ -1829,7 +2157,9 @@ async function realVehicle(v, cid) {
   const data = { customerId: cid, ym: v.ym };
   for (const k of VFIELDS) if (v[k]) data[k] = v[k];
   if (!data.plate) throw Object.assign(new Error('vh.needPlate'), { key: 'vh.needPlate' });
-  return S.store.saveVehicle(data, { fromLegacy: true });   // v5.6: the customer gets legacyHidden = this record (no second "vehicle #1")
+  const x = await S.store.saveVehicle(data, { fromLegacy: true, lite: true }), c = cust(cid);
+  if (c) c.legacyHidden = x.id;
+  return x;   // v5.6: the customer gets legacyHidden = this record (no second "vehicle #1")
 }
 
 /* ---------- upload: normal (inside a customer) and Smart upload (v4) ---------- */
@@ -1856,29 +2186,14 @@ function sizeFilter(files) {
   }
   return ok;
 }
-const CONF_RANK = { none: 0, hint: 1, low: 1, new: 2, mid: 2, high: 3 };
 /** Customer of a row: an existing id or "C:<key>" (a new customer the user still has to confirm) */
 const rowCust = it => it.cid?.startsWith('C:') ? { id: it.cid, name: U.newCust[it.cid.slice(2)]?.data.name || '', nick: '', isNew: true } : cust(it.cid);
 /** Vehicle choices for a customer: records + legacy + new ones of this upload ("N:<key>") */
-function vehChoices(cid) {
-  if (!cid) return [];
-  const list = cid.startsWith('C:') ? [] : vehOf(cid).map(v => ({ ...v }));
-  for (const nv of Object.values(U.newVeh)) if (nv.cid === cid) list.push({ ...nv.data, id: 'N:' + nv.key, ym: nv.ym, isNew: true });
-  return list;
-}
+const vehChoices = cid => choices(U, cid, S.customers, S.vehicles);
 const rowVeh = it => it.vkey ? vehChoices(it.cid).find(v => v.id === it.vkey) || null : null;
 /* v5.1 customer-level folders (saved once for all vehicles): row slot 'c:id' | 'c:cert' | 'c:nm', no vehicle needed */
-const isC = s => /^c:(id|cert|nm)$/.test(String(s || ''));
 const CSLOT = Object.fromEntries(CSLOTS.map(x => [x.slot, x]));
 const CSLOT_LABEL = { id: 'บัตรประชาชน · ID card', cert: 'หนังสือรับรองบริษัท', nm: 'Non‑Motor (customer)' };
-/** ID card / company certificate read by the AI → the customer-level folder (shown on the review screen first) */
-function cslotFromAi(n) {
-  if (!n) return '';
-  if (['id', 'cert'].includes(n.cslot)) return 'c:' + n.cslot;
-  if (n.docType === 'id_card') return 'c:id';
-  if (/หนังสือรับรอง|company certificate|certificate of (incorporation|registration)|DBD/i.test(`${n.docName || ''} ${n.values?.docName || ''}`)) return 'c:cert';
-  return '';
-}
 const slotText = s => isC(s) ? CSLOT_LABEL[s.slice(2)] : VSLOT[s]?.th || '';
 function newRow(file, { cid = '', vid = '', slot = '' } = {}) {
   return { file, name: file.name, cid, vkey: vid, slot, touched: !!vid, picked: { cid: !!cid, veh: !!vid, slot: !!slot },
@@ -1892,64 +2207,11 @@ function autoName(it) {
   if (isC(it.slot)) { it.name = c?.name ? withExt(safeName(`${c.name} - ${CSLOT[it.slot.slice(2)].th}`), extOf(it.file.name)) : it.file.name; return; }
   it.name = c && v && it.slot ? vehicleFileName({ vehicle: v, customer: c, slot: it.slot, ext: extOf(it.file.name) }) : it.file.name;
 }
-function rowConf(it) {
-  if (it.conf === 'hint' && !it.picked.cid && !it.picked.veh) return 'hint';
-  const r = Math.min(CONF_RANK[it.picked.cid ? 'high' : it.cconf] ?? 0, CONF_RANK[it.picked.veh || isC(it.slot) ? 'high' : it.vconf] ?? 0, CONF_RANK[it.picked.slot ? 'high' : it.sconf] ?? 0);
-  return ['none', 'low', 'mid', 'high'][r];
-}
-/** A new customer suggested from what the AI read (made only when the user ticks it) */
-function newCustFor(v) {
-  const name = v.name || v.insuredName || '';
-  const key = nameKey(name) || 'x' + Object.keys(U.newCust).length;
-  U.newCust[key] ||= { key, ok: false, data: { name, nameEn: v.nameEn || '', phone: v.phone || '', idNo: v.idNo || '', address: v.address || '' } };
-  return 'C:' + key;
-}
-/** A new vehicle (or a renewal in a new month) suggested from the document */
-function newVehFor(cid, v, ym) {
-  const plate = plateOnly(v.plate, v.province);
-  const key = cid + '|' + (plateKey(plate) || 'np' + Object.keys(U.newVeh).length) + '|' + ym;
-  if (!U.newVeh[key]) {
-    const data = {};
-    for (const k of VFIELDS) if (v[k]) data[k] = v[k];
-    data.plate = plate;
-    U.newVeh[key] = { key, cid, ym, ok: false, data };
-  }
-  return 'N:' + key;
-}
-/** Customer, vehicle and folder of a row from the AI answer (only what the user did not choose) */
-function placeRow(it) {
-  if (U.smart && isPrbDoc(it.n) && it.prbRoute === undefined) it.prbRoute = true;
-  if (it.prbRoute) return;
-  const v = it.n?.values || {};
-  if (!it.picked.slot) { const s = cslotFromAi(it.n) || slotFromAi(it.n); if (s) { it.slot = s; it.sconf = FILE_SLOTS.includes(it.n?.slot) ? 'high' : 'mid'; } }
-  // v5.3: the AI's insurance type is only a suggestion on this review row; the user can change it before Save
-  if (!it.picked.ptype && it.n) { const s = aiTypeOf(it.n); it.ptype = s.ptype; it.nmtype = s.nmtype; it.ptAi = !!s.ptype; }
-  if (!it.picked.cid && !U.fixedCid) {
-    const m = findCustomer(v, S.customers, allVehicles(S.customers, S.vehicles));
-    if (m) { it.cid = m.cid; it.cconf = m.conf; it.how = m.how; }
-    else if (v.name || v.insuredName) { it.cid = newCustFor(v); it.cconf = 'new'; it.how = 'new'; }
-    // v4.4.1: found by plate / chassis, but the document names someone else (e.g. a พ.ร.บ. of a company): never silently
-    it.nameDiff = '';
-    const dn = v.insuredName || v.name || '', mc = m && cust(m.cid);
-    if (mc && m.how !== 'name' && nameKey(dn).length >= 3 && ![mc.name, mc.nameEn, mc.nick].some(x => x && nameKey(x) === nameKey(dn))) { it.cconf = 'low'; it.nameDiff = dn; }
-  } else if (U.fixedCid && !it.picked.cid) {
-    // uploading from inside a customer: the files go to that customer, but a different printed name is still shown
-    const dn = v.insuredName || v.name || '', fc = cust(U.fixedCid);
-    it.nameDiff = fc && nameKey(dn).length >= 3 && ![fc.name, fc.nameEn, fc.nick].some(x => x && nameKey(x) === nameKey(dn)) ? dn : '';
-  }
-  if (!it.picked.veh && it.cid && !isC(it.slot)) {
-    const f = findVehicle(v, it.slot, vehChoices(it.cid));
-    if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; }
-    else if (f.add) { it.vkey = newVehFor(it.cid, v, f.ym || ymForVehicle(v, todayIso())); it.vconf = 'new'; it.renew = f.renew || ''; }
-  }
-  it.conf = rowConf(it);
-  autoName(it);
-}
-/** Files dropped together usually belong to the same vehicle */
-function hintRows() {
-  if (!U) return;
-  batchHint(U.items.filter(it => !it.prbRoute).map(it => { it.conf = rowConf(it); return it; }));
-  for (const it of U.items) if (it.conf === 'hint') autoName(it);
+/** Works out customer, vehicle and folder of every row again, from all files together (js/policies.js) */
+function planUpload() {
+  if (!U || U.busy) return;
+  planBatch(U, { customers: S.customers, vehicles: S.vehicles, today: todayIso() });
+  for (const it of U.items) autoName(it);
 }
 
 function startUpload(fileList, { cid = '', vid = '', slot = '', smart = false } = {}) {
@@ -1961,7 +2223,7 @@ function startUpload(fileList, { cid = '', vid = '', slot = '', smart = false } 
   if (vid && !vehOf(cid).some(v => v.id === vid)) vid = '';
   U = { smart, fixedCid: smart ? '' : cid, busy: false, items: [], newCust: {}, newVeh: {}, toggles: {} };
   U.items = files.map(f => newRow(f, { cid: smart ? '' : cid, vid, slot }));
-  if (!smart) for (const it of U.items) { const list = vehOf(cid); if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vkey = list[0].id; it.vconf = 'high'; } it.conf = rowConf(it); autoName(it); }
+  if (!smart) for (const it of U.items) { const list = vehOf(cid); if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vid0 = it.vkey = list[0].id; it.vconf = 'high'; } it.conf = rowConf(it); autoName(it); }
   sheet({ title: smart ? t('su.title') : t('u.title'), sub: smart ? t('su.sub') : esc(cust(cid).name), cls: 'xwide',
     body: `${smart && !aiOn() ? `<p class="note warn">${icon('alert', 15)}<span>${S.mode === 'local' ? t('ai.localOnly') : t('ai.off')} ${t('su.byHand')}</span></p>` : ''}
       <div id="upNew"></div><div class="up-list" id="upList"></div><div id="upDiff"></div>`,
@@ -1986,10 +2248,9 @@ async function aiQueue() {
         if (U !== u) return;
         it.n = normalize(r);
         it.ai = 'done';
-        placeRow(it);
       } catch (e) { it.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; it.err = e.code === 'ai_cancel' ? '' : aiErr(e); it.cancel = e.code === 'ai_cancel'; }
       if (U !== u) return;
-      hintRows();
+      planUpload();
       drawUpload();
     }
   };
@@ -2001,19 +2262,21 @@ function aiErr(e) {
 }
 /** "old -> new" for existing vehicles and customers, from what the AI read (each change can be unticked) */
 function uploadDiff() {
-  const best = {};
-  for (const it of U.items) {
-    if (!it.n || !it.slot || it.done || it.prbRoute) continue;
+  const best = {}, rows = U.items.filter(it => it.n && it.slot && !it.done && !it.prbRoute);
+  const motor = new Set(rows.filter(it => docKind(it.n, it.slot, it).kind === 'motor').map(it => it.vkey));
+  for (const it of rows) {
     const folder = it.slot === '5.2' ? 'prev' : it.slot === '5.4' ? 'pay' : 'policy';
     const v = isC(it.slot) ? null : rowVeh(it);
-    if (v && !v.isNew) for (const d of diff(v, it.n, folder)) if (VFIELDS.includes(d.key) && d.key !== 'plate') {
-      const k = 'V|' + v.id + '|' + d.key;
-      if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: `${v.plate} · ${ymText(v.ym)}` };
+    it.other = false;
+    if (v && !v.isNew) {
+      const list = policyDiff(v, it.n, { slot: it.slot, ptype: it.ptype, nmtype: it.nmtype, motorHere: motor.has(it.vkey) });
+      it.other = !!list.other;   // this vehicle already has the policy of another year: it is never replaced
+      for (const d of list) { const k = 'V|' + v.id + '|' + d.key; bestDiff(best, k, { ...d, k, label: `${v.plate} · ${ymText(v.ym)}` }); }
     }
     const c = rowCust(it);
     if (c && !c.isNew) for (const d of diff(c, it.n, folder)) if (FIELD_GROUPS.customer.includes(d.key) && d.key !== 'name') {
       const k = 'C|' + c.id + '|' + d.key;
-      if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: c.name };
+      bestDiff(best, k, { ...d, rank: 1, k, label: c.name });
     }
   }
   return Object.values(best).map(d => ({ ...d, on: U.toggles[d.k] ?? d.on }));
@@ -2025,14 +2288,18 @@ function aiLine(it) {
   const why = it.how ? ` · ${t('su.by.' + it.how)}` : '';
   const nd = it.nameDiff && !it.picked.cid ? `<p class="ai-line err">${icon('alert', 14)}${esc(t('su.nameDiff', { x: it.nameDiff }))}</p>` : '';
   const pc = it.n?.prb?.check, pb = pc && pc.ok === false ? `<p class="ai-line err">${icon('alert', 14)}${esc(t('su.prbBad', { v: pc.vatExpected.toFixed(2), t: pc.totalExpected.toFixed(2) }))}</p>` : '';
-  return `<p class="hint">${icon('sparkle', 13)} ${t('ai.found', { x: t('dt.' + (it.n?.docType || 'other')) })}${why}</p>${nd}${pb}`;
+  const ask = it.ask && !it.vkey ? `<div class="up-ask"><p class="ai-line err">${icon('alert', 14)}${t('su.askRenew')}</p><div class="up-ask-b">${it.ask.ids.map(id => vehChoices(it.cid).find(v => v.id === id)).filter(Boolean).map(v =>
+    `<button type="button" class="btn ghost sm" data-act="up-ask" data-v="${esc(v.id)}">${icon('car', 15)}<span>${t('su.askSame', { x: `<bdi>${esc(vehLabel(v))}</bdi>` })}</span></button>`).join('')}
+    <button type="button" class="btn ghost sm" data-act="up-ask" data-v="__renew">${icon('plus', 15)}<span>${t('su.askNew', { x: esc(ymText(it.ask.ym)) })}</span></button></div></div>` : '';
+  const other = it.other ? `<p class="ai-line err">${icon('alert', 14)}${t('su.otherYear')}</p>` : '';
+  return `<p class="hint">${icon('sparkle', 13)} ${t('ai.found', { x: t('dt.' + (it.n?.docType || 'other')) })}${why}</p>${nd}${pb}${ask}${other}`;
 }
 const confChip = c => `<em class="conf ${{ high: 'c-hi', mid: 'c-mid', low: 'c-lo', hint: 'c-mid', none: 'c-lo' }[c] || 'c-lo'}">${t('su.conf.' + c)}</em>`;
 const fmtVal = (k, v) => !v ? '' : DATE_FIELDS.has(k) ? fmtDay(v) : v;
 function diffRows(list, attr) {
   return list.map(x => `<label class="drow ${x.conf < 0.6 ? 'lo' : x.conf < 0.85 ? 'mid' : ''}"><input type="checkbox" ${attr}="${esc(x.k || x.key)}" ${x.on ? 'checked' : ''}>
     <span class="d-k">${x.label ? `<bdi>${esc(x.label)}</bdi> · ` : ''}${t('cf.' + x.key)}${x.note ? ` <em class="conf c-lo">${t(x.note)}</em>` : x.conf < 0.85 ? ` <em class="conf c-${x.conf < 0.6 ? 'lo' : 'mid'}">${t(x.conf < 0.6 ? 'conf.lo' : 'conf.mid')}</em>` : ''}</span>
-    <span class="d-v"><s>${esc(fmtVal(x.key, x.old)) || '—'}</s>${icon('chev', 14)}<b>${esc(fmtVal(x.key, x.new))}</b></span></label>`).join('');
+    <span class="d-v"><s>${esc(fmtVal(x.key, x.old)) || '—'}</s>${icon('chev', 14)}<b>${esc(fmtVal(x.key, x.new))}</b>${x.by && BASICS.includes(x.key) ? ` <em class="conf c-mid">${t('vh.from.' + x.by)}</em>` : ''}</span></label>`).join('');
 }
 const opt = (v, l, cur, extra = '') => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''} ${extra}>${esc(l)}</option>`;
 /** New customers / vehicles this upload would make: shown on top, each with its own "make it" box */
@@ -2052,7 +2319,7 @@ function drawPending() {
       <div class="su-f"><label>${t('cf.plate')} *<input data-nv-f="plate" value="${esc(n.data.plate || '')}" maxlength="40"></label>
         <label>${t('vh.monthFolder')}<input type="month" data-nv-f="ym" value="${esc(n.ym)}"></label>
         <label>${t('cf.brand')} / ${t('cf.model')}<input data-nv-f="model" value="${esc([n.data.brand, n.data.model].filter(Boolean).join(' '))}"></label>
-        <label>${t('cf.vin')}<input data-nv-f="vin" value="${esc(n.data.vin || '')}" dir="ltr"></label></div></div>`; }).join('')}</section>` : '';
+        <label>${t('cf.vin')}<input data-nv-f="vin" value="${esc(n.data.vin || '')}" dir="ltr"></label></div>${n.data.basicFrom ? `<p class="hint">${icon('info', 13)} ${t('vh.from.' + n.data.basicFrom.split(':')[0])}: ${n.data.basicFrom.split(':')[1].split(',').map(k => t('cf.' + k)).join(', ')}</p>` : ''}</div>`; }).join('')}</section>` : '';
 }
 function drawUpload() {
   const el = $('#upList'); if (!el || !U) return;
@@ -2106,26 +2373,24 @@ function rowTypes(it) {
 /** A choice in a row changed (customer, vehicle, folder) */
 function rowPick(it, k, val) {
   if (k === 'cid') {
-    if (val === '__new') { it.cid = newCustFor({ name: '' }); }
+    if (val === '__new') { const key = 'x' + Date.now().toString(36); U.newCust[key] = { key, ok: false, edit: {}, data: { name: '', nameEn: '', phone: '', idNo: '', address: '' } }; it.cid = 'C:' + key; }
     else it.cid = val;
     it.picked.cid = true; it.touched = true; it.cconf = 'high';
-    it.vkey = ''; it.picked.veh = false; it.vconf = 'none';
+    it.picked.veh = false; it.vid0 = '';
     const list = vehChoices(it.cid);
-    if (it.n && !isC(it.slot)) { const f = findVehicle(it.n.values, it.slot, list); if (f.vid) { it.vkey = f.vid; it.vconf = f.conf; } else if (f.add) { it.vkey = newVehFor(it.cid, it.n.values, f.ym || ymForVehicle(it.n.values, todayIso())); it.vconf = 'new'; } }
-    if (!it.vkey && list.length === 1 && !isC(it.slot)) { it.vkey = list[0].id; it.vconf = 'high'; }
+    if (list.length === 1 && !list[0].isNew && !isC(it.slot)) it.vid0 = list[0].id;
   } else if (k === 'vkey') {
-    if (val === '__new') it.vkey = newVehFor(it.cid, it.n?.values?.plate ? it.n.values : {}, ymForVehicle(it.n?.values || {}, todayIso()));
+    if (val === '__new' || val === '__renew') it.vkey = newVehicle(U, {}, it.cid, it.n?.values || {}, it.ask?.ym || ymForVehicle(it.n?.values || {}, todayIso()), true);
     else it.vkey = val;
     it.picked.veh = true; it.touched = true; it.vconf = 'high';
   } else if (k === 'slot') { it.slot = val; it.picked.slot = true; it.sconf = 'high'; if (isC(val)) { it.vkey = ''; it.picked.veh = false; it.vconf = 'none'; } }
-  else if (k === 'ptype') { it.ptype = PTYPES.includes(val) ? val : ''; if (it.ptype !== 'nonmotor') it.nmtype = ''; it.picked.ptype = true; it.ptAi = false; return drawUpload(); }
-  else if (k === 'nmtype') { it.nmtype = NMTYPES.includes(val) ? val : ''; it.picked.ptype = true; it.ptAi = false; return drawUpload(); }
-  it.conf = rowConf(it);
-  for (const x of U.items) autoName(x);
+  else if (k === 'ptype') { it.ptype = PTYPES.includes(val) ? val : ''; if (it.ptype !== 'nonmotor') it.nmtype = ''; it.picked.ptype = true; it.ptAi = false; }
+  else if (k === 'nmtype') { it.nmtype = NMTYPES.includes(val) ? val : ''; it.picked.ptype = true; it.ptAi = false; }
+  planUpload();
   drawUpload();
 }
 
-async function doUpload(btn) {
+function doUpload() {
   if (!U || U.busy) return;
   if (U.items.some(it => it.ai === 'busy' || it.ai === 'wait')) return toast(t('ai.reading'));
   const prbItems = U.items.filter(it => !it.done && it.prbRoute).map(it => ({ file: it.file, n: it.n, ...rowFromAi(it.n) }));
@@ -2140,78 +2405,141 @@ async function doUpload(btn) {
   if (nv.some(n => !plateOnly(n.data.plate))) return toast(t('vh.needPlate'), 'err');
   const u = U;
   for (const it of u.items) if (it.ai === 'wait') it.ai = 'skip';   // save now; files not read yet are saved without AI
-  u.busy = true; drawUpload();
-  u.made ||= {};   // key -> real id, so "Save" again after an error never makes anything twice
-  let done = 0, failed = null, firstCid = '', firstVid = '';
-  try {
-    for (const n of nc) if (!u.made['C:' + n.key]) {
-      btn.textContent = t('su.making');
-      const c = await S.store.saveCustomer({ ...tidy({ ...n.data }) });
-      u.made['C:' + n.key] = c.id;
-      S.customers.push({ ...c });
-    }
-    const realCid = id => u.made[id] || id;
-    const vehOfRow = async it => {
-      if (u.made[it.vkey]) return u.made[it.vkey];
-      const cid = realCid(it.cid);
-      let v;
-      if (it.vkey.startsWith('N:')) {
-        const n = u.newVeh[it.vkey.slice(2)];
-        v = await S.store.saveVehicle({ customerId: cid, ym: n.ym, ...n.data, plate: plateOnly(n.data.plate) });
-      } else if (it.vkey.startsWith('L:')) v = await realVehicle(vehById(it.vkey), cid);
-      else v = vehById(it.vkey);
-      u.made[it.vkey] = v.id;
-      if (!S.vehicles.some(x => x.id === v.id)) S.vehicles.push(v);
-      return v.id;
-    };
-    for (const [i, it] of u.items.entries()) {
-      if (it.done || it.prbRoute) continue;
-      btn.textContent = t('su.making');
-      const cs = isC(it.slot), vid = cs ? '' : await vehOfRow(it), cid = realCid(it.cid);
-      let blob = it.file;
-      if (compressible(blob)) { btn.textContent = t('u.compressing'); blob = await compressImage(blob); }
-      if (blob.size > MAX) { toast(t('u.tooBig', { x: it.file.name, n: MAX_UPLOAD_MB }), 'err'); continue; }
-      btn.textContent = t('u.saving');
-      const vals = it.n?.values || {};
-      // v4.4.1: the file's expiry is the date the user saw and corrected on the review card (same as the vehicle header);
-      // a doubtful AI date (end not after start, or years later: BE/CE mix-up) is not used for the file
-      const nv = !cs && it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
-      let exp = it.n?.notes?.policyExpiry ? '' : vals.policyExpiry || '';
-      if (nv && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
-      const note = it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '';
-      // v5.1: customer-level folder (ID card, company certificate, Non-Motor of the customer): no vehicle
-      const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
-        : { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
-        expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note };
-      // v5.3: the insurance type the user saw (AI suggestion or own choice) on this row; '' = the folder decides
-      if (rowHasType(it) && PTYPES.includes(it.ptype)) { meta.ptype = it.ptype; if (it.ptype === 'nonmotor' && NMTYPES.includes(it.nmtype)) meta.nmtype = it.nmtype; }
-      const thumb = await makeThumb(blob);
-      if (S.store.kind === 'local') meta.thumb = thumb;
-      const bar = $(`.up-row[data-i="${i}"] .prog i`);
-      const f = await S.store.addFile(blob, meta, p => { if (bar) bar.style.width = p * 100 + '%'; });
-      if (thumb && S.store.thumbCache) S.store.thumbCache.set(f.id, thumb);
-      it.done = true; done++;
-      firstCid ||= cid; firstVid ||= vid;
-      if (U === u) drawUpload();
-    }
-    // the ticked "old -> new" changes: merged into the vehicle / customer by the backend
-    const ch = uploadDiff().filter(x => x.on), upd = {};
-    for (const x of ch) { const [kind, id, key] = x.k.split('|'); (upd[kind + '|' + id] ||= { kind, id, v: {} }).v[key] = x.new; }
-    for (const g of Object.values(upd)) {
-      if (g.kind === 'V') { const id = u.made[g.id] || g.id; if (!id.startsWith('L:')) await S.store.saveVehicle({ id, ...g.v }); }
-      else { const c = cust(g.id); const chk = checkCustomer({ ...c, ...g.v }); if (!Object.keys(chk.errors).length) await S.store.saveCustomer({ id: c.id, name: c.name, ...g.v }); else toast(t('diff.invalid'), 'err'); }
-    }
-  } catch (e) { failed = e; }
-  finally {
-    u.busy = false;
-    if (done || !failed) await reload().catch(() => { });
-    if (U === u) drawUpload();
-  }
-  if (failed) throw failed;
-  closeSheet();
+  // what the user saw and ticked, before any row is marked as saved
+  u.ch = uploadDiff().filter(x => x.on);
+  Object.assign(u, { id: newUid(), who: who(), made: {}, prbLater: prbItems, first: '', sel: S.sel });
+  for (const it of todo) it.st = 'wait';
+  for (const n of nc) n.uid = newUid();
+  UPS.push(u);
+  sheetClose = null; U = null; closeSheet();
+  upRun(u);
   if (prbItems.length) { S.view = 'prb'; mount(); routeSet(); return prbStart(prbItems); }
-  toast(t('u.done', { n: done }));
-  if (firstCid) openCustomer(firstCid, firstVid);
+  const f0 = todo[0];
+  if (f0 && cust(f0.cid)) openCustomer(f0.cid, vehById(f0.vkey)?.id || '');
+}
+
+/* ---------- v6.1 uploads in the background: 3 at a time, each file with its own state and its own "Try again" ---------- */
+const UPS = [];   // running uploads and uploads with failed files
+const upSlot = limiter(3);
+const upRows = u => u.items.filter(it => it.st);
+function upCard(u) {
+  const rows = upRows(u), done = rows.filter(it => it.st === 'done').length, bad = rows.filter(it => it.st === 'err'), busy = u.busy;
+  return `<div class="tr up ${bad.length && !busy ? 'err' : ''}" role="${bad.length && !busy ? 'alert' : 'status'}"><div class="tr-h">${busy ? '<span class="spin sm"></span>' : icon('alert', 17)}
+      <span class="tr-t"><b>${busy ? t('up.run', { n: done, m: num(rows.length) }) : t('up.bad', { n: bad.length })}</b></span>
+      <span class="tr-b">${bad.length && !busy ? `<button class="btn primary sm" data-act="up-again" data-id="${u.id}">${t('sv.retry')}</button>` : ''}
+        <button class="icon-btn sm" data-act="up-more-info" data-id="${u.id}" aria-expanded="${!!u.open}" aria-label="${t('up.info')}">${icon('chev', 16)}</button>
+        ${busy ? '' : `<button class="icon-btn sm" data-act="up-drop" data-id="${u.id}" aria-label="${t('sv.drop')}">${icon('x', 15)}</button>`}</span></div>
+    <div class="prog"><i style="width:${rows.length ? Math.round(done / rows.length * 100) : 0}%"></i></div>
+    ${u.open || bad.length ? `<ul class="tr-l">${u.items.map((it, i) => !it.st || (!u.open && it.st !== 'err') ? '' : `<li class="${it.st}"><bdi>${esc(it.file.name)}</bdi><small>${it.st === 'err' ? esc(it.why) : t('up.st.' + it.st)}</small>${it.st === 'err' && !busy && bad.length > 1 ? `<button class="link" data-act="up-again" data-id="${u.id}" data-i="${i}">${t('sv.retry')}</button>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
+}
+/** A customer / vehicle needed by several files is made once; after a failure the next try makes it (or finds the saved one) */
+function upMake(u, key, make) {
+  return u.made[key] ||= make().catch(e => { delete u.made[key]; throw e; });
+}
+const upCust = (u, key) => !key.startsWith('C:') ? key : upMake(u, key, async () => {
+  const n = u.newCust[key.slice(2)], retry = !!n.sent; n.sent = true;
+  const c = await theStore().saveCustomer({ ...tidy({ ...n.data }) }, { uid: n.uid, retry });
+  putRec('customer', c); return c.id;
+});
+const upVeh = (u, it) => upMake(u, it.vkey, async () => {
+  const cid = await upCust(u, it.cid);
+  if (it.vkey.startsWith('N:')) {
+    const n = u.newVeh[it.vkey.slice(2)];
+    const { monthMove, ...v } = await theStore().saveVehicle({ customerId: cid, ym: n.ym, ...n.data, plate: plateOnly(n.data.plate) }, { lite: true });
+    putRec('vehicle', v); return v.id;
+  }
+  const v = vehById(it.vkey);
+  if (!v) return it.vkey;   // already a real record
+  if (!v.legacy) return v.id;
+  const { monthMove, ...real } = await realVehicle(v, cid);
+  putRec('vehicle', real); return real.id;
+});
+async function upFile(u, it) {
+  const st = s => { it.st = s; drawTray(); };
+  try {
+    st('prep');
+    const cs = isC(it.slot), cid = await upCust(u, it.cid), vid = cs ? '' : await upVeh(u, it);
+    let blob = it.file;
+    if (compressible(blob)) blob = it.small ||= await compressImage(blob);
+    if (blob.size > MAX) throw Object.assign(new Error('too_big'), { code: 'too_big' });
+    const vals = it.n?.values || {};
+    // v4.4.1: the file's expiry is the date the user saw and corrected on the review card (same as the vehicle header);
+    // a doubtful AI date (end not after start, or years later: BE/CE mix-up) is not used for the file
+    const nv = !cs && it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
+    let exp = it.n?.notes?.policyExpiry ? '' : vals.policyExpiry || '';
+    if (nv && docKind(it.n, it.slot, it).kind === 'motor' && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
+    const note = it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '';
+    // v5.1: customer-level folder (ID card, company certificate, Non-Motor of the customer): no vehicle
+    const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
+      : { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
+        expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note };
+    // v5.3: the insurance type the user saw (AI suggestion or own choice) on this row; '' = the folder decides
+    if (rowHasType(it) && PTYPES.includes(it.ptype)) { meta.ptype = it.ptype; if (it.ptype === 'nonmotor' && NMTYPES.includes(it.nmtype)) meta.nmtype = it.nmtype; }
+    const thumb = it.thumb ??= await makeThumb(blob) || '';
+    const store = theStore();
+    if (store.kind === 'local') meta.thumb = thumb;
+    meta.uid = it.uid ||= newUid();   // the same file sent again is never saved twice
+    let f = null;
+    for (let n = 0; !f; n++) {
+      st(n || it.sent ? 'check' : 'send');
+      meta.retry = !!it.sent; it.sent = true;
+      try { f = await store.addFile(blob, meta); }
+      catch (e) {
+        // still being saved by the first request, or the answer was lost: ask again (only with a backend that knows the uid)
+        if (!store.fast || store.kind !== 'cloud' || S.store !== store || !(e.code === 'busy' ? n < 40 : e.code === 'network' && n < 1)) throw e;
+        await new Promise(r => setTimeout(r, e.code === 'busy' ? 9000 : 2500));
+      }
+    }
+    if (thumb && store.thumbCache) store.thumbCache.set(f.id, thumb);
+    if (S.store === store || !S.store) { if (S.store) { putRec('file', { ...f, thumb: thumb || f.thumb || '' }); sortFiles(); } }
+    it.done = true; it.small = null; u.first ||= cid; u.firstVid ||= vid;
+    st('done'); softDraw();
+  } catch (e) {
+    it.why = errText(e); st('err');
+    if (AUTH_CODES.includes(e?.code) || e?.auth) { if (S.store) handleError(e); } else console.error(e);
+  }
+}
+/** Uploads the files that are not saved yet (only = one row). Everything else in the app stays usable. */
+async function upRun(u, only = null) {
+  if (u.busy) return;
+  u.busy = true;
+  const list = u.items.filter((it, i) => it.st && it.st !== 'done' && (only === null || i === only));
+  for (const it of list) it.st = 'wait';
+  drawTray();
+  // the ticked "old -> new" changes are saved on their own (each with its own "Try again")
+  await Promise.all([upChanges(u), ...list.map(it => upSlot(() => upFile(u, it)))]);
+  u.busy = false;
+  const rows = upRows(u), done = rows.filter(it => it.st === 'done').length;
+  if (done === rows.length) {
+    UPS.splice(UPS.indexOf(u), 1); drawTray();
+    if (S.gate || who() !== u.who || !done) return;
+    toast(t('u.done', { n: done }));
+    if (u.first && S.sel === u.sel && !u.prbLater.length && !inUse() && S.sel !== u.first) openCustomer(u.first, u.firstVid);
+  } else { drawTray(); if (!S.gate) toast(t('up.bad', { n: rows.length - done }), 'err'); }
+}
+/** The ticked "old -> new" changes: merged into the vehicle / customer by the backend, once */
+async function upChanges(u) {
+  const ch = u.ch || []; u.ch = [];
+  const upd = {};
+  for (const x of ch) { const [kind, id, key] = x.k.split('|'), g = upd[kind + '|' + id] ||= { kind, id, v: {}, was: {}, rows: [] }; g.v[key] = x.new; g.was[key] = x.old; g.rows.push(x); }
+  for (const g of Object.values(upd)) {
+    if (g.kind === 'V') {
+      const v = vehById(g.id), patch = fieldsToSave(v, g.rows), it = u.items.find(x => x.vkey === g.id);
+      let id = g.id;
+      if (id.startsWith('L:')) { try { id = await upVeh(u, it); } catch { u.ch = u.ch.concat(g.rows); continue; } }   // "vehicle #1" becomes a record first; tried again with its files
+      saveEdit('vehicle', id, patch, { ...v, ...g.was }, { label: v.plate, done: () => { } });
+    } else {
+      const c = cust(g.id), chk = checkCustomer({ ...c, ...g.v });
+      if (!Object.keys(chk.errors).length) saveEdit('customer', c.id, g.v, { ...c, ...g.was }, { label: c.name, done: () => { } }); else toast(t('diff.invalid'), 'err');
+    }
+  }
+}
+async function upDrop(u) {
+  if (!u || u.busy) return;
+  const n = upRows(u).filter(it => it.st === 'err').length;
+  if (!await confirmBox(t('up.dropQ', { n }), t('sv.drop'))) return;
+  const i = UPS.indexOf(u); if (i >= 0) UPS.splice(i, 1);
+  drawTray();
 }
 
 /* ---------- file preview, edit & move ---------- */
@@ -2283,9 +2611,10 @@ async function moveCur(slot) {
   if (!v) return toast(t('su.pick'), 'err');
   if (f.vehicleId === v.id && f.vslot === slot) return;
   if (!await confirmBox(t('fo.moveQ', { x: esc(f.name), y: `${esc(vehLabel(v))} · ${slotName(slot)}` }), t('fo.move'), false)) return;
-  v = await realVehicle(v, f.customerId);
-  await S.store.moveFile(f.id, { vehicleId: v.id, slot });
-  await reload(); toast(t('fo.moved', { x: slotName(slot) }));
+  const real = await realVehicle(v, f.customerId);
+  if (v.legacy) putRec('vehicle', real);
+  putRec('file', await S.store.moveFile(f.id, { vehicleId: real.id, slot }));
+  softDraw(); toast(t('fo.moved', { x: slotName(slot) }));
 }
 function download(blob, name) {
   const a = document.createElement('a'); a.href = objUrl(blob); a.download = name; document.body.append(a); a.click(); a.remove();
@@ -2585,7 +2914,8 @@ async function detectFor(gi) {
       const blob = await S.store.getBlob(f.id);
       const file = new File([blob], f.name, { type: blob.type || f.mime || 'application/pdf' });
       const n = normalize(await S.store.aiExtract(await prepare([file])));
-      ai[f.id] = { ...n.values };
+      const own = docKind(n, slotFromAi(n) || '1').kind;
+      ai[f.id] = { ...n.values, _own: own === 'prb' || own === 'nonmotor' ? composeVehicle([{ n, slot: slotFromAi(n) || '1' }]) : null };
     } catch (e) { ai[f.id] = e.code === 'ai_cancel' ? { skipped: true } : { failed: true }; }   // no reading: stays "please choose"
     g.detecting.a++;
     const p = $(`#mvDet${gi}`); if (p) p.innerHTML = `<span class="spin sm"></span>${t('mv.detecting', { a: g.detecting.a, b: g.detecting.b })}`;
@@ -2714,7 +3044,7 @@ function drawMonthCheck() {
   const { rows, done } = MC;
   const pill = (ym, cls = '') => `<em class="${cls}">${esc(ymText(ym))}</em>`;
   sheet({ title: t('mc.title'), sub: t('mc.sub'), cls: 'wide', body: `<p class="note">${icon('info', 15)}<span>${t('mc.explain')}</span></p>
-    ${rows.length ? `<div class="rn-bar"><b>${t('mc.count', { n: num(rows.filter(r => !done[r.vid]).length) })}</b></div>
+    ${rows.length ? `<div class="rn-bar"><b>${t('mc.count', { n: rows.filter(r => !done[r.vid]).length })}</b></div>
     <div class="mc-list">${rows.map(r => { const d = done[r.vid]; return `<div class="mc-row ${d ? 'done' : ''}">
       <div class="mc-who"><b dir="ltr">${esc(r.plate || '—')}</b><small>${esc(cust(r.cid)?.name || r.cname || '—')}</small></div>
       <div class="mc-ym"><span>${t('mc.now')}</span>${pill(d ? r.want : r.ym)}${d ? '' : `<span class="arr">${icon('chev', 14)}</span><span>${t('mc.want')}</span>${pill(r.want, 'want')}`}</div>
@@ -2880,12 +3210,21 @@ async function aeQueue() {
         r.ai = 'done';
       } catch (e) { r.ai = e.code === 'ai_cancel' ? 'skip' : 'err'; r.err = e.code === 'ai_cancel' ? '' : aiErr(e); }
       if (AE !== ae) return;
-      aePlace(r);
+      aePlaceAll();
       drawAiEdit();
     }
   };
   await Promise.all([worker(), worker()]);
   if (AE === ae && ae.stop) { for (const r of ae.rows) if (r.ai === 'wait') { r.ai = 'stopped'; r.st = 'skip'; } drawAiEdit(); }
+}
+/** Every row again, in the fixed order of js/policies.js: the order in which files are read never matters */
+function aePlaceAll() {
+  const old = AE.newVeh;
+  AE.newVeh = {};
+  for (const r of AE.rows) if (r.touched && r.pick.vkey.startsWith('N:')) { const k = r.pick.vkey.slice(2); if (old[k]) AE.newVeh[k] ||= { ...old[k], docs: [] }; }
+  const done = AE.rows.filter(r => !['wait', 'busy', 'skip', 'stopped'].includes(r.ai) && !r.touched).map(r => ({ r, n: r.n, f: r.f, slot: r.n ? slotFromAi(r.n) : '' })).sort(docRank);
+  for (const x of done) aePlace(x.r);
+  for (const [k, n] of Object.entries(AE.newVeh)) if (old[k]?.ok) n.ok = true;
 }
 /** The AI's suggestion for a row (low confidence / error -> "please choose", the row stays as it is) */
 function aePlace(r) {
@@ -2896,7 +3235,8 @@ function aePlace(r) {
   let vkey = s.vid;
   if (s.add) {
     const key = AE.cid + '|' + plateKey(s.add.plate) + '|' + s.add.ym;
-    if (!AE.newVeh[key]) { const data = {}; for (const k of VFIELDS) if (r.n.values[k]) data[k] = r.n.values[k]; data.plate = s.add.plate; AE.newVeh[key] = { key, ym: s.add.ym, ok: false, data }; }
+    if (!AE.newVeh[key]) { AE.newVeh[key] = { key, ym: s.add.ym, ok: false, data: {} }; }
+    const nv = AE.newVeh[key]; nv.docs = [...(nv.docs || []), { n: r.n, slot: s.slot, nmtype: r.f.nmtype }]; nv.data = { ...composeVehicle(nv.docs), plate: s.add.plate };
     vkey = 'N:' + key;
   }
   r.pick = { vkey, slot: s.slot, name: s.name };
@@ -2917,10 +3257,9 @@ function aeDiff() {
     if (!r.n || r.st === 'choose' || r.st === 'skip' || !['1', '2', '3'].includes(r.pick.slot)) continue;
     const v = S.vehicles.find(x => x.id === r.pick.vkey);
     if (!v) continue;
-    for (const d of diff(v, r.n, 'policy')) {
-      if (!VFIELDS.includes(d.key) || d.key === 'plate') continue;
+    for (const d of policyDiff(v, r.n, { slot: r.pick.slot, ptype: r.f.ptype, nmtype: r.f.nmtype, motorHere: AE.rows.some(x => x.n && x.pick.vkey === v.id && docKind(x.n, x.pick.slot, x.f).kind === 'motor') })) {
       const k = v.id + '|' + d.key;
-      if (!best[k] || d.conf > best[k].conf) best[k] = { ...d, k, label: vehLabel(v) };
+      bestDiff(best, k, { ...d, k, label: vehLabel(v) });
     }
   }
   return Object.values(best).map(d => ({ ...d, on: AE.vd[d.k] ?? d.on }));
@@ -2970,6 +3309,7 @@ function drawAiEdit() {
 }
 /** a choice in a row changed */
 function aePick(r, k, val) {
+  r.touched = true;
   r.pick[k] = val;
   if (k === 'name') { r.nameEdited = true; return; }
   if (!r.nameEdited) { const v = aeVeh(r.pick.vkey); r.pick.name = v && r.pick.slot ? vehicleFileName({ vehicle: v, customer: cust(AE.cid), slot: r.pick.slot, ext: extOf(r.f.name) }) : r.f.name; }
@@ -3005,8 +3345,8 @@ async function aiEditSave(btn) {
       return { id: r.f.id, name: r.pick.name !== r.f.name ? r.pick.name.trim() : '', vehicleId: moved ? real[r.pick.vkey] : '', slot: moved ? r.pick.slot : '' };
     });
     const byV = {};
-    for (const x of vd) { const [vid, key] = x.k.split('|'); (byV[vid] ||= {})[key] = x.new; }
-    let vehicles = Object.entries(byV).map(([id, fields]) => ({ id, fields }));
+    for (const x of vd) (byV[x.k.split('|')[0]] ||= []).push(x);
+    let vehicles = Object.entries(byV).map(([id, list]) => ({ id, fields: fieldsToSave(vehById(id), list) }));
     const queue = items.slice();
     let tries = 0;
     do {
@@ -3683,6 +4023,14 @@ const ACT = {
     S.view = 'prb'; closeSheet(); mount(); routeSet();
   },
   go(el) { goView(el.dataset.view); },
+  'sv-retry'(el) { const j = SV.get(el.dataset.id); if (j) SV.go(j); },
+  'sv-form'(el) { openJobForm(SV.get(el.dataset.id)); },
+  'sv-drop'(el) { return dropJob(SV.get(el.dataset.id)); },
+  'sv-ask'(el) { return askJob(SV.get(el.dataset.id)); },
+  'sv-pick': pickConflict,
+  'up-again'(el) { const u = UPS.find(x => x.id === el.dataset.id); if (u) return upRun(u, el.dataset.i === undefined ? null : +el.dataset.i); },
+  'up-drop'(el) { return upDrop(UPS.find(x => x.id === el.dataset.id)); },
+  'up-more-info'(el) { const u = UPS.find(x => x.id === el.dataset.id); if (u) { u.open = !u.open; drawTray(); } },
   'close-sheet': closeSheet,
   'close-overlay'(el, e) { if (e.target === el) closeSheet(); },
   'confirm-yes'() { const r = confirmRes; confirmRes = null; closeSheet(); r?.(true); },
@@ -3826,6 +4174,8 @@ const ACT = {
     if (S.sel !== el.dataset.id || el.dataset.veh) { S.openVeh = el.dataset.veh || ''; S.openSlot = ''; S.folderTab = ''; S.openCslot = ''; }
     S.sel = el.dataset.id; S.mobileDetail = true; drawPanel(true); loadThumbs(); if (narrow()) scrollTo({ top: 0 }); },
   back() { S.mobileDetail = false; drawPanel(false); if (narrow()) $('#panel')?.scrollIntoView({ block: 'start' }); },
+  'exp-kind'(el) { S.expKind = el.dataset.k; if (S.view === 'exp') drawExp(); else drawExpBox(); },
+  'veh-all'() { S.allVeh = true; drawPanel(false); loadThumbs(); },
   tab(el) { S.folderTab = el.dataset.folder; drawPanel(true); loadThumbs(); },
   'clear-filters'() { S.filters = noFilters(); drawFilters(true); drawResults(true); },
   'open-customer'(el) { openCustomer(el.dataset.id, el.dataset.veh || ''); },
@@ -3844,7 +4194,8 @@ const ACT = {
     }
     drawUpload(); aiQueue();
   },
-  'up-remove'(el) { if (!U) return; U.items.splice(+el.closest('.up-row').dataset.i, 1); U.items.length ? drawUpload() : closeSheet(); },
+  'up-ask'(el) { const it = U?.items[+el.closest('.up-row').dataset.i]; if (it) rowPick(it, 'vkey', el.dataset.v); },
+  'up-remove'(el) { if (!U || U.busy) return; U.items.splice(+el.closest('.up-row').dataset.i, 1); planUpload(); U.items.length ? drawUpload() : closeSheet(); },
   'do-upload': doUpload,
   'ai-new'(el) { return ACT.smart(el); },   // v3 "Add customer with AI" is now Smart upload
   'up-ai-retry'(el) { const it = U?.items[+el.closest('.up-row').dataset.i]; if (!it) return; it.ai = 'wait'; it.err = ''; drawUpload(); aiQueue(); },
@@ -3862,13 +4213,15 @@ const ACT = {
     if (!isAdmin()) return toast(t('err.role'), 'err');
     const f = S.files.find(x => x.id === el.dataset.id);
     if (!await confirmBox(t('del.file', { x: esc(f.name) }) + delTip())) return;
-    await S.store.deleteFile(f.id); await reload(); toast(t('t.fileDeleted'));
+    toast(t('sv.deleting')); await S.store.deleteFile(f.id);
+    applyNews(S, { gone: [f.id] }); softDraw(); toast(t('t.fileDeleted'));
   },
   async 'del-customer'(el) {
     if (!isAdmin()) return toast(t('err.role'), 'err');
     const c = cust(el.dataset.id), n = S.files.filter(f => f.customerId === c.id).length;
     if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + delTip())) return;
-    await S.store.deleteCustomer(c.id); S.mobileDetail = false; await reload(); toast(t('t.customerDeleted'));
+    toast(t('sv.deleting')); await S.store.deleteCustomer(c.id); S.mobileDetail = false;
+    applyNews(S, { gone: [c.id] }); sortCustomers(); softDraw(); toast(t('t.customerDeleted'));
   },
   'open-bill'(el) { return openSavedBill(el.dataset.id); },
   'new-invoice'(el) { const id = el.dataset.id || (caseOnScreen() ? S.sel : hasPanel() ? '' : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); openBill(cust(id), el.dataset.veh || ''); },
@@ -3877,8 +4230,8 @@ const ACT = {
     const inv = S.invoices.find(i => i.id === el.dataset.id);
     if (!await confirmBox(t('inv.paidQ', { x: esc(inv.no), y: baht(inv.t?.total || 0) }), t('inv.markPaid'), false)) return;
     toast(t('inv.making'));
-    const x = await S.store.updateInvoice(inv.id, { paid: inv.t.total }, dfmt());
-    await reload(); toast(t('inv.paidDone')); invoiceSheet(x.id);
+    const x = await thenNews(() => S.store.updateInvoice(inv.id, { paid: inv.t.total }, dfmt()));
+    toast(t('inv.paidDone')); invoiceSheet(x.id);
   },
   'inv-share'() { if (curInv?.blob) return shareBlob(curInv.blob, (S.invoices.find(i => i.id === curInv.id)?.no || 'invoice') + '.pdf'); },
   'inv-print'(el) { const inv = S.invoices.find(i => i.id === el.dataset.id); if (inv) printInvoice(inv); },
@@ -4027,10 +4380,14 @@ document.addEventListener('submit', e => {
       else if (kind === 'file') {
         const d = Object.fromEntries(new FormData(form));
         const f = S.files.find(x => x.id === form.dataset.id);
-        const r = await S.store.updateFile({ ...f, name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: (d.note ?? f.note ?? '').trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' });
-        // a backend before Version 21 saves the rest but not the insurance type: say so instead of "Saved"
-        const lost = (d.ptype || d.nmtype || f.ptype || f.nmtype) && r && typeof r === 'object' && !('ptype' in r);
-        closeSheet(); await reload(); toast(t(lost ? 'fl.tagsOld' : 't.saved'), lost ? 'err' : '');
+        const next = { name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: (d.note ?? f.note ?? '').trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' };
+        const patch = Object.fromEntries(Object.entries(next).filter(([k, x]) => x !== (f[k] || '')));
+        closeSheet();
+        if (!Object.keys(patch).length) return toast(t('sv.same'));
+        saveEdit('file', f.id, patch, f, { label: next.name,
+          form: () => run(async () => { await openFile(f.id); const g = $('#fform'); if (g) for (const [k, x] of Object.entries(patch)) if (g.elements[k]) g.elements[k].value = x; }),
+          // a backend before Version 21 saves the rest but not the insurance type: say so instead of "Saved"
+          done: r => { const lost = (patch.ptype || patch.nmtype) && r && typeof r === 'object' && !('ptype' in r); toast(t(lost ? 'fl.tagsOld' : 't.saved'), lost ? 'err' : ''); } });
       }
     } finally { if (btn?.isConnected) btn.disabled = false; }
   });
@@ -4073,6 +4430,7 @@ document.addEventListener('input', e => {
   else if (el.dataset.teamRole) run(async () => { drawTeam(await S.store.aclSet(el.dataset.teamRole, el.value)); toast(t('team.changed')); });
   else if (el.dataset.f) {
     S.filters[el.dataset.f] = el.value;
+    if (el.dataset.f === 'q') S.allVeh = false;
     if (el.dataset.f === 'customer' && el.value && hasPanel()) { if (S.sel !== el.value) { S.openVeh = ''; S.openSlot = ''; S.folderTab = ''; } S.sel = el.value; S.mobileDetail = true; }
     if (el.dataset.f === 'q') { clearTimeout(qT); qT = setTimeout(() => { drawFilters(); drawResults(false); }, 120); }
     else { drawFilters(true); drawResults(true); }
@@ -4084,8 +4442,8 @@ document.addEventListener('input', e => {
   }
   else if ((el.dataset.ncF || el.dataset.nvF) && U) {
     const card = el.closest('[data-nc],[data-nv]');
-    if (el.dataset.ncF) U.newCust[card.dataset.nc].data[el.dataset.ncF] = el.value;
-    else { const n = U.newVeh[card.dataset.nv], k = el.dataset.nvF; if (k === 'ym') n.ym = el.value; else if (k === 'model') { n.data.model = el.value; delete n.data.brand; } else n.data[k] = el.value; }
+    if (el.dataset.ncF) { const n = U.newCust[card.dataset.nc]; n.data[el.dataset.ncF] = (n.edit ||= {})[el.dataset.ncF] = el.value; }
+    else { const n = U.newVeh[card.dataset.nv], k = el.dataset.nvF; n.edit ||= {}; if (k === 'ym') n.ym = n.edit.ym = el.value; else if (k === 'model') { n.data.model = n.edit.model = el.value; delete n.data.brand; n.edit.brand = ''; } else n.data[k] = n.edit[k] = el.value; }
     for (const x of U.items) autoName(x);
     for (const x of $$('.up-row')) { const it = U.items[+x.dataset.i], inp = x.querySelector('[data-u="name"]'); if (it && inp && document.activeElement !== inp) inp.value = it.name; }
   }
@@ -4124,8 +4482,8 @@ document.addEventListener('change', e => {
   }
   if (e.target.hasAttribute('data-prb-route') && U && !U.busy) {
     const it = U.items[+e.target.dataset.prbRoute];
-    it.prbRoute = e.target.checked; if (!it.prbRoute) placeRow(it);
-    hintRows(); drawUpload(); return;
+    it.prbRoute = e.target.checked; it.routePicked = true;
+    planUpload(); drawUpload(); return;
   }
   const el = e.target;
   if (el.dataset.nvF && U) { drawUpload(); return; }   // a new vehicle's plate or month: month column and names
@@ -4238,7 +4596,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   const hadController = !!navigator.serviceWorker.controller, openedAt = Date.now();
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController && !reloaded && Date.now() - openedAt < 20000) { reloaded = true; location.reload(); }
+    if (hadController && !reloaded && Date.now() - openedAt < 20000 && !unsaved()) { reloaded = true; location.reload(); }
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
 }

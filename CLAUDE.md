@@ -181,6 +181,40 @@ to a production system. Talk to the owner (Pejman) in Persian.
 6. After deploying, test with the owner's account: sign in, list, add a customer, upload a photo and a PDF,
    open a file, then delete the test items.
 
+## v6.1: saving, live updates, separate policies (read this before adding a write action)
+
+- **One shared change marker**: `changed(kind, ids)` in `backend/Code.gs` is the ONLY place that says "something was
+  saved" (customer, vehicle, file, invoice, พ.ร.บ., delete, restore, …). `doPost` calls it for every action listed in
+  `CHANGES`, so **a new write action (quotations, income, …) needs exactly one line in `CHANGES`**, for example
+  `quoteSave: () => [['quote']]`. Code that saves without `doPost` (a trigger) calls `changed('quote')` itself. Never
+  write `CHG_N` or the cache key `chg` directly. `node tests/sync.test.mjs` fails for an action that is neither in
+  `CHANGES` nor in the test's list of read-only / personal actions.
+  Kinds with ids = `customer`, `vehicle`, `file` (the app fetches these records again); `prb`, `bill`, `avatar`,
+  `settings`, `access` = that part is loaded again; `all` = everybody loads the list again. Any other word is allowed:
+  the app gives it to `onKind` in `js/live.js`: `onKind.set('quote', () => …)`. The marker holds ids only, no data.
+- **Light check** (`sync`, `js/live.js`): every 12 s while the app is visible (30 s / 60 s when nobody touches it), one
+  tab per browser asks for all. "Nothing changed" is answered by `syncQuick` from CacheService only and holds no data;
+  anything else runs the normal sign-in and role check. The access list is never cached. `list` / `sync` never put
+  customer data in the cache. Never redraw while a form is open: use `softDraw()` / `inUse()`.
+- **Saving**: `saveEdit` / `saveNew` (js/app.js, `js/saver.js`) run in the background; "saved" is shown only after the
+  server's answer, a failed save stays in the card at the bottom (`#tray`) with what was typed. After a save never call
+  `reload()`: use `putRec` or `thenNews`. Edits send only the changed fields + `base` (the values the form showed);
+  `checkBase` refuses with `edit_conflict` when somebody else changed the same field. Requests without `base` (apps
+  before v6.1) are not checked.
+- **Sent twice = saved once**: a new file / customer carries a `uid` (tag on the item); `retry: true` returns the saved one.
+- **Uploads**: 3 at a time (`limiter`); only the data writing is under the lock (`withLock`), never the whole upload.
+- **Policies** (`js/policies.js`): Motor (`policyNo`, `policyStart`, `policyExpiry`, …) is the source of truth of a vehicle.
+  A พ.ร.บ. or Non-Motor policy fills only its own optional fields (`prb*`, `nm*`). Missing or mixed dates are only
+  listed to check, never changed by the app.
+- **Status**: branch `feature/speed-data`, `APP_VERSION` 6.1.0, SW cache `bimeyar-v6.1.0`, shell adds `js/policies.js`,
+  `js/live.js`, `js/saver.js`; needs backend **Version 34** (the backend live before it is Version 33). Order: deploy
+  Version 34 first (v6.0.1 works completely with it: `node tests/compat-v601.test.mjs`), then merge.
+  **Rollback**: tag **`v6.0.1-stable`** + backend **Version 33**; the new optional fields stay in the records and older
+  versions keep them. Tests: `sync`, `compat-v601`, `policies`, `search`, `dash`.
+- **Quota** (consumer account, per day: 50,000 property reads/writes, 20,000 UrlFetch, 30 requests at the same time):
+  5 people × 8 h × every 12 s = 12,000 checks ≈ 2,000 property reads (worst case, cache always empty: ≈ 48,000);
+  every save = 1 read + 1 write for the marker; no UrlFetch per check (sign-in tokens are cached up to 1 h).
+
 ## Current deployment
 
 - **v6.0.1 (branch `feature/v6.0.1-unshare-log`, PR pending; needs backend Version 33)**: `unshareFile` writes a
@@ -286,8 +320,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 31** (v5.8.1 `billDelete`, deployed 19 Dec 2026 22:47) live, same `/exec` URL.
-  Roll back: Manage deployments → edit → choose the version: Version 30 = v5.8.0 (`convertFile`, 18 Dec 21:33),
+- **Backend**: Apps Script deployment **Version 33** (v6.0.1, deployed 20 Dec 2026) live, same `/exec` URL.
+  Roll back: Manage deployments → edit → choose the version: Version 32 = v6.0.0, Version 31 = v5.8.1 (`billDelete`), Version 30 = v5.8.0 (`convertFile`, 18 Dec 21:33),
   Version 29 = v5.6.2 (also v5.7.0), Version 28 = v5.6.1, Version 27 = v5.6.0, Version 26 = v5.5.1 (optional insurer
   aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0,
   Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1.
@@ -298,7 +332,7 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v5.8.1 after PR #41. Rollback: tag **`v5.8.0-stable`** (= v5.8.0, `3a35da1`) + Version 30;
+- **Frontend**: `main` = v6.0.1 after PR #44 (rollback point for v6.1: tag **`v6.0.1-stable`**). Older rollback: tag **`v5.8.0-stable`** (= v5.8.0, `3a35da1`) + Version 30;
   tag **`v5.7.0-stable`** (= v5.7.0) +
   Version 29; tag **`v5.6.2-stable`** (= v5.6.2) + Version 29; tag
   **`v5.6.1-stable`** (= v5.6.1) + backend **Version 28**; tag **`v5.6.0-stable`** (= v5.6.0) + Version 27;

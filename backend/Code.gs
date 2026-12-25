@@ -108,6 +108,18 @@ const VFIELDS = {
   contractDate: 'date', policyStart: 'date', policyExpiry: 'date', note: 500,
   vtype: 12, vcolor: 2,   // v4.10 card icon (car / pickup / van / suv / moto / truck) and card colour (palette index); optional
 };
+/**
+ * v6.1: own number, insurer, start, end and premium of the พ.ร.บ. (prb…) and of each kind of Non-Motor policy (nm<Kind>…)
+ * of a vehicle; all optional, sent back only when filled. Same names as POLICY_FIELDS in js/vehicles.js.
+ * basicFrom = "prb:plate,vin,brand": basic data that came from a พ.ร.บ. / Non-Motor policy (no Motor policy yet).
+ */
+const POLICY_PAIRS = ['prb', 'nmCarrier', 'nmCargo', 'nmFire', 'nmPa', 'nmLiability', 'nmOther'];
+const POLICY_KEYS = [];
+POLICY_PAIRS.forEach(p => {
+  const f = { No: 60, Insurer: 80, Start: 'date', End: 'date', Premium: 20 };
+  Object.keys(f).forEach(k => { VFIELDS[p + k] = f[k]; POLICY_KEYS.push(p + k); });
+});
+VFIELDS.basicFrom = 60; POLICY_KEYS.push('basicFrom');
 
 /**
  * v4.4: Claude reads the documents first (every AI feature goes through aiExtract). Change the model here only.
@@ -376,8 +388,9 @@ function doPost(e) {
   let req;
   try { req = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
   catch (err) { return fail('bad_request', 'Invalid JSON'); }
+  if (req.action === 'sync') { const quick = syncQuick(req); if (quick) return quick; }   // v6.1: "nothing changed" (no data in it)
 
-  liveReset(); LIVE_ROOT = null;
+  liveReset(); LIVE_ROOT = null; ROOT_OK = '';
   let user;
   try { user = req.dev ? sessionAuth(req.dev) : verify(req.token); }
   catch (err) { return fail(err.code || (req.dev ? 'server' : 'auth'), String(err.message || err), err.extra); }   // e.g. a lock timeout is not a sign-out
@@ -398,10 +411,15 @@ function doPost(e) {
     user.role = role;
     historyUser = user;
     let data = fn.run(req, user, role);
+    const rev = markChange(req, data);   // v6.1: other open apps see this change within seconds
+    const me = role === 'staff' && req.action === 'boot' ? data.me : null;   // the person's own sign-in answer, like 'me'
     if (role === 'staff' && !['me', 'billSettingsGet', 'getSettings', 'listMySessions', 'prefsGet'].includes(req.action)) data = staffRedact(req.action, data, staffHide());
-    return json({ ok: true, data });
+    if (me) data.me = me;
+    return json(rev ? { ok: true, data, rev } : { ok: true, data });
   } catch (err) {
     console.error(req.action, err && err.stack || err);
+    onceFree();
+    if (CHANGES[req.action] && (!err || !err.code || err.code === 'server')) changed('all');   // stopped half-way: everybody loads again
     return fail(err.code || 'server', String(err.message || err), err.extra);
   }
 }
@@ -459,7 +477,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, sync: 1, ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -504,12 +522,20 @@ const ACTIONS = {
     },
   },
 
+  /* ---------- v6.1 speed: first load in one request, light "did anything change?" check ---------- */
+  boot: { need: 'viewer', run: (req, user, role) => ({ me: ACTIONS.me.run(req, user, role), list: ACTIONS.list.run(req, user, role) }) },
+  sync: { need: 'viewer', run: (req, user, role) => syncRun(req, user, role) },
+  // makes the folders 1–5.5 of a new vehicle right after it was saved (saveVehicle with `lite` does not wait for them)
+  vehicleFolders: { need: 'editor', run: req => { vehicleSlots(assertVehicle(req.id).id, true); return true; } },
+
   list: {
     need: 'viewer',
     run: (req, user, role) => {
+      const chg = chgRead();   // read BEFORE the listing: a change made meanwhile is found by the next check
       const root = rootId();
-      const all = listAll(tagQuery('item'));
-      const subs = listAll(tagQuery('sub'));
+      treeLoad();   // v6.1: one Drive query instead of one per tag
+      const all = listTag('item');
+      const subs = listTag('sub');
       const customers = all.filter(f => f.mimeType === FOLDER && (f.parents || []).indexOf(root) >= 0).map(toCustomer);
       const ids = {};
       customers.forEach(c => { ids[c.id] = c; c.folders = {}; });
@@ -520,11 +546,11 @@ const ACTIONS = {
       });
       const tree = vehicleTree(ids);   // v4: customer -> month -> plate -> 5 folders
       const cdocs = {}, cslotOf = {};
-      listAll(tagQuery('cdocs')).forEach(d => {
+      listTag('cdocs').forEach(d => {
         const cid = (d.parents || [])[0];
         if (d.mimeType === FOLDER && ids[cid]) cdocs[d.id] = cid;
       });
-      listAll(tagQuery('cslot')).forEach(s => {
+      listTag('cslot').forEach(s => {
         const cid = cdocs[(s.parents || [])[0]], slot = tagOf(s, 'slot');
         if (s.mimeType === FOLDER && cid && Object.prototype.hasOwnProperty.call(CSLOTS, slot)) cslotOf[s.id] = { customer: cid, slot };
       });
@@ -541,12 +567,21 @@ const ACTIONS = {
         files.push(x);
         if (x.invoice) invoices.push(toInvoice(f, x.customerId));
       });
-      const out = { customers, files, invoices, vehicles: tree.vehicles, v: 4 };
+      const out = { customers, files, invoices, vehicles: tree.vehicles, v: 4, rev: chg.n };
+      const young = chg.a.filter(x => Date.now() - x[1] < 60000)[0];
+      if (young) out.soon = young[0] - 1;   // Drive's search can be some seconds late: the app checks these again one by one
       // v5.4 customer numbers: numbering done? + the last number change (admin: for "Undo")
       out.cno = { ready: cnoSeq() !== null };
       if (role === 'admin') { const l = cnoLast(); out.cno.last = l ? { b: l.b, at: l.at, a: l.a } : null; }
       if (role === 'admin') {
-        try { const q = Drive.About.get({ fields: 'storageQuota' }).storageQuota; out.quota = { used: +q.usage || 0, limit: +q.limit || 0 }; } catch (err) { }
+        try {
+          const cache = CacheService.getScriptCache(), kept = cache.get('quota');   // v6.1: asked at most every 10 minutes
+          if (kept) out.quota = JSON.parse(kept);
+          else {
+            const q = Drive.About.get({ fields: 'storageQuota' }).storageQuota; out.quota = { used: +q.usage || 0, limit: +q.limit || 0 };
+            cache.put('quota', JSON.stringify(out.quota), 600);
+          }
+        } catch (err) { }
       }
       return out;
     },
@@ -557,8 +592,8 @@ const ACTIONS = {
     run: (req, user) => {
       const c = Object.assign({}, req.customer || {});
       if (roleOf(user.email) === 'staff' && c.id) staffHide().forEach(k => delete c[k]);
-      const name = clean(c.name, 120);
-      if (!name) throw err('bad_request', 'Name is required');
+      let name = clean(c.name, 120);
+      if (!name && !(c.id && c.name === undefined)) throw err('bad_request', 'Name is required');   // v6.1: an edit may leave the name out
       // Merge: fields not sent by the client keep their old value; unknown old keys (incl. the v5.4 number `no`) are kept.
       const merged = old => {
         const d = Object.assign({}, old);
@@ -576,19 +611,23 @@ const ACTIONS = {
         // v5.4: read + write under the lock, so a number change (cnoSwap) running at the same time is never overwritten
         return withLock(() => {
           const cur = assertCustomer(c.id), old = parseObj(cur.description);
+          if (!name) name = cur.name;
           const d = merged(old);
+          checkBase(req.base, c, Object.assign({}, old, { name: cur.name }), Object.assign({}, d, { name }));   // v6.1
           d.updBy = user.email;
           const out = toCustomer(Drive.Files.update({ name, description: JSON.stringify(d) }, c.id, null, { fields: FIELDS }));
           histEdit('customer', c.id, c.id, name, Object.assign({}, old, { name: cur.name }), Object.assign({}, d, { name }), ['name'].concat(Object.keys(CFIELDS)), user);
           return out;
         });
       }
+      const uid = onceUid(req.uid), had = uid && onceStart(uid, req.retry);
+      if (had) return Object.assign(toCustomer(assertCustomer(had)), { folders: {} });   // v6.1: the answer was lost, the customer is already there
       const root = rootId();
       const first = merged({});
-      const make = () => Drive.Files.create({
+      const make = () => onceDone(uid, Drive.Files.create({
         name, description: JSON.stringify(first), mimeType: FOLDER, parents: [root],
-        appProperties: { bimeyar: 'item', kind: 'customer', by: user.email.slice(0, 100) },
-      }, null, { fields: FIELDS });
+        appProperties: Object.assign({ bimeyar: 'item', kind: 'customer', by: user.email.slice(0, 100) }, uid ? { uid } : {}),
+      }, null, { fields: FIELDS }));
       // v5.4: after the one-time numbering (CNO_SEQ set) a new customer gets the next number, never one used before
       const f = cnoSeq() === null ? make() : withLock(() => {
         const n = cnoTop(cnoLive()) + 1;
@@ -619,9 +658,9 @@ const ACTIONS = {
       if (user && roleOf(user.email) === 'staff' && staffHide().includes('note')) delete input.note;
       const fields = vehicleFields(input);
       if (v.id) {
-        const own = assertVehicle(v.id);
-        const cur = Drive.Files.get(v.id, { fields: FIELDS });
+        const own = assertVehicle(v.id), cur = own.file;
         const d = vehicleMerge(parseObj(cur.description), fields, user, true);
+        checkBase(req.base, fields, parseObj(cur.description), d);   // v6.1
         const oldPlate = parseObj(cur.description).plate || tagOf(cur, 'plate') || cur.name;
         if (d.plate !== oldPlate && req.confirmPlate !== true) {
           const e = err('plate_confirm', 'Confirm the plate change'); e.extra = { old: oldPlate, new: d.plate }; throw e;
@@ -631,7 +670,7 @@ const ACTIONS = {
         if (fileName(d.plate) !== cur.name) { res.name = fileName(d.plate); res.appProperties = { plate: tagVal(d.plate) }; }
         const f = Drive.Files.update(res, v.id, null, { fields: FIELDS });
         histEdit('vehicle', v.id, own.customer, d.plate, parseObj(cur.description), d, Object.keys(VFIELDS), user);
-        const out = toVehicle(f, own.customer, own.ym, vehicleSlots(v.id, true));
+        const out = toVehicle(f, own.customer, own.ym, req.lite === true ? {} : vehicleSlots(v.id, true));
         const want = ymOf(Object.assign({ createdAt: cur.createdTime }, d));
         if (want !== own.ym) out.monthMove = { from: own.ym, to: want };
         return out;
@@ -667,7 +706,7 @@ const ACTIONS = {
         histRecord('edit', 'vehicle', { id: hit.id, cid: v.customerId, label: first.plate },
           histDiff(parseObj(assertCustomer(v.customerId).description), first, Object.keys(VFIELDS)), { ops, legacy: true }, user);
       }
-      const slots = vehicleSlots(hit.id, true);
+      const slots = req.lite === true ? {} : vehicleSlots(hit.id, true);   // v6.1 lite: the app asks for the folders right after (vehicleFolders)
       return toVehicle(Drive.Files.get(hit.id, { fields: FIELDS }), v.customerId, ym, slots);
     }),
   },
@@ -700,6 +739,9 @@ const ACTIONS = {
       assertCustomer(m.customerId);
       const customerSlot = cslotRequest(m);
       if (!req.data) throw err('bad_request', 'No file data');
+      // v6.1: `uid` = this file of this upload. Sent again after a lost answer, it returns the saved file, never a second one.
+      const uid = onceUid(m.uid), had = uid && onceStart(uid, m.retry);
+      if (had) { const f = assertFile(had); return toFileOf(f, ownerOf(f)); }
       const bytes = Utilities.base64Decode(req.data);
       if (bytes.length > MAX_BYTES) throw err('too_big', 'File is larger than 25 MB');
       const orig = clean(m.orig, 200);   // v3.2: the original file name, kept in the description
@@ -730,10 +772,11 @@ const ACTIONS = {
       };
       if (ptypeOf(m.ptype)) props.ptype = ptypeOf(m.ptype);      // v5.2, optional
       if (nmtypeOf(m.nmtype)) props.nmtype = nmtypeOf(m.nmtype);
-      const f0 = Drive.Files.create({
+      if (uid) props.uid = uid;
+      const f0 = onceDone(uid, Drive.Files.create({
         name, mimeType: mime, parents: [parent], description: descJoin(clean(roleOf(user.email) === 'staff' && staffHide().includes('note') ? '' : m.note, 2000), orig ? [ORIG + orig] : []),
         appProperties: props,
-      }, blob, { fields: FIELDS });
+      }, blob, { fields: FIELDS }));
       const saved = settleName(f0, parent);
       histRecord('create', 'file', { id: saved.id, cid: m.customerId, label: saved.name }, [], { ops: [{ type: 'file', id: saved.id, cid: m.customerId, changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
       return toFileOf(saved, own);
@@ -747,6 +790,11 @@ const ACTIONS = {
       if (user && roleOf(user.email) === 'staff' && staffHide().includes('note')) delete f.note;
       const m = assertFile(f.id);
       const own = ownerOf(m);
+      if (req.base) {   // v6.1
+        const now = toFileOf(m, own);
+        Object.keys(req.base).forEach(k => { if (k in f && String(f[k] || '') === String(req.base[k] || '') && k in now) f[k] = now[k] || ''; });   // not touched in the form: keep what is saved now
+        checkBase(req.base, f, now, f);
+      }
       const res = { name: clean(f.name, 200) || undefined, appProperties: { type: type(f.type), expiry: date(f.expiry) } };
       const isInv = isInvKind(m.appProperties);
       if (tagOf(m, 'kind') === 'bill') delete res.name;   // a bill PDF keeps its name (old RI invoices unchanged)
@@ -1098,7 +1146,7 @@ const ACTIONS = {
   getFile: {
     need: 'viewer',
     run: req => {
-      assertFile(req.id);
+      assertFileRead(req.id);
       const blob = DriveApp.getFileById(req.id).getBlob();
       return { mime: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
     },
@@ -1117,7 +1165,7 @@ const ACTIONS = {
       const hit = cache.getAll(ids.map(id => 'th:' + id)) || {};
       const out = {};
       ids.forEach(id => {
-        try { assertFile(id); } catch (e1) { return; }
+        try { assertFileRead(id); } catch (e1) { return; }
         const k = 'th:' + id;
         if (hit[k] !== undefined) { if (hit[k]) out[id] = hit[k]; return; }
         let url = '';
@@ -1736,11 +1784,216 @@ function staffRedact(action, data, hide) {
 function aclGet() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('ACL') || '{}'); } catch (e) { return {}; }
 }
+// The access list is always read fresh, never cached. v6.1: markChange() also tells every open app to check its access again.
 function aclPut(acl) { PropertiesService.getScriptProperties().setProperty('ACL', JSON.stringify(acl)); }
 function aclView() {
   const acl = aclGet();
   const list = Object.keys(acl).sort().map(email => ({ email, role: acl[email] }));
   return [{ email: ownerEmail(), role: 'admin', owner: true }].concat(list);
+}
+
+/* ============================ v6.1 one shared change marker + light check + safe saving ============================ */
+/**
+ * changed(kind, ids) is the ONE place that says "something was saved". Every open app asks `sync` every ~12 s, sees the
+ * new number and fetches ONLY the listed records. Normally nobody calls it by hand: doPost calls it for every action in
+ * CHANGES below, so a NEW WRITE ACTION needs one line there (tests/sync.test.mjs fails when an action is not classified).
+ * Call it directly only from code that saves data without doPost (a trigger).
+ *   kinds with ids:  customer, vehicle, file (the app fetches these records again)
+ *   kinds without:   prb, bill, avatar, settings, access (the app loads that part again when it needs it); a new part
+ *                    (e.g. 'quote', 'income') may use its own word: the app hands unknown kinds to its listeners
+ *   'all':           too much changed: every app loads the list again
+ * changed([[kind, ids], …]) marks several kinds as one change. Stored: the number in the Script Property CHG_N (never
+ * goes back), the last CHG_KEEP changes (ids only, no customer data) in CacheService. Cache lost = apps load the list again.
+ */
+const CHG_KEEP = 80, CHG_TTL = 21600, CHG_IDS = 40;
+function changed(kind, ids) {
+  const items = (Array.isArray(kind) ? kind : [[kind, ids]]).map(x => [String(x[0]), [].concat(x[1] || []).filter(Boolean).map(String)]);
+  const what = items.some(x => x[0] === 'all' || x[1].length > CHG_IDS) ? [['all', []]] : items;
+  const put = c => {
+    PropertiesService.getScriptProperties().setProperty('CHG_N', String(c.n));
+    CacheService.getScriptCache().put('chg', JSON.stringify(c), CHG_TTL);
+    return c.n;
+  };
+  try {
+    return withLock(() => {
+      const c = chgRead(true);
+      return put({ n: c.n + 1, a: c.a.concat([[c.n + 1, Date.now(), what]]).slice(-CHG_KEEP) });
+    });
+  } catch (e) {   // no lock in time: a jump in the number makes every app load the list again (never a missed change)
+    try { return put({ n: chgRead(true).n + 1000, a: [] }); } catch (e2) { console.error('change marker failed', e2 && e2.message); return 0; }
+  }
+}
+/** { n, a: [[number, time, [[kind, ids]]]] }. strict (inside changed): the number always comes from the property. */
+function chgRead(strict) {
+  const cache = CacheService.getScriptCache();
+  let c = null;
+  try { c = JSON.parse(cache.get('chg') || 'null'); } catch (e) { }
+  if (c && !strict) return c;
+  const num = () => +(PropertiesService.getScriptProperties().getProperty('CHG_N') || 0) || 0;
+  if (strict) { const n = num(); return c && c.n === n ? c : { n, a: [] }; }
+  try {   // filled under the lock, so an old number never replaces a newer one
+    return withLock(() => { const x = { n: num(), a: [] }; cache.put('chg', JSON.stringify(x), CHG_TTL); return x; });
+  } catch (e) { return { n: num(), a: [] }; }
+}
+/** Every action that changes data others can see -> what changed. (r = request, d = answer) */
+const CHANGES = {
+  saveCustomer: (r, d) => [['customer', d.id]],
+  saveVehicle: (r, d) => [['vehicle', d.id]].concat(r.fromLegacy ? [['customer', d.customerId]] : []),
+  deleteVehicle: r => String(r.id).indexOf('L:') === 0 ? [['customer', String(r.id).slice(2)]] : [['vehicle', r.id]],
+  deleteCustomer: r => [['customer', r.id]],
+  vehicleMonthMove: r => [['vehicle', r.vehicleId]], vehicleMonthUndo: r => [['vehicle', r.vehicleId]],
+  upload: (r, d) => [['file', d.id]], updateFile: (r, d) => [['file', d.id]], moveFile: (r, d) => [['file', d.id]], deleteFile: r => [['file', r.id]],
+  shareFile: r => [['file', r.id]], unshareFile: r => [['file', r.id]],
+  createInvoice: (r, d) => [['file', d.id]], updateInvoice: (r, d) => [['file', d.id]],
+  billSave: (r, d) => [['bill'], ['file', billPdfIds(d)]], billStatus: (r, d) => [['bill'], ['file', billPdfIds(d)]], billDelete: () => [['bill'], ['all']],
+  prbUpload: () => [['prb']], prbUpdate: () => [['prb']], prbShare: () => [['prb']], prbUnshare: () => [['prb']], prbDelete: () => [['prb']],
+  prbDeleteInsured: () => [['prb']], prbInvoice: () => [['prb']], prbImport: () => [['all']],
+  avatarSet: () => [['avatar']], avatarRemove: () => [['avatar']],
+  saveSettings: () => [['settings']], billSettingsSave: () => [['settings']],
+  staffHideSave: () => [['access']], aclSet: () => [['access']], aclRemove: () => [['access']],
+  vehMerge: () => [['all']], histRestore: () => [['all']], backupRestore: () => [['all']], cnoInit: () => [['all']], cnoSwap: () => [['all']], cnoUndo: () => [['all']],
+  renameFiles: () => [['all']], renameUndo: () => [['all']], moveNew: () => [['all']], moveUndo: () => [['all']], restoreNames: () => [['all']], restoreUndo: () => [['all']],
+  aiEditApply: () => [['all']], aiEditUndo: () => [['all']], migrateFolders: () => [['all']],
+};
+function billPdfIds(d) { const p = (d && (d.pdf || (d.summary && d.summary.pdf))) || {}; return Object.keys(p).map(k => p[k]); }
+/** Called by doPost after a successful action. Returns the new number (0 = this action changes nothing). Never throws. */
+function markChange(req, data) {
+  const f = CHANGES[req.action];
+  if (!f) return 0;
+  let items;
+  try { items = f(req, data || {}); } catch (e) { items = [['all']]; }
+  return changed(items);
+}
+
+/**
+ * The light check. Most checks are answered here from CacheService only: no Drive, no Script Property, no Google call.
+ * The answer holds no data ("still number n"), only for a sign-in that was fully checked in the last 5 minutes.
+ * As soon as anything changed (also the access list) the normal way runs: full sign-in and role check, then the data.
+ */
+function syncKey(req) {
+  const id = req.dev ? 'd|' + String(req.dev.sid || '') + '|' + String(req.dev.key || '') : 't|' + String(req.token || '');
+  return 'sy:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, id));
+}
+function syncQuick(req) {
+  try {
+    const key = syncKey(req), got = CacheService.getScriptCache().getAll([key, 'chg']) || {};
+    if (!got[key] || !got.chg) return null;
+    const n = JSON.parse(got.chg).n;
+    return +req.rev === n ? json({ ok: true, data: { rev: n } }) : null;
+  } catch (e) { return null; }
+}
+function syncRun(req, user, role) {
+  const c = chgRead(), from = Number.isFinite(+req.rev) ? +req.rev : -1, out = { rev: c.n, role };
+  try { CacheService.getScriptCache().put(syncKey(req), '1', 300); } catch (e) { }
+  if (from === c.n) return out;
+  const news = c.a.filter(x => x[0] > from), ids = { customer: [], vehicle: [], file: [] }, kinds = {};
+  if (from > c.n || news.length !== c.n - from) { out.full = 1; return out; }
+  news.forEach(x => x[2].forEach(y => { if (ids[y[0]]) ids[y[0]] = ids[y[0]].concat(y[1] || []); else kinds[y[0]] = 1; }));
+  if (req.recheck) delete kinds.all;   // after a full load: only the newest single records are read again
+  out.kinds = Object.keys(kinds);
+  const uniq = a => a.filter((x, i) => a.indexOf(x) === i);
+  Object.keys(ids).forEach(k => { ids[k] = uniq(ids[k]); });
+  if (kinds.all || ids.customer.length + ids.vehicle.length + ids.file.length > 30) { out.full = 1; return out; }
+  const gone = [];
+  // One record, read directly (Drive's search can be late, a direct read is not). A Drive error is never shown as "deleted".
+  const one = (id, make) => {
+    let f;
+    try { f = Drive.Files.get(id, { fields: FIELDS + ',trashed' }); } catch (e) { out.full = 1; return null; }
+    if (f.trashed || isDel(f)) { gone.push(id); return null; }
+    try { return make(f); } catch (e) { if (e.code === 'deleted') gone.push(id); else out.full = 1; return null; }
+  };
+  out.customers = ids.customer.map(id => one(id, () => toCustomer(assertCustomer(id)))).filter(Boolean);
+  out.vehicles = ids.vehicle.map(id => one(id, () => { const v = assertVehicle(id); return toVehicle(v.file, v.customer, v.ym, {}); })).filter(Boolean);
+  out.invoices = [];
+  out.files = ids.file.map(id => one(id, f => {
+    const own = ownerOf(f), x = toFileOf(f, own);
+    if (x.invoice) out.invoices.push(toInvoice(f, own.customer));
+    return x;
+  })).filter(Boolean);
+  out.gone = gone;
+  return out;
+}
+
+/**
+ * Two people edit the same record: `base` = the values the form showed for the fields it sends. A field that somebody
+ * else changed meanwhile (now != shown, now != sent) stops the whole save; the app shows both values. Without `base`
+ * (apps before v6.1) nothing is checked. Only fields that were really sent are compared (hidden Staff fields never are).
+ */
+function checkBase(base, sent, now, next) {
+  if (!base || typeof base !== 'object') return;
+  const s = v => v == null ? '' : String(v);
+  const list = Object.keys(base).filter(k => Object.prototype.hasOwnProperty.call(sent, k))
+    .map(k => ({ k, was: s(base[k]), now: s(now[k]), mine: s(next[k]) })).filter(x => x.now !== x.was && x.now !== x.mine);
+  if (!list.length) return;
+  const e = err('edit_conflict', 'Changed by somebody else'); e.extra = { fields: list, by: s(now.updBy || now.by) }; throw e;
+}
+
+/* Sent twice = saved once. The app gives every new file / customer its own `uid`; the uid is a tag of the saved item. */
+function onceUid(uid) { return /^[\w-]{8,60}$/.test(String(uid || '')) ? String(uid) : ''; }
+/** '' = go on and save (onceDone afterwards); an id = already saved. 'busy' = the first request is still working on it. */
+function onceStart(uid, retry) {
+  return withLock(() => {
+    const cache = CacheService.getScriptCache(), k = 'up:' + uid, v = cache.get(k);
+    if (v === 'busy' && !retry) throw err('busy', 'Still saving');
+    if (v && v !== 'busy') return v;
+    if (retry) {
+      const hit = (Drive.Files.list({ q: "appProperties has { key='uid' and value='" + uid + "' } and trashed=false", fields: 'files(id,appProperties)', spaces: 'drive' }).files || [])[0];
+      if (hit) { cache.put(k, hit.id, CHG_TTL); return hit.id; }
+      if (v === 'busy') throw err('busy', 'Still saving');
+    }
+    ONCE = k;
+    cache.put(k, 'busy', 370);   // longer than one request can run (6 minutes)
+    return '';
+  });
+}
+let ONCE = '';
+function onceDone(uid, f) { if (uid) { ONCE = ''; try { CacheService.getScriptCache().put('up:' + uid, f.id, CHG_TTL); } catch (e) { } } return f; }
+/** The save failed before anything was made: the same uid may be sent again at once */
+function onceFree() { if (ONCE) { try { CacheService.getScriptCache().remove(ONCE); } catch (e) { } ONCE = ''; } }
+
+/* One Drive query for all tags of the app's own items: the list made ~35 calls before, now 1–3. */
+let TREE = null;
+function tagAny(tags) { return '(' + tags.map(t => "appProperties has { key='bimeyar' and value='" + t + "' }").join(' or ') + ')'; }
+function treeLoad() {
+  try {
+    const got = {}, idx = {};
+    let page, n = 0;
+    do {
+      const r = Drive.Files.list({ q: tagAny(LIVE_TAGS) + ' and trashed=false', fields: 'nextPageToken,files(' + FIELDS + ',trashed)', pageSize: 1000, pageToken: page, spaces: 'drive' });
+      (r.files || []).forEach(f => { const t = tagOf(f, 'bimeyar'); (got[t] = got[t] || []).push(f); if (f.mimeType === FOLDER) idx[f.id] = f; n++; });
+      page = r.nextPageToken;
+    } while (page);
+    if (!n) return;   // nothing at all: let the old way (one query per tag) decide
+    LIVE_IDX = idx;
+    const tree = {};
+    LIVE_TAGS.forEach(t => { tree[t] = (got[t] || []).filter(liveOf); });
+    TREE = tree;
+  } catch (e) { TREE = null; LIVE_IDX = null; console.error('combined list query failed', e && e.message); }
+}
+function listTag(tag) { return TREE ? TREE[tag] || [] : listAll(tagQuery(tag)); }
+
+/**
+ * assertFile for READING (view, download, thumbnails): the folder chain above a file is remembered for up to 10 minutes,
+ * only until the next saved change (its number is in the key). The file itself is always read fresh.
+ */
+function assertFileRead(id) {
+  if (!id) throw err('bad_request', 'Missing id');
+  const f = meta(id);
+  if (f.trashed || f.mimeType === FOLDER || tagOf(f, 'bimeyar') !== 'item') throw err('not_found', 'File not found');
+  const cache = CacheService.getScriptCache(), k = 'own:' + (f.parents || [])[0] + ':' + chgRead().n;
+  if (cache.get(k)) return f;
+  ownerOf(f);
+  cache.put(k, '1', 600);
+  return f;
+}
+function histKnow(ym, id) { try { CacheService.getScriptCache().put('hf:' + ym, id, CHG_TTL); } catch (e) { } }
+function histKnown(ym) {
+  try {
+    const id = CacheService.getScriptCache().get('hf:' + ym);
+    if (!id) return null;
+    const f = Drive.Files.get(id, { fields: FIELDS + ',trashed' });
+    return !f.trashed && !isDel(f) && tagOf(f, 'bimeyar') === 'hist' && tagOf(f, 'ym') === ym ? f : null;
+  } catch (e) { return null; }
 }
 
 /* ============================ drive helpers ============================ */
@@ -1847,13 +2100,19 @@ function histAppend(entry, strict) {
   if (entry.role === 'staff') PropertiesService.getScriptProperties().setProperty('STAFF_LAST', entry.at);
   try {
     withLock(() => {
-      const dir = histDir(true), ym = entry.at.slice(0, 7);
-      const f = listAll("'" + dir + "' in parents and " + tagQuery('hist')).find(x => tagOf(x, 'ym') === ym);
+      const ym = entry.at.slice(0, 7);
+      let f = histKnown(ym), dir = '';   // v6.1: the month file is remembered (checked with one call) instead of searched
+      if (!f) {
+        dir = histDir(true);
+        f = listAll("'" + dir + "' in parents and " + tagQuery('hist')).find(x => tagOf(x, 'ym') === ym);
+        if (f) histKnow(ym, f.id);
+      }
       if (f) { const a = histRead(f); a.push(entry); histWrite(f, a); }
       else {
         const name = 'history-' + ym + '.json';
-        Drive.Files.create({ name, mimeType: 'application/json', parents: [dir], appProperties: { bimeyar: 'hist', ym } },
+        const made = Drive.Files.create({ name, mimeType: 'application/json', parents: [dir], appProperties: { bimeyar: 'hist', ym } },
           Utilities.newBlob(JSON.stringify([entry]), 'application/json', name), { fields: 'id' });
+        histKnow(ym, made.id);
       }
     });
   } catch (e) { console.error('history append failed', e && e.message); if (strict) throw err('server', 'History could not be written: nothing was changed'); }
@@ -2089,7 +2348,7 @@ function vehicleLiveFiles(id) {
 /* v5.6: "live" = not soft-deleted and no soft-deleted folder above it. Cache per request (reset by doPost and after
    every soft delete / restore); the walk stops at the root folder; a Drive error never hides an item. */
 let LIVE = {}, LIVE_ROOT = null, LIVE_IDX = null, LIVE_GETS = 0;
-function liveReset() { LIVE = {}; LIVE_IDX = null; LIVE_GETS = 0; }
+function liveReset() { LIVE = {}; LIVE_IDX = null; LIVE_GETS = 0; TREE = null; }
 /* v5.6.1 speed: after a few single lookups in one request, the app's folders are loaded ONCE (one listing per folder
    tag, includes hidden ones) and the parent chain is read from that index: the main list no longer makes one Drive call
    per folder. Folders outside the index (untagged) still use a single lookup. */
@@ -2097,6 +2356,15 @@ const LIVE_TAGS = ['item', 'sub', 'month', 'vehicle', 'slot', 'cdocs', 'cslot', 
 function liveIndex() {
   if (LIVE_IDX) return LIVE_IDX;
   const idx = {};
+  try {   // v6.1: all folder tags in one query; the old way (one query per tag) stays as the fallback
+    let page;
+    do {
+      const r = Drive.Files.list({ q: "mimeType='" + FOLDER + "' and " + tagAny(LIVE_TAGS) + ' and trashed=false', fields: 'nextPageToken,files(id,parents,appProperties)', pageSize: 1000, pageToken: page, spaces: 'drive' });
+      (r.files || []).forEach(f => { idx[f.id] = f; });
+      page = r.nextPageToken;
+    } while (page);
+    if (Object.keys(idx).length) return LIVE_IDX = idx;
+  } catch (e) { console.error('combined folder query failed', e && e.message); }
   LIVE_TAGS.forEach(t => {
     let page;
     do {
@@ -2138,10 +2406,12 @@ function listAll(q, includeDeleted) {
   return out;
 }
 
+let ROOT_OK = '';   // v6.1: checked once per request (doPost resets it)
 function rootId() {
   const props = PropertiesService.getScriptProperties();
   let id = props.getProperty('ROOT_ID');
-  if (id && alive(id)) return id;
+  if (id && id === ROOT_OK) return id;
+  if (id && alive(id)) return ROOT_OK = id;
   return withLock(() => {
     id = props.getProperty('ROOT_ID');
     if (id && alive(id)) return id;
@@ -2176,7 +2446,8 @@ function assertFile(id) {
   if (!id) throw err('bad_request', 'Missing id');
   const f = meta(id);
   if (f.trashed || f.mimeType === FOLDER || !(f.appProperties && f.appProperties.bimeyar === 'item')) throw err('not_found', 'File not found');
-  ownerOf(f);
+  const own = ownerFind(f);
+  try { Object.defineProperty(f, '_own', { value: own, enumerable: false, configurable: true }); } catch (e) { }
   return f;
 }
 /**
@@ -2186,6 +2457,11 @@ function assertFile(id) {
  * at a customer folder inside the root folder; anything else is refused.
  */
 function ownerOf(f) {
+  const own = f._own;   // v6.1: assertFile checked this very object a moment ago: its answer is used once, not asked twice
+  if (own) { delete f._own; return own; }
+  return ownerFind(f);
+}
+function ownerFind(f) {
   const p = (f.parents || [])[0];
   const pm = meta(p);
   const kind = tagOf(pm, 'bimeyar');
@@ -2254,7 +2530,8 @@ function assertVehicle(id) {
   if (mo.trashed || mo.mimeType !== FOLDER || tagOf(mo, 'bimeyar') !== 'month') throw err('not_found', 'Vehicle not found');
   const cid = (mo.parents || [])[0];
   assertCustomer(cid);
-  return { id: v.id, month: mo.id, customer: cid, ym: tagOf(mo, 'year') + '-' + tagOf(mo, 'month') };
+  LIVE[v.id] = LIVE[mo.id] = LIVE[cid] = true;   // v6.1: just checked (not deleted, not in the trash): the listings below need no second look
+  return { id: v.id, month: mo.id, customer: cid, ym: tagOf(mo, 'year') + '-' + tagOf(mo, 'month'), file: v };
 }
 
 /** "2026-07" when it is a real month, else '' */
@@ -2309,6 +2586,7 @@ function vehicleMerge(old, fields, user, update) {
   Object.keys(fields).forEach(k => { if (fields[k]) d[k] = fields[k]; else delete d[k]; });
   if (!d.plate) throw err('bad_request', 'Plate is required');
   if (d.policyStart && d.policyExpiry && d.policyExpiry <= d.policyStart) throw err('bad_request', 'Expiry must be after start');
+  POLICY_PAIRS.forEach(p => { if ((fields[p + 'Start'] || fields[p + 'End']) && d[p + 'Start'] && d[p + 'End'] && d[p + 'End'] <= d[p + 'Start']) throw err('bad_request', 'Expiry must be after start'); });
   d.by = old.by || user.email;
   if (update) d.updBy = user.email;
   return d;
@@ -2351,17 +2629,17 @@ function vehicleSlots(vid, create) {
 /** All vehicles of the given customers ({ id: customer }), and which folder belongs to which vehicle. */
 function vehicleTree(ids) {
   const monthOf = {}, vehOf = {}, slotOf = {}, vehicles = [];
-  listAll(tagQuery('month')).forEach(m => {
+  listTag('month').forEach(m => {
     const cid = (m.parents || [])[0];
     if (ids[cid] && m.mimeType === FOLDER) monthOf[m.id] = { customer: cid, ym: tagOf(m, 'year') + '-' + tagOf(m, 'month') };
   });
-  listAll(tagQuery('vehicle')).forEach(f => {
+  listTag('vehicle').forEach(f => {
     const mo = monthOf[(f.parents || [])[0]];
     if (!mo || f.mimeType !== FOLDER) return;
     const v = toVehicle(f, mo.customer, mo.ym, {});
     vehOf[f.id] = v; vehicles.push(v);
   });
-  const slots = listAll(tagQuery('slot')).filter(s => s.mimeType === FOLDER);
+  const slots = listTag('slot').filter(s => s.mimeType === FOLDER);
   slots.forEach(s => {
     const k = tagOf(s, 'slot'), v = vehOf[(s.parents || [])[0]];
     if (v && /^[1-5]$/.test(k) && !v.folders[k]) { v.folders[k] = s.id; slotOf[s.id] = { v, slot: k }; }
@@ -2424,7 +2702,7 @@ function monthPlateConflict(target, f) {
 function toVehicle(f, customerId, ym, folders) {
   const d = parseObj(f.description);
   const v = { id: f.id, customerId, ym, folderName: f.name, createdAt: f.createdTime || '', by: d.by || '', folders: folders || {} };
-  Object.keys(VFIELDS).forEach(k => { v[k] = d[k] || ''; });
+  Object.keys(VFIELDS).forEach(k => { if (d[k] || POLICY_KEYS.indexOf(k) < 0) v[k] = d[k] || ''; });
   if (!v.plate) v.plate = tagOf(f, 'plate') || f.name;
   return v;
 }

@@ -245,6 +245,18 @@ Script property to add. Keep `CLAUDE_API_KEY` and `GEMINI_API_KEY` as they are.
 4. Rollback: Manage deployments → edit → **Version 21** → Deploy; frontend tag **`v5.2.0-stable`**. Moved plate folders
    stay where they are (their tags `mmf`/`mmo`/`mmb` are ignored by older versions).
 
+## v6.1.0 update (one shared change marker, light check, faster list, safe saving) = Version 34 (pending deploy)
+
+No new scopes (`appsscript.json` unchanged), no `setup` run. `ACL`, `ROOT_ID` and `BL_SEQ` are not touched. The app makes
+the Script property `CHG_N` (a counter) itself: do not add or change it by hand.
+
+1. Rollback tag `v6.0.1-stable` exists. **Backend first**: the v6.0.1 app works completely with Version 34.
+2. Before the deploy, note the numbers on the dashboard (customers, vehicles, files).
+3. Paste `Code.gs` → **Deploy → Manage deployments → edit (pencil) → Version: New version**, description
+   `v6.1.0 speed + live updates` → **Deploy** (Version 34). Same `/exec` URL.
+4. Reload the app (still v6.0.1): the three numbers must be the same as before. Then merge the frontend.
+5. Rollback: frontend tag **`v6.0.1-stable`** first, then **Version 33**. The new optional fields stay and are ignored.
+
 ## AI usage log
 
 Every AI **attempt** is logged without any customer data (time, provider `prov` = `claude` / `gemini` (v4.4), model, status such as `ok` / `http503` /

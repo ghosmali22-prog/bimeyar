@@ -1,6 +1,7 @@
 // Dashboard calculations only: never mutate or persist the supplied records.
-import { parseDate, addDays, daysBetween, cmpIso, monthStart } from './dates.js';
-import { latestOf, vehiclesOf } from './vehicles.js';
+import { parseDate, addDays, daysBetween, cmpIso, monthStart, yearLooksWrong } from './dates.js';
+import { latestOf, vehiclesOf, plateKey, vinKey, policiesOf, motorIsPrb, samePolicy, bestRecord } from './vehicles.js';
+import { kindOf, nmKindOf } from './sections.js';
 import { latinDigits } from './validate.js';
 import { plateOnly } from './naming.js';
 
@@ -42,28 +43,79 @@ export function greetingOf(hour) { return hour >= 5 && hour < 12 ? 'morning' : h
 /** Payments still to pay whose due date is in the current calendar month (not overdue). */
 export function payThisMonth(items, today) { return items.filter(x => x.d >= 0 && String(x.due).slice(0, 7) === String(today).slice(0, 7)); }
 
+const own = v => (v.customerId || '') + '|' + (plateKey(v.plate) || v.id);
+/** The vehicle of a พ.ร.บ. section row: same chassis, else same plate; of several records the one of the same insurance year */
+export function vehicleOfPrb(row, vehicles) {
+  const vin = vinKey(row.vin), pk = plateKey(plateOnly(row.plate, row.province));
+  let list = vin.length >= 6 ? vehicles.filter(v => vinKey(v.vin) === vin) : [];
+  if (!list.length && pk.length >= 3) list = vehicles.filter(v => plateKey(v.plate) === pk && !(vin.length >= 6 && vinKey(v.vin).length >= 6));
+  return list.length ? bestRecord({ start: parseDate(row.start), end: parseDate(row.end) }, list) : null;
+}
+/** v6.1: vehicle id -> its newest row of the พ.ร.บ. section (read only, nothing is copied) */
+export function prbLinks(prbRows, vehicles) {
+  const out = new Map();
+  for (const row of prbRows) {
+    const v = vehicleOfPrb(row, vehicles); if (!v) continue;
+    if (!out.has(v.id) || cmpIso(parseDate(row.end), parseDate(out.get(v.id).end)) > 0) out.set(v.id, row);
+  }
+  return out;
+}
 /**
- * Policies expiring, all types together (v5.1). Motor = the vehicle policies (S.renew rows: { c, v, exp, d }),
- * Non-Motor = files with an expiry in a vehicle's folder 2 or the customer-level Non-Motor folder (newest per vehicle /
- * customer), พ.ร.บ. = the PRB section rows (newest per chassis / plate, see prbExpiring). Read only.
+ * End dates of all three insurances together. The newest one per vehicle (customer + plate) and type counts, so a
+ * renewed policy replaces the old one. Read only. Sources:
+ *   Motor     = S.renew rows ({ c, v, exp, d });
+ *   Non-Motor = the vehicle's own fields per kind (v6.1), files with an expiry in folder 2 or the customer-level folder;
+ *   พ.ร.บ.     = the vehicle's own fields (v6.1), an old พ.ร.บ. in the Motor fields, files of folder 3, and the พ.ร.บ.
+ *               section rows (linked to the vehicle by chassis / plate; else they open the insured person).
  * Returns { rows (sorted by days left), soon (0..days), expired (< 0), counts: { motor, nonmotor, prb } of `soon` }.
  */
-export function expiringAll({ renew = [], files = [], prbRows = [], today, days = 30 }) {
-  const rows = renew.map(x => ({ kind: 'motor', cid: x.c?.id || '', vid: x.v?.id || '', exp: x.exp, d: x.d }));
-  const nm = new Map();
+export function expiringAll({ renew = [], vehicles = [], files = [], prbRows = [], today, days = 30 }) {
+  const byId = new Map(vehicles.map(v => [v.id, v])), best = new Map(), rows = [];
+  const put = (key, row) => {
+    const exp = parseDate(row.exp); if (!exp) return;
+    if (!best.has(key) || cmpIso(exp, best.get(key).exp) > 0) best.set(key, { ...row, exp, d: daysBetween(today, exp) });
+  };
+  for (const x of renew) if (!(x.v && motorIsPrb(x.v))) rows.push({ kind: 'motor', nm: '', cid: x.c?.id || '', vid: x.v?.id || '', no: x.v?.policyNo || '', insurer: x.v?.insurer || '', exp: x.exp, d: x.d });
+  for (const v of vehicles) for (const p of policiesOf(v)) if (p.kind !== 'motor' && p.end)
+    put(`${p.kind}|${p.nm}|${own(v)}`, { kind: p.kind, nm: p.nm, cid: v.customerId, vid: v.id, no: p.no, insurer: p.insurer, exp: p.end });
   for (const f of files) {
-    if (f.invoice || !f.expiry || !(f.vslot === '2' || f.cslot === 'nm')) continue;
-    const exp = parseDate(f.expiry); if (!exp) continue;
-    const key = f.vslot === '2' ? 'v:' + f.vehicleId : 'c:' + f.customerId;
-    if (!nm.has(key) || cmpIso(exp, nm.get(key).exp) > 0) nm.set(key, { kind: 'nonmotor', cid: f.customerId, vid: f.vslot === '2' ? f.vehicleId : '', fid: f.id, exp, d: daysBetween(today, exp) });
+    const kind = kindOf(f), v = byId.get(f.vehicleId);
+    if (f.invoice || !f.expiry || f.vslot === '5.2' || (kind !== 'nonmotor' && kind !== 'prb') || (f.vehicleId && vehicles.length && !v)) continue;
+    const nm = kind === 'nonmotor' ? nmKindOf(f) : '', at = v ? own(v) : f.vehicleId ? 'v:' + f.vehicleId : 'c:' + f.customerId;
+    // a file without its own kind of Non-Motor: already written in the vehicle's fields with the same end date
+    if (nm && !f.nmtype && v && policiesOf(v).some(p => p.kind === 'nonmotor' && p.end === parseDate(f.expiry))) continue;
+    put(`${kind}|${nm}|${at}`, { kind, nm, cid: f.customerId, vid: f.vehicleId || '', fid: f.id, exp: f.expiry });
   }
-  rows.push(...nm.values());
-  for (const x of prbExpiring(prbRows, today).items) rows.push({ kind: 'prb', insuredId: x.row.insuredId || '', row: x.row, exp: x.end, d: x.d });
-  const ok = rows.filter(x => Number.isFinite(x.d)).sort((a, b) => a.d - b.d);
+  for (const x of prbExpiring(prbRows, today).items) {
+    const v = vehicleOfPrb(x.row, vehicles);
+    put(v ? `prb||${own(v)}` : `prb|r|${x.row.id || x.row.vin || x.row.plate}`, { kind: 'prb', nm: '', cid: v?.customerId || '', vid: v?.id || '', insuredId: x.row.insuredId || '', row: x.row, no: x.row.policyNo || x.row.prbNo || '', insurer: x.row.insurer || '', exp: x.end });
+  }
+  const ok = [...rows, ...best.values()].filter(x => Number.isFinite(x.d)).sort((a, b) => a.d - b.d);
   const soon = ok.filter(x => x.d >= 0 && x.d <= days), expired = ok.filter(x => x.d < 0);
   const counts = { motor: 0, nonmotor: 0, prb: 0 };
   for (const x of soon) counts[x.kind]++;
   return { rows: ok, soon, expired, counts };
+}
+/**
+ * v6.1 "to check": dates of the newest record of each vehicle that look wrong or are missing. Nothing is changed.
+ * [{ vid, cid, why }], why = 'prbInMotor' (a พ.ร.บ. in the Motor fields) | 'samePrb' (Motor has the number or both dates
+ * of the พ.ร.บ.) | 'order' (end not after start, or years later) | 'noEnd' (a policy without end date) |
+ * 'prbNoDate' (a พ.ร.บ. file, but no end date anywhere).
+ */
+export function datesToCheck({ vehicles = [], files = [], prbRows = [] }) {
+  const links = prbLinks(prbRows, vehicles), out = [];
+  for (const v of latestOf(vehicles)) {
+    const all = policiesOf(v), motor = all.find(p => p.kind === 'motor'), row = links.get(v.id);
+    const prb = all.find(p => p.kind === 'prb') || (row ? { no: row.policyNo || '', start: parseDate(row.start), end: parseDate(row.end) } : null);
+    const mine = files.filter(f => f.vehicleId === v.id && !f.invoice && f.vslot !== '5.2');
+    const add = why => out.push({ vid: v.id, cid: v.customerId, why });
+    if (motorIsPrb(v)) add('prbInMotor');
+    else if (motor && prb && ((motor.no && prb.no && samePolicy(motor, prb)) || (motor.start && motor.end && motor.start === prb.start && motor.end === prb.end && !v.policyType))) add('samePrb');
+    if (all.some(p => p.start && p.end && yearLooksWrong(p.start, p.end))) add('order');
+    if (all.some(p => !p.end)) add('noEnd');
+    else if (!prb?.end && mine.some(f => kindOf(f) === 'prb') && !mine.some(f => kindOf(f) === 'prb' && f.expiry)) add('prbNoDate');
+  }
+  return out;
 }
 
 export function prbExpiring(rows, today) {

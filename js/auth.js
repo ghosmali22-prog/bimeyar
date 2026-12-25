@@ -86,6 +86,9 @@ export async function getToken() {
   });
 }
 
+/** v6.1: the token only when it is valid right now ('' otherwise): the background check never opens a Google window */
+export const peekToken = () => token && fresh(payload) ? token : '';
+
 export function signOut() {
   token = null; payload = null;
   try { sessionStorage.removeItem(KEY); } catch { }

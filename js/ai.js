@@ -5,6 +5,7 @@ import { compressImage } from './util.js';
 import { toIsoDate, thaiPhone, thaiId, money, latinDigits, beToCe } from './validate.js';
 import { yearLooksWrong } from './dates.js';
 import { aiTypeOf } from './sections.js';
+import { POLICY_FIELDS } from './vehicles.js';
 
 /** Customer fields, grouped for the forms. */
 export const FIELD_GROUPS = {
@@ -13,7 +14,7 @@ export const FIELD_GROUPS = {
   policy: ['insurer', 'policyNo', 'policyType', 'coverage', 'premium', 'contractDate', 'policyStart', 'policyExpiry'],
 };
 export const ALL_FIELDS = [...FIELD_GROUPS.customer, ...FIELD_GROUPS.vehicle, ...FIELD_GROUPS.policy];
-export const DATE_FIELDS = new Set(['dob', 'contractDate', 'policyStart', 'policyExpiry']);
+export const DATE_FIELDS = new Set(['dob', 'contractDate', 'policyStart', 'policyExpiry', ...POLICY_FIELDS.filter(k => /(Start|End)$/.test(k))]);
 
 /** Which customer fields a document type may change */
 const UPDATES = {
@@ -23,8 +24,8 @@ const UPDATES = {
   prev: ['name', 'nameEn', 'phone', 'idNo', 'address', 'brand', 'model', 'year', 'color', 'plate', 'province', 'vin', 'engineNo'],
   receipt: [],
   other: [],
-  // v4.4.1: a พ.ร.บ. never changes a customer's name (its insured is often a company, not the customer)
-  prb: ['brand', 'model', 'year', 'color', 'plate', 'province', 'vin', 'engineNo', 'insurer', 'policyNo', 'policyType', 'premium', 'contractDate', 'policyStart', 'policyExpiry'],
+  // v6.1: a พ.ร.บ. never changes Motor, vehicle or customer data; its own fields are filled by js/policies.js
+  prb: [],
 };
 
 /* ---------- v4.4.1 helpers ---------- */

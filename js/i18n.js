@@ -1242,7 +1242,7 @@ const V5_TEXT = {
   'cm.undo': ['Put the last AI edit back', 'ย้อนกลับการแก้ไขด้วย AI ล่าสุด', 'بازگرداندن آخرین ویرایش AI'],
   'cf.call': ['Call', 'โทร', 'تماس'],
   'cf.upload': ['Upload file', 'อัปโหลดไฟล์', 'آپلود فایل'],
-  'ex.sub30': ['Motor, Non‑Motor and พ.ร.บ. that expire within 30 days, and the ones already expired', 'Motor, Non‑Motor และ พ.ร.บ. ที่จะหมดอายุภายใน 30 วัน รวมถึงที่หมดอายุแล้ว', 'بیمه‌نامه‌های Motor، Non‑Motor و พ.ร.บ.‎ که در ۳۰ روز آینده منقضی می‌شوند و مواردی که قبلاً منقضی شده‌اند'],
+  'ex.sub30': ['End dates of Motor, Non‑Motor and พ.ร.บ., nearest first', 'วันหมดอายุของ Motor, Non‑Motor และ พ.ร.บ. เรียงจากใกล้ที่สุด', 'تاریخ پایان Motor، Non‑Motor و พ.ร.บ.، نزدیک‌ترین اول'],
 
   // v5.1.1 photo wallpapers
   'bg.sky': ['Sky', 'ท้องฟ้า', 'آسمان'],
@@ -1398,6 +1398,70 @@ const CV_TEXT = {
   'cv.busy': ['Too many conversions. Try again in an hour.', 'แปลงไฟล์บ่อยเกินไป ลองอีกครั้งในอีกหนึ่งชั่วโมง', 'تعداد تبدیل‌ها زیاد شد. یک ساعت دیگر دوباره امتحان کن.'],
   'cv.gone': ['This file is no longer available.', 'ไฟล์นี้ไม่มีแล้ว', 'این فایل دیگر در دسترس نیست.'],
 };
+// v6.1: plate search, separate dates per insurance, instant saving, live updates
+const V61_TEXT = {
+  'sv.saving': ['Saving {x}…', 'กำลังบันทึก {x}…', 'در حال ذخیرهٔ {x}…'],
+  'sv.mini': ['saving…', 'กำลังบันทึก…', 'در حال ذخیره…'],
+  'sv.failed': ['Not saved: {x}', 'ยังไม่ได้บันทึก: {x}', 'ذخیره نشد: {x}'],
+  'sv.failedT': ['Not saved: {x}. {y}', 'ยังไม่ได้บันทึก: {x} {y}', 'ذخیره نشد: {x}. {y}'],
+  'sv.needYou': ['Not saved yet, please choose: {x}', 'ยังไม่ได้บันทึก กรุณาเลือก: {x}', 'هنوز ذخیره نشده، انتخاب کنید: {x}'],
+  'sv.show': ['Show', 'ดู', 'نمایش'],
+  'sv.retry': ['Try again', 'ลองอีกครั้ง', 'دوباره امتحان کن'],
+  'sv.form': ['Open the form', 'เปิดแบบฟอร์ม', 'باز کردن فرم'],
+  'sv.drop': ['Discard', 'ทิ้ง', 'دور انداختن'],
+  'sv.dropQ': ['Discard the changes of {x}? They were not saved.', 'ทิ้งการแก้ไขของ {x} หรือไม่ ข้อมูลนี้ยังไม่ได้บันทึก', 'تغییرات {x} دور انداخته شود؟ این تغییرات ذخیره نشده‌اند.'],
+  'sv.confT': ['Somebody else changed the same thing', 'มีคนอื่นแก้ไขข้อมูลเดียวกัน', 'شخص دیگری همین مورد را تغییر داده'],
+  'sv.confTip': ['{x} saved another value while you were typing. Nothing of yours was saved yet. Choose which value is right.', '{x} บันทึกค่าอื่นขณะที่คุณกำลังพิมพ์ ข้อมูลของคุณยังไม่ได้บันทึก กรุณาเลือกค่าที่ถูกต้อง', 'وقتی شما می‌نوشتید، {x} مقدار دیگری ذخیره کرد. مقدار شما هنوز ذخیره نشده. مقدار درست را انتخاب کنید.'],
+  'sv.someone': ['Somebody', 'มีคน', 'یک نفر'],
+  'sv.now': ['Saved now', 'ค่าที่บันทึกอยู่', 'مقدار ذخیره‌شده'],
+  'sv.mine': ['Your value', 'ค่าของคุณ', 'مقدار شما'],
+  'sv.later': ['Later', 'ภายหลัง', 'بعداً'],
+  'sv.empty': ['empty', 'ว่าง', 'خالی'],
+  'sv.keptOther': ['The saved values were kept', 'เก็บค่าที่บันทึกไว้แล้ว', 'مقدارهای ذخیره‌شده ماند'],
+  'sv.same': ['Nothing was changed', 'ไม่มีการเปลี่ยนแปลง', 'چیزی تغییر نکرده'],
+  'sv.waitCust': ['The customer is not saved yet. Save the customer first, then try again.', 'ยังไม่ได้บันทึกลูกค้า กรุณาบันทึกลูกค้าก่อน แล้วลองอีกครั้ง', 'مشتری هنوز ذخیره نشده. اول مشتری را ذخیره کنید، بعد دوباره امتحان کنید.'],
+  'sv.busy': ['The server is still working on it. Try again in a moment.', 'เซิร์ฟเวอร์กำลังทำงานอยู่ กรุณาลองอีกครั้งในอีกสักครู่', 'سرور هنوز مشغول این کار است. کمی بعد دوباره امتحان کنید.'],
+  'sv.deleting': ['Deleting…', 'กำลังลบ…', 'در حال حذف…'],
+  'lv.role': ['Your access was changed. The app loads again.', 'สิทธิ์ของคุณเปลี่ยนแปลง แอปกำลังโหลดใหม่', 'دسترسی شما تغییر کرد. برنامه دوباره باز می‌شود.'],
+  'up.run': ['Uploading: {n} of {m} saved', 'กำลังอัปโหลด: บันทึกแล้ว {n} จาก {m}', 'در حال آپلود: {n} از {m} ذخیره شد'],
+  'up.bad': ['{n} files were not uploaded', 'อัปโหลดไม่สำเร็จ {n} ไฟล์', '{n} فایل آپلود نشد'],
+  'up.info': ['Show files', 'แสดงไฟล์', 'نمایش فایل‌ها'],
+  'up.dropQ': ['Discard {n} files that were not uploaded? The files on your device stay.', 'ทิ้ง {n} ไฟล์ที่ยังไม่ได้อัปโหลดหรือไม่ ไฟล์ในเครื่องของคุณยังอยู่', '{n} فایل آپلودنشده کنار گذاشته شود؟ فایل‌ها روی دستگاه شما می‌مانند.'],
+  'up.st.wait': ['Waiting', 'รอ', 'در نوبت'],
+  'up.st.prep': ['Preparing', 'กำลังเตรียม', 'آماده‌سازی'],
+  'up.st.send': ['Sending', 'กำลังส่ง', 'در حال ارسال'],
+  'up.st.check': ['Checking with the server', 'กำลังตรวจสอบกับเซิร์ฟเวอร์', 'بررسی با سرور'],
+  'up.st.done': ['Saved', 'บันทึกแล้ว', 'ذخیره شد'],
+  'vh.showAll': ['Show all {n} vehicles', 'แสดงรถทั้งหมด {n} คัน', 'نمایش همهٔ {n} ماشین'],
+  'su.askRenew': ['Same plate, but it is not clear if this is a renewal. Where does it belong?', 'ทะเบียนเดียวกัน แต่ไม่ชัดเจนว่าเป็นการต่ออายุหรือไม่ เอกสารนี้อยู่ที่ไหน?', 'همان پلاک است، ولی معلوم نیست تمدید است یا نه. مال کجاست؟'],
+  'su.askSame': ['Put it in {x}', 'ใส่ใน {x}', 'بگذار در {x}'],
+  'su.askNew': ['Renewal: new record ({x})', 'ต่ออายุ: สร้างรายการใหม่ ({x})', 'تمدید است: پروندهٔ جدید ({x})'],
+  'su.otherYear': ['This vehicle already has a policy of this kind with another number or period. The old data stays as it is; only the file is saved here.', 'รถคันนี้มีกรมธรรม์ประเภทนี้อยู่แล้ว (เลขที่หรือช่วงเวลาอื่น) ข้อมูลเดิมจะไม่ถูกแก้ไข บันทึกเฉพาะไฟล์', 'این ماشین از همین نوع بیمه یکی با شماره یا دورهٔ دیگر دارد. اطلاعات قبلی دست نمی‌خورد؛ فقط فایل ذخیره می‌شود.'],
+  'vh.from.prb': ['from the พ.ร.บ.', 'จาก พ.ร.บ.', 'از พ.ร.บ.'],
+  'vh.from.nonmotor': ['from the Non-Motor policy', 'จากกรมธรรม์ Non-Motor', 'از بیمهٔ Non-Motor'],
+  'g.motor': ['Motor policy', 'กรมธรรม์ Motor', 'بیمه‌نامهٔ Motor'],
+  'vh.fromSection': ['(from the พ.ร.บ. section)', '(จากหมวด พ.ร.บ.)', '(از بخش พ.ร.บ.)'],
+  'ex.all': ['All', 'ทั้งหมด', 'همه'],
+  'ex.box': ['Insurance end dates', 'วันหมดอายุประกัน', 'تاریخ پایان بیمه‌ها'],
+  'ex.later': ['Later', 'ภายหลัง', 'بعداً'],
+  'ex.none': ['No end dates here', 'ไม่มีวันหมดอายุในรายการนี้', 'اینجا تاریخ پایانی نیست'],
+  'ex.allRows': ['Show all {n}', 'ดูทั้งหมด {n} รายการ', 'نمایش همهٔ {n} مورد'],
+  'ex.check': ['To check', 'ต้องตรวจสอบ', 'برای بررسی'],
+  'ex.checkSub': ['Missing or mixed dates in older records. Nothing is changed automatically.', 'วันที่หายไปหรือปนกันในข้อมูลเก่า ระบบไม่แก้ไขเอง', 'تاریخ‌های خالی یا قاطی‌شده در رکوردهای قدیمی. چیزی خودکار عوض نمی‌شود.'],
+  'ex.why.prbInMotor': ['A พ.ร.บ. is written in the Motor fields', 'ข้อมูล พ.ร.บ. อยู่ในช่อง Motor', 'اطلاعات พ.ร.บ. در بخش Motor نوشته شده'],
+  'ex.why.samePrb': ['Motor has the same number or dates as the พ.ร.บ.', 'Motor มีเลขที่หรือวันที่เหมือน พ.ร.บ.', 'شماره یا تاریخ Motor با พ.ร.บ. یکی است'],
+  'ex.why.order': ['Start and end date do not fit together', 'วันเริ่มและวันสิ้นสุดไม่สอดคล้องกัน', 'تاریخ شروع و پایان با هم جور نیست'],
+  'ex.why.noEnd': ['A policy has no end date', 'กรมธรรม์ไม่มีวันสิ้นสุด', 'یک بیمه تاریخ پایان ندارد'],
+  'ex.why.prbNoDate': ['There is a พ.ร.บ. file, but no end date', 'มีไฟล์ พ.ร.บ. แต่ไม่มีวันสิ้นสุด', 'فایل พ.ร.บ. هست، ولی تاریخ پایان ندارد'],
+  'cf.basicFrom': ['Source of the basic data', 'ที่มาของข้อมูลพื้นฐาน', 'منبع اطلاعات پایه'],
+};
+// labels of the separate policy fields (js/vehicles.js POLICY_FIELDS)
+{
+  const part = { No: ['number', 'เลขที่', 'شماره'], Insurer: ['insurer', 'บริษัทประกัน', 'شرکت بیمه'], Start: ['start', 'วันเริ่ม', 'شروع'], End: ['end', 'วันสิ้นสุด', 'پایان'], Premium: ['premium', 'เบี้ย', 'حق بیمه'] };
+  const kind = { prb: ['พ.ร.บ.', 'พ.ร.บ.', 'พ.ร.บ.'], nmCarrier: ['Carrier', 'ขนส่ง (Carrier)', 'Carrier'], nmCargo: ['Cargo', 'สินค้า (Cargo)', 'Cargo'], nmFire: ['Fire', 'อัคคีภัย', 'آتش‌سوزی'], nmPa: ['PA', 'อุบัติเหตุ (PA)', 'PA'], nmLiability: ['Liability', 'ความรับผิด', 'مسئولیت'], nmOther: ['Non-Motor', 'Non-Motor', 'Non-Motor'] };
+  for (const [k, a] of Object.entries(kind)) for (const [p, b] of Object.entries(part)) V61_TEXT[`cf.${k}${p}`] = a.map((x, i) => `${x} · ${b[i]}`);
+}
+Object.assign(V5_TEXT, V61_TEXT);
 Object.assign(V5_TEXT, CV_TEXT);
 Object.assign(V5_TEXT, V53_TEXT);
 for (const [key, values] of Object.entries(V5_TEXT)) {
