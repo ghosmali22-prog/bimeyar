@@ -5,11 +5,13 @@ import { VFIELDS } from '../js/vehicles.js';
 import { Revs } from '../js/live.js';
 
 export const OLD_STORE = new URL('./fixtures/store-remote-v6.0.1.js', import.meta.url);
-export const NEW_STORE = new URL('../js/store-remote.js', import.meta.url);
+export const V611_STORE = new URL('./fixtures/store-remote-v6.1.1.js', import.meta.url);
+/** STORE=v6.1.1: the same tests with the frozen client of v6.1.1 (tests/compat-v611.test.mjs) */
+export const NEW_STORE = process.env.STORE === 'v6.1.1' ? V611_STORE : new URL('../js/store-remote.js', import.meta.url);
 
 /** One backend; people are 'owner', 'editor', 'staff', 'viewer' (their "token" is their name). */
 export function lab() {
-  const x = loadBackend('ACTIONS, CHANGES, changed, doPost, liveReset, staffHide, testAuth: f => { verify = f; json = x => x; }');
+  const x = loadBackend('ACTIONS, CHANGES, NO_NEWS, changed, doPost, liveReset, staffHide, testAuth: f => { verify = f; json = x => x; }');
   x.props.ACL = JSON.stringify({ 'editor@example.com': 'editor', 'staff@example.com': 'staff', 'viewer@example.com': 'viewer' });
   x.B.testAuth(token => { if (!token) throw new Error('no token'); return { email: token + '@example.com', name: token }; });
   x.log = [];                                    // every request: [person, action]

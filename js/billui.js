@@ -10,6 +10,8 @@ import { FOLDERS, CSLOTS } from './config.js';
 import { renderBill, billFonts, LOGO, PAGE } from './billpaper.js';
 import { initEditor, loadLayouts, startEditor, stopEditor, layoutOf, editorBar, markEditor, allLayouts } from './billedit.js';
 import { isoToday } from './dates.js';
+import { saveDraft, loadDraft, listDrafts, dropDraft } from './billdraft.js';
+import { srcList, srcRecord, srcRestore } from './billsrc.js';
 
 const MONEY = ['net', 'stamp', 'vat', 'total', 'wht', 'final'];
 
@@ -38,30 +40,43 @@ const newReq = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b =>
 
 /** A bill saved before: its own data, bank, wording and layout (an old bill keeps its look). */
 const paying = new Map();   // v5.7: bill id -> its running "paid" save (a reopened bill waits for it)
-export async function openSavedBill(id) {
+export async function openSavedBill(id, dr = null) {   // dr: 'new' = the saved bill, no question; a draft object = its form on top of the saved bill
   const store = x.store(), my = ++opening;
   await paying.get(id)?.catch(() => { });
+  if (!dr) {
+    const found = await loadDraft(who(), 'bill:' + id);
+    if (x.store() !== store || my !== opening) return;
+    if (found) return askDraft(found, () => openSavedBill(id, 'new'));
+  }
   const [rec, setOk, lays] = await Promise.all([store.billGet(id), loadBillSettings().then(s => { SET = s; return true; }, () => { SET = null; return false; }), loadLayouts()]);
   if (x.store() !== store || my !== opening) return;
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
-  const r = rec.bill, k = v => v ?? '';
-  stopEditor(); startEditor(lays, r.layouts, () => preview());
+  const r = rec.bill, k = v => v ?? '', form = dr && typeof dr === 'object' ? dr : null;
+  stopEditor(); startEditor(lays, form?.layouts || r.layouts, () => preview());
   B = { tab: 'edit', view: 'main', err: '', id: rec.id, no: r.no, payable: r.t?.payable ?? 0, reqId: newReq(), ex: { open: false, done: [] }, paid: r.paid || {}, d: {
     customerId: r.customerId, company: !!r.company, issue: r.issue, due: r.due, dueTyped: true, vatRate: r.vatRate,
     cust: { name: k(r.cust?.name), address: k(r.cust?.address) }, insurer: { name: '', address: '', taxId: '', ...r.insurer },
     rows: (r.rows || []).map(w => ({ vehicleId: '', plate: '', policyNo: '', start: '', end: '', insurer: '', net: '', stamp: '', vat: '', total: '', wht: '', final: '', ...w })),
     n: r.n || 1, inst: r.inst || [], part: r.part || {}, bank: { bank: '', name: '', no: '', ...r.bank }, issuer: { ...set().issuer, ...r.issuer },
   } };
-  B.sig = sig();
+  B.sig = sig(); B.base = baseOf(r);
+  startSources(form?.src || r.src);
+  if (form) { B.sig = 'draft'; applyDraft(form); } else draftStart('bill:' + rec.id);
   draw();
 }
 
-export async function openBill(c, vid = '') {
+export async function openBill(c, vid = '', dr = null) {   // dr: see openSavedBill
   const store = x.store(), my = ++opening;
+  if (!dr) {
+    const found = await loadDraft(who(), 'new:' + c.id);
+    if (x.store() !== store || my !== opening) return;
+    if (found) return askDraft(found, () => openBill(c, vid, 'new'));
+  }
+  const form = dr && typeof dr === 'object' ? dr : null;
   const [setOk, lays] = await Promise.all([loadBillSettings().then(s => { SET = s; return true; }, () => { SET = null; return false; }), loadLayouts()]);
   if (x.store() !== store || my !== opening) return;   // signed out, or another bill was opened meanwhile
   if (!setOk) x.toast(x.t('bs.loadErr'), 'err');
-  stopEditor(); startEditor(lays, null, () => preview());
+  stopEditor(); startEditor(lays, form?.layouts || null, () => preview());
   const s = set(), vs = x.vehicles(c.id), v = vs.find(i => i.id === vid) || (vid && x.allVehicles?.(c.id).find(i => i.id === vid)) || vs[0], issue = isoToday();   // v5.7: an older month's card opens ITS vehicle
   const ins = insurerOf(v?.insurer, s.insurers);
   B = { tab: 'edit', view: 'main', err: '', id: '', no: '', reqId: newReq(), ex: { open: false, done: [] }, paid: {}, d: {
@@ -70,8 +85,143 @@ export async function openBill(c, vid = '') {
     rows: v ? [rowOf(v)] : [rowOf({ id: '', plate: '' })], n: 1, inst: [], part: {},
     bank: { bank: '', name: '', no: '', ...(s.banks.find(b => b.def) || s.banks[0] || {}) }, issuer: { ...s.issuer },
   } };
+  startSources(form?.src);
+  if (form) applyDraft(form); else draftStart('new:' + c.id);
   draw();
 }
+
+/* ---------- v6.2 automatic draft (billdraft.js: encrypted, this device, this account, 7 days) ---------- */
+const who = () => x.who?.() || '';
+const DRAFT_MS = 500;
+/** What the saved bill looks like without its payments / PDFs: tells whether someone changed it after the draft */
+function baseOf(r) {
+  const { paid, pdf, updatedAt, updatedBy, ...rest } = r || {}, s = JSON.stringify(rest);
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36) + s.length.toString(36);
+}
+const fileNameOf = id => (x.files?.() || []).find(f => f.id === id)?.name || '';
+const sources = me => srcList(me, fileNameOf);
+const draftSig = () => JSON.stringify([B.d, allLayouts(), sources(B)]);
+function draftStart(slot) { if (!x.canEdit?.()) return; B.slot = slot; B.who = who(); B.store = x.store(); B.sig0 = draftSig(); }
+/** The draft's form on top of a freshly opened bill (number, payments and base stay those of the server) */
+function applyDraft(dr) {
+  const me = B;
+  me.d = JSON.parse(JSON.stringify({ ...me.d, ...dr.d, customerId: me.d.customerId }));
+  const known = new Set((x.allVehicles?.(me.d.customerId) || []).map(v => v.id)), first = x.customer(me.d.customerId)?.legacyHidden;
+  for (const r of me.d.rows) if (r.vehicleId && !known.has(r.vehicleId)) r.vehicleId = r.vehicleId.startsWith('L:') && known.has(first) ? first : '';   // removed or converted meanwhile
+  if (!me.id && dr.reqId) me.reqId = dr.reqId;   // the same request id: the server can never give this bill a second number
+  me.view = dr.view || 'main';
+  me.slot = dr.slot; me.who = who(); me.store = x.store(); me.sig0 = ''; me.drafted = true;
+}
+/** Called after every change (preview() runs then): saves half a second later, only when something really changed */
+function draftSoon() {
+  const me = B; if (!me?.slot) return;
+  clearTimeout(me.dt); me.dt = setTimeout(() => draftNow(me), DRAFT_MS);
+}
+function draftNow(me = B) {
+  if (!me?.slot || me !== B || me.store !== x.store()) return;   // signed out: nothing is written any more
+  clearTimeout(me.dt);
+  const now = draftSig();
+  if (now === me.sig0) { if (me.drafted) { me.drafted = false; dropDraft(me.who, me.slot); } return; }
+  if (now === me.dsig) return;
+  me.dsig = now; me.drafted = true;
+  saveDraft(me.who, me.slot, { v: 1, id: me.id, no: me.no, reqId: me.reqId, base: me.base || '', view: me.view, name: me.d.cust?.name || '', cid: me.d.customerId,
+    d: me.d, layouts: allLayouts(), src: sources(me) });
+}
+/** The bill is saved on the server: its draft is not needed any more; later edits start a new one under the bill's id */
+function draftDone(me, mark) {
+  if (!me.slot) return;
+  const store = me.store;
+  clearTimeout(me.dt); dropDraft(me.who, me.slot);
+  me.drafted = false; me.dsig = ''; me.sig0 = mark; me.base = '';
+  me.slot = 'bill:' + me.id;
+  store.billGet(me.id).then(r => { if (B === me && x.store() === store) { me.base = baseOf(r.bill); me.dsig = ''; draftSoon(); } }, () => { });   // what is saved now: a later draft can tell a foreign change
+}
+const ago = at => { const m = Math.max(0, Math.round((Date.now() - at) / 60000)); return m < 1 ? x.t('dr.now') : m < 60 ? x.t('dr.min', { n: m }) : m < 1440 ? x.t('dr.hour', { n: Math.round(m / 60) }) : x.t('dr.day', { n: Math.round(m / 1440) }); };
+let ASK = null;
+/** "Continue draft" / "Start new". Closing the question changes nothing: the draft stays. */
+function askDraft(dr, fresh, changed = false) {
+  ASK = { dr, fresh, store: x.store(), changed };
+  const t = x.t, saved = !!dr.id;
+  x.sheet({ title: t(changed ? 'dr.changedT' : 'dr.title'), cls: 'small', body: `<div class="dr-ask">${x.icon(changed ? 'alert' : 'history', 26)}<div>
+      <b><bdi>${x.esc(dr.name || '—')}</bdi>${dr.no ? ` · <bdi dir="ltr">${x.esc(dr.no)}</bdi>` : ''}</b><small>${t('dr.saved', { x: ago(dr.at) })}</small></div></div>
+      <p class="sh-text">${t(changed ? 'dr.changedQ' : saved ? 'dr.qSaved' : 'dr.q')}</p>`,
+    foot: `<button type="button" class="btn ghost" data-act="bl-dr-new">${t(saved ? 'dr.openSaved' : 'dr.new')}</button><span class="sp"></span><button type="button" class="btn primary" data-act="bl-dr-go">${x.icon('edit', 16)}<span>${t('dr.go')}</span></button>` });
+  x.onClose(() => { ASK = null; });
+}
+/** Continue: the server is asked first whether this bill already has a number (saved, or deleted meanwhile). */
+async function resumeDraft(dr, sure = false) {
+  const store = x.store(), cust = x.customer(dr.cid);
+  if (!cust) return x.toast(x.t('dr.noCust'), 'err');
+  let c;
+  try { c = await store.billDraftCheck({ id: dr.id || '', reqId: dr.reqId || '', cid: dr.cid }); }
+  catch (e) {
+    if (x.store() === store) x.toast(x.t('dr.checkErr'), 'err');   // no answer: the draft stays as it is
+    return false;
+  }
+  if (x.store() !== store) return;
+  if (c.state === 'saved') {
+    if (!sure && c.issued) {
+      const rec = await store.billGet(c.id);
+      if (x.store() !== store) return;
+      if (dr.base !== baseOf(rec.bill)) return askDraft({ ...dr, id: c.id, no: c.no }, () => openSavedBill(c.id, 'new'), true);
+    }
+    await openSavedBill(c.id, dr);
+    if (!dr.id) x.toast(x.t('dr.hasNo', { no: c.no }));
+    return;
+  }
+  // 'free' = no number yet; 'deleted' = its number is used and stays used: the form becomes a NEW bill
+  const next = c.state === 'deleted' ? { ...dr, id: '', no: '', base: '', reqId: newReq() } : dr;
+  await openBill(cust, '', next);
+  if (c.state === 'deleted') x.toast(x.t('dr.wasDeleted', { no: c.no || '' }), 'err');
+}
+/** Unfinished bills of this account on this device (Invoices page) */
+export const billDrafts = async () => (await listDrafts(who())).filter(d => x.customer(d.cid));
+
+/* ---------- v6.2 the source files of this bill: a bar above the form; a click shows the file next to the bill ---------- */
+let fileHost = null, fileTop = [0, 0], srcAsk = '';
+const wide = () => matchMedia('(min-width: 901px)').matches;
+const myFile = id => (x.files?.() || []).find(f => f.id === id && f.customerId === B.d.customerId);
+const fileShown = () => !!fileHost?.classList.contains('has-vw');
+function startSources(src) { const s = srcRestore(src, myFile); B.pick = s.pick; B.up = s.up; B.lost = s.lost; }
+/** Everything that can be opened, in bar order */
+function srcItems() {
+  return [...(B.pick?.ids || [])].map(myFile).filter(Boolean).map(f => ({ id: f.id, name: f.name, f }))
+    .concat((B.up || []).map(u => ({ id: u.id, name: u.name, file: u.file })));
+}
+function srcHtml() {
+  const t = x.t, items = srcItems(), lost = B.lost || [];
+  if (!items.length && !lost.length) return '<div class="bl-src" id="blSrc" hidden></div>';
+  const on = fileShown() ? B.shown : '';
+  return `<div class="bl-src" id="blSrc" role="group" aria-label="${x.esc(t('src.title'))}"><b class="bl-src-t">${x.icon('folder', 15)}<span>${t('src.title')}</span></b><div class="bl-src-l">
+    ${lost.map((l, k) => `<span class="bl-chip lost" title="${x.esc(l.name)}">${x.icon('alert', 15)}<span dir="auto">${x.esc(l.name || t('src.file'))}</span>${x.canEdit?.() ? `<button type="button" class="btn ghost sm" data-act="bl-src-again" data-k="${k}">${t('src.again')}</button>` : ''}<button type="button" class="icon-btn sm" data-act="bl-src-drop" data-k="${k}" aria-label="${x.esc(t('u.remove'))}">${x.icon('x', 13)}</button></span>`).join('')}
+    ${items.map(i => `<button type="button" class="bl-chip${i.id === on ? ' on' : ''}" data-act="bl-src-open" data-id="${x.esc(i.id)}" aria-pressed="${i.id === on}" title="${x.esc(i.name)}">${x.icon('eye', 15)}<span dir="auto">${x.esc(i.name)}</span></button>`).join('')}</div>
+    <input type="file" id="blSrcFile" accept="application/pdf,image/*" class="sr-only" tabindex="-1" aria-hidden="true" data-bl-again></div>`;
+}
+function paintSrc() { const el = $('#blSrc'); if (el && B) { const l = el.querySelector('.bl-src-l')?.scrollLeft || 0; el.outerHTML = srcHtml(); const n = $('#blSrc .bl-src-l'); if (n) n.scrollLeft = l; } }
+function openSource(id) {
+  const items = srcItems(), i = items.findIndex(f => f.id === id), me = B, dock = wide(); if (i < 0) return;
+  if (dock && fileShown() && me.shown === id) return x.closeFile();   // the same chip again closes it
+  if (dock) {
+    if (!fileHost) {
+      fileHost = document.createElement('div'); fileHost.className = 'bl-file'; fileHost.id = 'blFile';
+      fileHost.addEventListener('scroll', e => { if (e.target.classList?.contains('vw-stage')) fileTop = [e.target.scrollTop, e.target.scrollLeft]; }, true);
+    }
+    $('#blFileSlot')?.append(fileHost);
+  }
+  me.shown = id;
+  x.openFile(items, i, { host: dock ? fileHost : null, back: dock ? '' : x.t('src.back'),
+    onShow: it => { if (B === me) { me.shown = it.id; fileTop = [0, 0]; paintSrc(); } },
+    onGone: it => { if (B === me) { const f = items.find(z => z.id === it.id); if (f?.f && me.pick) { me.pick.ids.delete(it.id); (me.lost ||= []).push({ id: it.id, name: f.name, row: pickRow(it.id) }); paintSrc(); paintPick(); } } },
+    onClose: () => { if (B === me) { paintSrc(); fit(); } } });
+  paintSrc();
+}
+/** draw() replaces the whole sheet: the open file (pages, zoom, scroll) is carried over as it is */
+function keepFile() { if (!fileShown()) return; const top = fileTop; $('#blFileSlot')?.append(fileHost); const st = fileHost.querySelector('.vw-stage'); if (st) st.scrollTo(top[1], top[0]); }
+/** A device file for the bar only: never read by the AI again, so no field of the bill changes */
+function addUpload(file) { const u = { id: 'u' + newReq().slice(0, 10), name: file.name || 'file', file }; (B.up ||= []).push(u); return u; }
+function lostFound(k, file) { const l = B.lost?.[k]; if (!l) return; B.lost.splice(k, 1); const u = addUpload(file); draftSoon(); paintSrc(); openSource(u.id); }
 
 /** Everything calculated from the form, or { err } (i18n key). */
 function calc() {
@@ -166,11 +316,11 @@ function pickRow(id) {
   return f ? rowFor(f, B.d.rows, pickVehicles()) : -1;
 }
 function pickOpen() {
-  if (!B.pick) {
+  if (!B.pick || (!B.pick.ids.size && !B.pick.used)) {
     const sug = suggestPicks(x.files?.() || [], B.d.rows, pickVehicles(), B.d.customerId);
-    B.pick = { open: true, ids: new Set(Object.keys(sug)), rowOf: { ...sug }, thumbs: {} };   // a suggestion keeps the row it was made for
+    B.pick = { open: true, ids: new Set(Object.keys(sug)), rowOf: { ...sug }, thumbs: {}, used: true };   // a suggestion keeps the row it was made for
   } else B.pick.open = true;
-  paintPick();
+  paintPick(); draftSoon();
 }
 /** a row's name in the "For vehicle" list: plate + month (two records of one plate stay apart) */
 function rowName(row, k) {
@@ -222,6 +372,7 @@ function paintPick() {
   const list = $('#blPick .bl-pick-list'); if (list) list.scrollTop = top;   // ticking a file keeps the list where it was
   if (focus) $('#blPick ' + focus)?.focus();
   pickThumbs();
+  paintSrc();
 }
 /** Thumbnails of the shown tiles (cloud only; this device shows an icon). Memory only, like the app's tiles. */
 const TH_BATCH = 24;   // the cloud store fetches at most 24 new thumbnails per call
@@ -338,6 +489,7 @@ function draw() {
   const free = x.vehicles(d.customerId).filter(v => !used.has(v.id));
   x.sheet({ title: B.no ? x.t('bill.reopen', { no: `<bdi dir="ltr">${x.esc(B.no)}</bdi>` }) : t('bill.title'), sub: x.esc(d.cust.name), cls: 'bill', body: `
     <div class="seg bl-tabs"><button class="${B.tab === 'edit' ? 'on' : ''}" data-act="bl-tab" data-v="edit">${t('inv.tabEdit')}</button><button class="${B.tab === 'pv' ? 'on' : ''}" data-act="bl-tab" data-v="pv">${t('inv.tabPreview')}</button></div>
+    ${srcHtml()}
     <div class="bl-cols" data-tab="${B.tab}"><form class="form bl-form" data-form="invoice" id="blForm" novalidate>
       <fieldset class="fgroup"><legend>${t('g.customer')}</legend>${seg('bl-co', d.company ? 1 : 0, [[1, t('bill.company')], [0, t('bill.personal')]])}
         ${fld(t('cf.name'), 'cust.name', d.cust.name)}<label class="fld${aiCls('cust.address')}"><span class="fl">${t('cf.address')}</span><textarea data-bl="cust.address" rows="2">${x.esc(d.cust.address)}</textarea></label></fieldset>
@@ -351,9 +503,10 @@ function draw() {
       <fieldset class="fgroup"><legend>${t('bill.bank')}</legend>${s.banks.length ? `<select data-bl-bank>${s.banks.map((b, i) => `<option value="${i}" ${b.id === d.bank.id ? 'selected' : ''}>${x.esc(b.label)}</option>`).join('')}</select>` : `<p class="muted">${t('bill.noBank')}</p>`}</fieldset>
       <div class="totals" id="blSum">${sumHtml(c)}</div>
       ${payHtml(c)}
-    </form><div class="bl-pv"><div class="bl-pvtop">${editorBar()}${zoomBar()}</div><div class="bl-scroll" id="blScroll"><div class="bill-host" id="blHost"></div></div></div></div>`,
+    </form><div class="bl-fileslot" id="blFileSlot"></div><div class="bl-pv"><div class="bl-pvtop">${editorBar()}${zoomBar()}</div><div class="bl-scroll" id="blScroll"><div class="bill-host" id="blHost"></div></div></div></div>`,
     foot: footHtml() });
   x.onClose(endBill);
+  keepFile();
   $('.sheet.bill')?.classList.toggle('bl-full', FULL);
   preview();
 }
@@ -395,7 +548,7 @@ function setFull(on) {
   fit();
 }
 /** Redraw without losing the scroll position of the form (the whole sheet on the phone). */
-function endBill() { B = null; FULL = false; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; }
+function endBill() { draftNow(); clearTimeout(B?.dt); if (fileShown()) x.closeFile(); srcAsk = ''; B = null; FULL = false; stopEditor(); ro?.disconnect(); ro = null; cancelAnimationFrame(raf); raf = 0; }
 function redraw() {
   const top = $('#blForm')?.scrollTop || 0, sh = $('.sheet.bill')?.scrollTop || 0;
   draw();
@@ -403,6 +556,7 @@ function redraw() {
   if ($('.sheet.bill')) $('.sheet.bill').scrollTop = sh;
 }
 function preview() {
+  draftSoon();
   if (raf) return;
   raf = requestAnimationFrame(async () => {
     try { await billFonts(); } catch { /* offline: the fallback font is used */ }
@@ -455,9 +609,10 @@ function onInput(el) {
 }
 async function onChange(el) {
   if (!B) return;
-  if (el.matches?.('input[data-bl-pick]')) { const P = B.pick; if (!P) return; const id = el.dataset.blPick; if (el.checked) P.ids.add(id); else { P.ids.delete(id); delete P.rowOf[id]; } paintPick(); return; }
-  if (el.matches?.('select[data-bl-pick-row]')) { if (B.pick) { B.pick.rowOf[el.dataset.blPickRow] = +el.value; paintPick(); } return; }
-  if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; aiRead(+el.dataset.blAi, files); return; }
+  if (el.matches?.('input[data-bl-pick]')) { const P = B.pick; if (!P) return; const id = el.dataset.blPick; if (el.checked) P.ids.add(id); else { P.ids.delete(id); delete P.rowOf[id]; } if (el.checked && srcAsk) { B.lost = (B.lost || []).filter(l => l.id !== srcAsk); srcAsk = ''; } paintPick(); draftSoon(); return; }
+  if (el.matches?.('select[data-bl-pick-row]')) { if (B.pick) { B.pick.rowOf[el.dataset.blPickRow] = +el.value; paintPick(); draftSoon(); } return; }
+  if (el.matches?.('input[data-bl-again]')) { const file = el.files?.[0]; el.value = ''; if (file) lostFound(B.again, file); return; }
+  if (el.matches?.('input[data-bl-ai]')) { const files = [...(el.files || [])]; el.value = ''; if (files.length <= MAX_PER_ROW && B.aiBusy == null && !B.ex.busy) files.forEach(addUpload); aiRead(+el.dataset.blAi, files); return; }
   if (el.matches?.('[data-bl-add]')) {
     if (B.aiBusy != null || B.pickBusy) { el.value = ''; return x.toast(x.t('bill.aiBusy'), 'err'); }   // v5.7: a late AI answer must land on its own row
     const v = x.vehicles(B.d.customerId).find(i => i.id === el.value); if (!v) return;
@@ -498,7 +653,7 @@ function money(v) {
 /** A deep copy: the PDF, both saves and the "saved" mark use the same snapshot, even if the form is edited meanwhile */
 function data() {
   const c = calc(), inst = B.d.n > 1 ? Array.from({ length: B.d.n }, (_, i) => ({ due: B.d.inst[i]?.due || c.plan?.list[i]?.due || '', pay: money(B.d.inst[i]?.pay || '') })) : [];
-  const d = JSON.parse(JSON.stringify({ ...B.d, inst, layouts: allLayouts(), prb: false }));
+  const d = JSON.parse(JSON.stringify({ ...B.d, inst, layouts: allLayouts(), prb: false, ...(srcRecord(sources(B)).length ? { src: srcRecord(sources(B)) } : {}) }));
   for (const r of d.rows || []) for (const k of MONEY) if (k in r) r[k] = money(r[k]);
   return d;
 }
@@ -537,14 +692,14 @@ async function doExport(f) {
     for (const r of me.d.rows) if (r.vehicleId) r.vehicleId = await x.realVid(r.vehicleId, me.d.customerId);   // the PDF goes into a real vehicle folder 4
     if (B !== me) return;
     if (!B.no) { const r = await store.billSave({ reqId: B.reqId, bill: data(), view: 'main', name: '', pdf: '' }); if (B !== me) return; B.id = r.id; B.no = r.no; }
-    const vm = viewModel(calc()), saved = data(), mark = sig(), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);   // PDF, record and "saved" mark: one snapshot
+    const vm = viewModel(calc()), saved = data(), mark = sig(), dmark = draftSig(), view = B.view === 'main' ? 'main' : String(B.view), name = fileName(vm.no);   // PDF, record and "saved" mark: one snapshot
     off = await renderOff(vm);
     const ex = await import('./billexport.js');
     const pdf = await ex.exportPdf(off.list, { title: vm.no });
     if (B !== me) return;   // closed or another bill opened meanwhile: nothing is saved from a stale screen
     try {
       await store.billSave({ id: me.id, reqId: me.reqId, bill: saved, view, name, pdf: await b64(pdf.blob) });
-      if (B === me) B.sig = mark;   // edits made during the export stay marked as not saved
+      if (B === me) { B.sig = mark; draftDone(me, dmark); }   // edits made during the export stay marked as not saved
       x.toast(x.t(store.kind === 'local' ? 'bill.saved' : 'bill.savedPdf', { no: '⁦' + vm.no + '⁩' }));   // toast escapes; LTR isolate for the number
     } catch (er) { x.toast(x.t('bill.saveErr', { e: er.message || er.code || '' }), 'err'); }   // the download still works
     if (pdf.mode === 'image') x.toast(x.t('bill.pdfImage'));
@@ -587,7 +742,8 @@ export async function deleteBill(info) {   // { id, no, payable (satang), status
   x.toast(t('bill.deleting'));
   try {
     await store.billDelete(info.id, info.no);
-    if (inWin && B === me) endBill();
+    if (inWin && B === me) { clearTimeout(me.dt); me.slot = ''; endBill(); }
+    dropDraft(who(), 'bill:' + info.id);
     x.changed?.();
     if (x.store() === store) x.toast(t('bill.delDone', { no: info.no }));
   } catch (e) {
@@ -597,6 +753,18 @@ export async function deleteBill(info) {   // { id, no, payable (satang), status
   } finally { deleting = false; }
 }
 const ACTS = {
+  async 'bl-dr-go'(el) { const a = ASK; if (!a || a.store !== x.store()) return; ASK = null; x.onClose(null); el.disabled = true;
+    if (await resumeDraft(a.dr, a.changed) === false && el.isConnected) { el.disabled = false; ASK = a; x.onClose(() => { ASK = null; }); } },
+  async 'bl-dr-new'() { const a = ASK; if (!a || a.store !== x.store()) return; ASK = null; x.onClose(null); await dropDraft(who(), a.dr.slot); return a.fresh(); },
+  async 'bl-dr-open'(el) { const dr = await loadDraft(who(), el.dataset.slot); return dr ? resumeDraft(dr) : x.changed?.(); },
+  async 'bl-dr-del'(el) { const dr = await loadDraft(who(), el.dataset.slot); if (dr && !await x.confirm(x.t('dr.delQ', { x: `<b>${x.esc(dr.name || '—')}</b>` }), x.t('dr.del'))) return; await dropDraft(who(), el.dataset.slot); x.changed?.(); },
+  'bl-src-open'(el) { if (B) openSource(el.dataset.id); },
+  'bl-src-drop'(el) { if (B?.lost) { B.lost.splice(+el.dataset.k, 1); paintSrc(); draftSoon(); } },
+  'bl-src-again'(el) {   // a device file: pick it again; a saved file that is gone: choose another one from the saved files
+    const l = B?.lost?.[+el.dataset.k]; if (!l || !x.canEdit?.()) return;
+    if (l.local) { B.again = +el.dataset.k; $('#blSrcFile')?.click(); return; }
+    srcAsk = l.id; if (B.tab !== 'edit') { B.tab = 'edit'; redraw(); } pickOpen(); $('#blPick')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  },
   'bl-del'() { if (B?.id) return deleteBill({ id: B.id, no: B.no, payable: B.payable, status: payStatus() }); },
   'bill-del'(el) { return deleteBill({ id: el.dataset.id, no: el.dataset.no, payable: +el.dataset.amt || 0, status: el.dataset.st }); },
   'bl-pick-open'() { if (B && B.aiBusy == null) pickOpen(); },
@@ -647,7 +815,10 @@ const ACTS = {
 export function initBill(ctx) {
   x = ctx;
   // Esc first leaves the full-screen preview (the app's own Esc handler skips a handled event)
-  window.addEventListener('keydown', e => { if (e.key === 'Escape' && FULL && B && !e.defaultPrevented) { e.preventDefault(); setFull(false); } }, true);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && FULL && B && !e.defaultPrevented) { e.preventDefault(); setFull(false); }
+    else if (e.key === 'Escape' && B && fileShown() && fileHost.isConnected && !e.defaultPrevented) { e.preventDefault(); x.closeFile(); } }, true);
+  window.addEventListener('pagehide', () => { if (B) draftNow(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && B) draftNow(); });
   document.addEventListener('input', e => onInput(e.target));
   document.addEventListener('change', e => onChange(e.target));
   return { ...ACTS, ...initEditor(ctx) };

@@ -257,6 +257,18 @@ the Script property `CHG_N` (a counter) itself: do not add or change it by hand.
 4. Reload the app (still v6.0.1): the three numbers must be the same as before. Then merge the frontend.
 5. Rollback: frontend tag **`v6.0.1-stable`** first, then **Version 33**. The new optional fields stay and are ignored.
 
+## v6.2.0 update (bill files + draft check, net income, quotations, "not renewed") = Version 35 (pending deploy)
+
+New actions only, plus one optional field in `list` (`lapses`). No new scopes, no `setup`. New Script property `QT_SEQ` (made by the
+app with the first quotation). `ACL`, `ROOT_ID` and `BL_SEQ` are not touched.
+
+1. Rollback tag `v6.1.1-stable` exists. **Backend first**: the v6.1.1 app works completely with Version 35.
+2. Compare the code in the editor with `backend/Code.gs` of tag `v6.1.1-stable`: it must be identical (nothing newer is lost).
+3. Paste `backend/Code.gs` of this branch, save, **Deploy → Manage deployments → edit → Version: New version**, description
+   `v6.2.0 quotations + income + not renewed` → **Deploy** (Version 35). Same `/exec` URL.
+4. Open the live v6.1.1 app: sign in, list, open a file, save a small change. Then merge the pull request.
+5. Rollback: frontend tag **`v6.1.1-stable`** first, then **Version 34**. The new folders in `_app` stay and are ignored.
+
 ## AI usage log
 
 Every AI **attempt** is logged without any customer data (time, provider `prov` = `claude` / `gemini` (v4.4), model, status such as `ok` / `http503` /

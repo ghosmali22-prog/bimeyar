@@ -67,9 +67,10 @@ export function prbLinks(prbRows, vehicles) {
  *   Non-Motor = the vehicle's own fields per kind (v6.1), files with an expiry in folder 2 or the customer-level folder;
  *   พ.ร.บ.     = the vehicle's own fields (v6.1), an old พ.ร.บ. in the Motor fields, files of folder 3, and the พ.ร.บ.
  *               section rows (linked to the vehicle by chassis / plate; else they open the insured person).
+ * v6.2 `hide(row, vehicle)`: rows marked "not renewed" (js/lapses.js) are left out of the rows AND of every count.
  * Returns { rows (sorted by days left), soon (0..days), expired (< 0), counts: { motor, nonmotor, prb } of `soon` }.
  */
-export function expiringAll({ renew = [], vehicles = [], files = [], prbRows = [], today, days = 30 }) {
+export function expiringAll({ renew = [], vehicles = [], files = [], prbRows = [], today, days = 30, hide = null }) {
   const byId = new Map(vehicles.map(v => [v.id, v])), best = new Map(), rows = [];
   const put = (key, row) => {
     const exp = parseDate(row.exp); if (!exp) return;
@@ -90,7 +91,7 @@ export function expiringAll({ renew = [], vehicles = [], files = [], prbRows = [
     const v = vehicleOfPrb(x.row, vehicles);
     put(v ? `prb||${own(v)}` : `prb|r|${x.row.id || x.row.vin || x.row.plate}`, { kind: 'prb', nm: '', cid: v?.customerId || '', vid: v?.id || '', insuredId: x.row.insuredId || '', row: x.row, no: x.row.policyNo || x.row.prbNo || '', insurer: x.row.insurer || '', exp: x.end });
   }
-  const ok = [...rows, ...best.values()].filter(x => Number.isFinite(x.d)).sort((a, b) => a.d - b.d);
+  const ok = [...rows, ...best.values()].filter(x => Number.isFinite(x.d) && !hide?.(x, byId.get(x.vid))).sort((a, b) => a.d - b.d);
   const soon = ok.filter(x => x.d >= 0 && x.d <= days), expired = ok.filter(x => x.d < 0);
   const counts = { motor: 0, nonmotor: 0, prb: 0 };
   for (const x of soon) counts[x.kind]++;

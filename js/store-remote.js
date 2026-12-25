@@ -15,7 +15,7 @@ export class ApiError extends Error {
  * v6.1: saves whose answer the app puts on the screen itself. Their change number counts as known; after every other
  * save the next light check brings the changed records.
  */
-const OWN = new Set(['saveCustomer', 'saveVehicle', 'upload', 'updateFile', 'moveFile', 'deleteFile']);
+const OWN = new Set(['saveCustomer', 'saveVehicle', 'upload', 'updateFile', 'moveFile', 'deleteFile', 'prospectSave', 'prospectDelete', 'quoteSave', 'quoteStatus', 'quoteDelete', 'lapseSave', 'lapseUndo']);
 let onRev = null;
 
 function post(body, onProgress, timeout = 300000) {
@@ -120,7 +120,7 @@ export class ApiStore {
     this.fileIds = liveIds;
     for (const f of r.files) f.thumb = this.thumbCache.get(f.id) || '';
     // v5.4: cno = { ready, last } (null with a backend before Version 23: no numbering then)
-    return { customers: r.customers, files: r.files, invoices: r.invoices || [], vehicles: r.vehicles || [], cno: r.cno || null };
+    return { customers: r.customers, files: r.files, invoices: r.invoices || [], vehicles: r.vehicles || [], cno: r.cno || null, lapses: r.lapses || [] };
   }
   /* v5.4 customer numbers (admin): one-time numbering in list order, change / swap, undo the last change */
   cnoInit(order) { return call('cnoInit', { order }); }
@@ -229,6 +229,11 @@ export class ApiStore {
   }
   billList(cid) { return call('billList', { cid }); }
   billGet(id) { return call('billGet', { id }); }
+  /** v6.2: has the bill of this draft a number already? A backend without the check: the request id still prevents a second number. */
+  async billDraftCheck(q) {
+    try { return await call('billDraftCheck', q); }
+    catch (e) { if (e.code === 'bad_request' && e.message === 'Unknown action') return q.id ? { state: 'saved', id: q.id, no: '', issued: true } : { state: 'free' }; throw e; }
+  }
   async billStatus(id, paid) {
     const r = await call('billStatus', { id, paid });
     for (const pdfId of Object.values(r.pdf || {})) { this.blobCache.delete(pdfId); this.thumbCache.delete(pdfId); }
@@ -240,6 +245,24 @@ export class ApiStore {
     return r;
   }
   blSeqReset() { return call('blSeqReset'); }
+  // v6.2 prospects + quotations
+  quoteData() { return call('quoteData'); }
+  prospectSave(q) { return call('prospectSave', q); }
+  prospectConvert(q) { return call('prospectConvert', q); }
+  prospectDelete(id) { return call('prospectDelete', { id }); }
+  quoteSave(q) { return call('quoteSave', q); }
+  quoteStatus(id, status) { return call('quoteStatus', { id, status }); }
+  quoteDelete(id) { return call('quoteDelete', { id }); }
+  // v6.2 "not renewed" marks
+  async lapseList() { return (await call('lapseList')).lapses; }
+  lapseSave(q) { return call('lapseSave', q); }
+  lapseUndo(id) { return call('lapseUndo', { id }); }
+  // v6.2 net income (admin only on the server; kept in memory only on the device)
+  async incomeList() { return (await call('incomeList')).items; }
+  incomeSave(q) { return call('incomeSave', q); }
+  incomeDelete(id) { return call('incomeDelete', { id }); }
+  async incomeHist(id) { return (await call('incomeHist', { id })).items; }
+  incomeUndo(q) { return call('incomeUndo', q); }
   billLayoutSave(type, layout) { return call('billLayoutSave', { type, layout }); }
   billSettingsGet() { return call('billSettingsGet'); }
   billSettingsSave(settings, rev) { return call('billSettingsSave', { settings, rev }); }

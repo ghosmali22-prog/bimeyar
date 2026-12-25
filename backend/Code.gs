@@ -275,11 +275,12 @@ function backupItems() {
     }));
   }
 
+  moneyBackupItems(items, root);
   const setFile = billSetFile(dir);
   if (setFile) items.push({ type: 'billsettings', id: setFile.id, json: billSetRead(setFile) });
   items.push({ type: 'acl', id: 'ACL', json: aclGet() });
   const p = PropertiesService.getScriptProperties(), seq = {};
-  ['CNO_SEQ', 'INV_SEQ', 'BL_SEQ', 'PRB_SEQ'].forEach(k => { if (p.getProperty(k) != null) seq[k] = p.getProperty(k); });
+  ['CNO_SEQ', 'INV_SEQ', 'BL_SEQ', 'PRB_SEQ', 'QT_SEQ'].forEach(k => { if (p.getProperty(k) != null) seq[k] = p.getProperty(k); });
   items.push({ type: 'counters', id: 'sequences', json: seq });
   return items;
 }
@@ -344,7 +345,7 @@ function backupFields(item) {
   if (item.type==='customer') return ['name',...Object.keys(CFIELDS),'del'];
   if (item.type==='vehicle') return [...Object.keys(VFIELDS),'del'];
   if (item.type==='file') return ['name','type','expiry','note','ptype','nmtype','del'];
-  if (item.type==='prbins' || item.type==='prb') return [...Object.keys(item.json||{}),'del'];
+  if (item.type==='prbins' || item.type==='prb' || item.type==='income' || item.type==='prospect' || item.type==='quote' || item.type==='lapse') return [...Object.keys(item.json||{}),'del'];
   return [];
 }
 function backupValue(item, field) {
@@ -377,6 +378,7 @@ function backupRestore(req,user) {
     });
     if(conflicts.length)return {conflicts};
     if(!ops.length)return {restored:0,conflicts:[]};
+    newsOff(ops);   // v6.2
     const h=histEntry('restore','backup',{id:req.id,cid:'',label:'Backup '+tagOf(Drive.Files.get(req.id),'day')},[],{ops},user);
     histAppend(h,true); ops.forEach(op=>histApply(op,op.changes,h.id));
     return {id:h.id,restored:ops.length,conflicts:[]};
@@ -390,7 +392,7 @@ function doPost(e) {
   catch (err) { return fail('bad_request', 'Invalid JSON'); }
   if (req.action === 'sync') { const quick = syncQuick(req); if (quick) return quick; }   // v6.1: "nothing changed" (no data in it)
 
-  liveReset(); LIVE_ROOT = null; ROOT_OK = '';
+  liveReset(); LIVE_ROOT = null; ROOT_OK = ''; NEWS_OFF = false;
   let user;
   try { user = req.dev ? sessionAuth(req.dev) : verify(req.token); }
   catch (err) { return fail(err.code || (req.dev ? 'server' : 'auth'), String(err.message || err), err.extra); }   // e.g. a lock timeout is not a sign-out
@@ -419,7 +421,7 @@ function doPost(e) {
   } catch (err) {
     console.error(req.action, err && err.stack || err);
     onceFree();
-    if (CHANGES[req.action] && (!err || !err.code || err.code === 'server')) changed('all');   // stopped half-way: everybody loads again
+    if (CHANGES[req.action] && CHANGES[req.action] !== NO_NEWS && !NEWS_OFF && (!err || !err.code || err.code === 'server')) changed('all');   // stopped half-way: everybody loads again
     return fail(err.code || 'server', String(err.message || err), err.extra);
   }
 }
@@ -477,7 +479,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, sync: 1, ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, sync: 1, ...moneyFlags(role), ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -571,6 +573,7 @@ const ACTIONS = {
       const young = chg.a.filter(x => Date.now() - x[1] < 60000)[0];
       if (young) out.soon = young[0] - 1;   // Drive's search can be some seconds late: the app checks these again one by one
       // v5.4 customer numbers: numbering done? + the last number change (admin: for "Undo")
+      try { out.lapses = lapsesOf(listTag('lapse'), ids); } catch (e) { console.error('lapses', e && e.message); }   // v6.2 never stops the list
       out.cno = { ready: cnoSeq() !== null };
       if (role === 'admin') { const l = cnoLast(); out.cno.last = l ? { b: l.b, at: l.at, a: l.a } : null; }
       if (role === 'admin') {
@@ -1835,6 +1838,14 @@ function chgRead(strict) {
     return withLock(() => { const x = { n: num(), a: [] }; cache.put('chg', JSON.stringify(x), CHG_TTL); return x; });
   } catch (e) { return { n: num(), a: [] }; }
 }
+/**
+ * v6.2 net income is for admins only: nobody else may learn that anything was recorded, not even as "something changed".
+ * NO_NEWS = this action never makes a change number (also not after an error); NEWS_OFF = the same for ONE request:
+ * histRestore / backupRestore set it when they touch income records only.
+ */
+const NO_NEWS = () => [];
+let NEWS_OFF = false;
+function newsOff(ops) { NEWS_OFF = ops.length > 0 && ops.every(o => o.type === 'income'); }
 /** Every action that changes data others can see -> what changed. (r = request, d = answer) */
 const CHANGES = {
   saveCustomer: (r, d) => [['customer', d.id]],
@@ -1854,14 +1865,20 @@ const CHANGES = {
   vehMerge: () => [['all']], histRestore: () => [['all']], backupRestore: () => [['all']], cnoInit: () => [['all']], cnoSwap: () => [['all']], cnoUndo: () => [['all']],
   renameFiles: () => [['all']], renameUndo: () => [['all']], moveNew: () => [['all']], moveUndo: () => [['all']], restoreNames: () => [['all']], restoreUndo: () => [['all']],
   aiEditApply: () => [['all']], aiEditUndo: () => [['all']], migrateFolders: () => [['all']],
+  // v6.2 prospects + quotations: one kind, the app loads that part again. A converted prospect also brings its customer + vehicle.
+  prospectSave: () => [['quote']], prospectDelete: () => [['quote']], quoteSave: () => [['quote']], quoteStatus: () => [['quote']], quoteDelete: () => [['quote']],
+  prospectConvert: (r, d) => !d.customer ? [] : d.vehicleId === null ? [['quote'], ['all']] : [['quote'], ['customer', d.customer.id], ['vehicle', d.vehicleId]],
+  lapseSave: () => [['lapse']], lapseUndo: () => [['lapse']],   // v6.2 "not renewed"
+  incomeSave: NO_NEWS, incomeDelete: NO_NEWS, incomeUndo: NO_NEWS,
 };
 function billPdfIds(d) { const p = (d && (d.pdf || (d.summary && d.summary.pdf))) || {}; return Object.keys(p).map(k => p[k]); }
 /** Called by doPost after a successful action. Returns the new number (0 = this action changes nothing). Never throws. */
 function markChange(req, data) {
   const f = CHANGES[req.action];
-  if (!f) return 0;
+  if (!f || NEWS_OFF) return 0;
   let items;
   try { items = f(req, data || {}); } catch (e) { items = [['all']]; }
+  if (!items.length) return 0;   // v6.2: nothing was written, or nobody may know
   return changed(items);
 }
 
@@ -2239,6 +2256,7 @@ function histRestore(req, user) {
       return { id: h.id, entry: h };
     }
     const ops = entry.extra.ops || [{ type: entry.type, id: entry.target.id, cid: entry.target.cid, changes: entry.changes }];
+    newsOff(ops);   // v6.2
     const conflict = [], plans = [];
     for (const op of ops) {
       const f = histRaw(op.type === 'legacy' ? op.id.slice(2) : op.id), state = histState(op.type, f), changes = [];
@@ -2352,7 +2370,7 @@ function liveReset() { LIVE = {}; LIVE_IDX = null; LIVE_GETS = 0; TREE = null; }
 /* v5.6.1 speed: after a few single lookups in one request, the app's folders are loaded ONCE (one listing per folder
    tag, includes hidden ones) and the parent chain is read from that index: the main list no longer makes one Drive call
    per folder. Folders outside the index (untagged) still use a single lookup. */
-const LIVE_TAGS = ['item', 'sub', 'month', 'vehicle', 'slot', 'cdocs', 'cslot', 'prbroot', 'prbins', 'app', 'avatars', 'backgrounds', 'history', 'bills'];
+const LIVE_TAGS = ['item', 'sub', 'month', 'vehicle', 'slot', 'cdocs', 'cslot', 'prbroot', 'prbins', 'app', 'avatars', 'backgrounds', 'history', 'bills', 'lapses', 'lapse'];
 function liveIndex() {
   if (LIVE_IDX) return LIVE_IDX;
   const idx = {};
@@ -4323,8 +4341,9 @@ function dailyExpiryDigest() {
   customers.forEach(c => { ids[c.id] = c; });
   const latest = {};
   vehicleTree(ids).vehicles.forEach(v => { const k = v.customerId + '|' + plateKey(v.plate); if (!latest[k] || v.ym > latest[k].ym) latest[k] = v; });
-  const items = Object.keys(latest).map(k => latest[k]).filter(v => v.policyExpiry).map(v => ({ c: { name: ids[v.customerId].name, phone: ids[v.customerId].phone, plate: v.plate, policyExpiry: v.policyExpiry } }));
-  customers.forEach(c => { if (!c.legacyHidden && c.policyExpiry && !latest[c.id + '|' + plateKey(c.plate)]) items.push({ c }); });
+  const off = lapseMail(ids);   // v6.2 "not renewed" leaves this e-mail too
+  const items = Object.keys(latest).map(k => latest[k]).filter(v => v.policyExpiry && !off(v.customerId, v)).map(v => ({ c: { name: ids[v.customerId].name, phone: ids[v.customerId].phone, plate: v.plate, policyExpiry: v.policyExpiry } }));
+  customers.forEach(c => { if (!c.legacyHidden && c.policyExpiry && !latest[c.id + '|' + plateKey(c.plate)] && !off(c.id, Object.assign({}, c, { id: 'L:' + c.id }))) items.push({ c }); });
   const rows = items.map(x => ({ c: x.c, d: day(x.c.policyExpiry) })).filter(x => x.d <= 30 && x.d >= -7).sort((a, b) => a.d - b.d);
   if (!rows.length) return;
   const esc = s => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
@@ -4676,6 +4695,8 @@ function billClean(x) {
     for (const k of Object.keys(layout.text)) layout.text[k] = clean(billLayOwn(billLayOwn(input, 'text'), k), 400);
     rec.layouts[type] = layout;
   }
+  const src = billSrcClean(x.src);
+  if (src.length) rec.src = src;   // v6.2 optional; a bill without it is saved exactly as before
   const totals = blTotals(rec.rows, rec);
   rec.t = Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'payable'].map(k => [k, totals[k]]));
   rec.dues = rec.n > 1 ? Array.from({ length: rec.n }, (_, i) => rec.inst[i] ? rec.inst[i].due : '') : [rec.due];
@@ -4906,3 +4927,502 @@ function billBaht(satang) {
   const n = blAmount(satang), a = blSafe(Math.abs(n));
   return (n < 0 ? '-' : '') + String(blDiv(a, 100)) + '.' + String(blSafe(a % 100)).padStart(2, '0');
 }
+
+/* =====================================================================================================================
+   v6.2 MONEY SECTION (own block, add-only): bill source files + draft check, net income, prospects and quotations.
+   The actions are added to ACTIONS at the end of this block. Shared code above calls only: billSrcClean, moneyFlags.
+   ===================================================================================================================== */
+
+/** What the app may show (feature flags only, never data) */
+function moneyFlags(role) { return role === 'admin' ? { bdraft: 1, qt: 1, lapse: 1, inc: 1 } : { bdraft: 1, qt: 1, lapse: 1 }; }   // `inc` exists for admins only: nobody else learns about it
+
+/* ---------- bill: the saved files it was made from (ids + names only; a file is opened through getFile, which checks it) ---------- */
+function billSrcClean(list) {
+  return (Array.isArray(list) ? list : []).slice(0, 40).map(s => {
+    s = billSetObject(s);
+    const row = Number(s.row);
+    return { id: clean(s.id, 100), name: clean(s.name, 200), row: Number.isInteger(row) && row >= -2 && row < 200 ? row : -2 };
+  }).filter(s => /^[\w-]{3,100}$/.test(s.id));
+}
+/** A draft is continued: does this bill already have a number? Read only. state: free | saved | deleted */
+function billDraftCheck(req) {
+  const id = String(req.id || ''), reqId = String(req.reqId || ''), cid = String(req.cid || '');
+  assertCustomer(cid);
+  let f = null;
+  if (id) {
+    if (!/^[\w-]{3,100}$/.test(id)) throw err('bad_request', 'Invalid bill id');
+    f = billRecordsAll().find(x => x.id === id) || null;
+    if (!f) return { state: 'deleted', no: '' };
+  } else if (/^[A-Za-z0-9_-]{8,64}$/.test(reqId)) f = billRecordsAll().find(x => tagOf(x, 'brq') === reqId) || null;
+  if (!f) return { state: 'free' };
+  if (tagOf(f, 'cid') !== cid) throw err('bad_request', 'Bill customer cannot change');
+  const no = tagOf(f, 'blNo');
+  if (isDel(f) || f.trashed) return { state: 'deleted', no };
+  const pdf = billSetObject(parseObj(f.description).pdf);
+  return { state: 'saved', id: f.id, no, issued: Object.keys(pdf).some(k => !!pdf[k]) };
+}
+
+/* ---------- net income per sale: OWNER AND ADMINS ONLY ----------
+   root/_app/incomes (bimeyar='incomes') → one file per sale (bimeyar='income'), data = JSON in its description.
+   HARD RULE: only the income* actions (need 'admin'), the owner's history and the owner's backup may read these files. Never
+   add income to list, search, bills, quotations, customer files, logs, CacheService or a "something changed" signal. Drive
+   queries for customers use the tag 'item' and can never return them. */
+const INCOME_TYPES = ['motor', 'nonmotor', 'prb'];
+const INCOME_FIELDS = ['amount', 'date', 'ptype', 'note', 'policyNo', 'start', 'py'];
+function incomeDir(create) {
+  const root = create ? rootId() : prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, 'incomes', 'incomes', create) : '';
+}
+/** Deleted ones too (tag del): the caller decides */
+function incomeFiles() {
+  const dir = incomeDir(false);
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery('income'), true).filter(f => f.mimeType !== FOLDER && !f.trashed) : [];
+}
+function incomeOut(f) { return Object.assign({}, parseObj(f.description), { id: f.id }, isDel(f) ? { del: '1', delH: tagOf(f, 'delH') } : {}); }
+function incomeFile(id) {
+  const f = /^[\w-]{3,100}$/.test(String(id || '')) ? incomeFiles().find(x => x.id === id) : null;
+  if (!f) throw err('not_found', 'Income not found');
+  return f;
+}
+function incomeAmount(v) {
+  const m = String(v == null ? '' : v).replace(/[\s,฿]/g, '').match(/^(-?)0*(\d{1,10})(?:\.(\d{1,2}))?$/);
+  if (!m || !Number(m[2] + (m[3] || ''))) return '';
+  return m[1] + m[2] + '.' + ((m[3] || '') + '00').slice(0, 2);
+}
+/** ISO date; a Buddhist year (2400+) becomes CE */
+function moneyDate(v) { return date(String(v == null ? '' : v).trim().replace(/^(2[4-9]\d\d)(?=-)/, y => String(y - 543))); }
+function incomeClean(x) {
+  x = billSetObject(x);
+  const out = { amount: incomeAmount(x.amount), date: moneyDate(x.date), ptype: INCOME_TYPES.indexOf(x.ptype) >= 0 ? x.ptype : '', note: clean(x.note, 500), policyNo: clean(x.policyNo, 80).replace(/\n/g, ' '), start: moneyDate(x.start) };
+  out.py = (out.start || out.date).slice(0, 4);
+  if (!out.amount || !out.date || !out.ptype) throw err('bad_request', 'Invalid income');
+  return out;
+}
+/** Same rule as sameSale() in js/income.js */
+function incomeSame(a, b) {
+  const no = s => String(s || '').replace(/[\s.\-\/]/g, '').toLowerCase();
+  if (a.py !== b.py) return false;
+  if (no(a.policyNo) && no(a.policyNo) === no(b.policyNo)) return true;
+  return a.cid === b.cid && a.ptype === b.ptype && (a.vid === b.vid || (!!plateKey(a.plate) && plateKey(a.plate) === plateKey(b.plate)));
+}
+function incomeDups(rec, id) { return incomeFiles().filter(f => f.id !== id && !isDel(f)).map(incomeOut).filter(r => incomeSame(rec, r)); }
+function incomeLabel(r) { return [r.plate || r.name, r.py].filter(Boolean).join(' · '); }
+function incomeList() { return { items: incomeFiles().map(incomeOut) }; }
+/** Returns { income } or { dup: [...] } (nothing saved): the app asks, then sends confirm: true */
+function incomeSave(req, user) {
+  const input = incomeClean(req.income);
+  return withLock(() => {
+    const at = new Date().toISOString();
+    if (req.id) {
+      const f = incomeFile(req.id), old = parseObj(f.description);
+      if (isDel(f)) throw err('deleted', 'Income is deleted');
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Income was changed meanwhile');
+      const next = Object.assign({}, old, input);
+      if (['ptype', 'policyNo', 'py'].some(k => old[k] !== next[k])) {
+        const dup = req.confirm === true ? [] : incomeDups(next, f.id);
+        if (dup.length) return { dup };
+      }
+      const changes = histDiff(old, next, INCOME_FIELDS);
+      if (!changes.length) return { income: incomeOut(f) };
+      next.upAt = at; next.upBy = user.email;
+      const h = histEntry('edit', 'income', { id: f.id, cid: old.cid, label: incomeLabel(old) }, changes, {}, user);
+      histAppend(h, true);   // first the history line: every edit can be undone
+      return { income: incomeOut(Drive.Files.update({ description: JSON.stringify(next) }, f.id, null, { fields: FIELDS })), h: h.id };
+    }
+    if (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId)) throw err('bad_request', 'Invalid request id');
+    const again = incomeFiles().find(f => tagOf(f, 'irq') === req.reqId);
+    if (again) return { income: incomeOut(again) };   // the same click sent twice
+    // who and which car: taken from the records here, never from the request, and kept as a snapshot
+    const x = billSetObject(req.income), c = assertCustomer(String(x.cid || '')), vid = String(x.vid || '');
+    let plate = '';
+    if (vid === 'L:' + c.id) plate = String(parseObj(c.description).plate || '');
+    else if (vid) {
+      const v = assertVehicle(vid), vf = meta(vid);
+      if (v.customer !== c.id) throw err('bad_request', 'Vehicle belongs to another customer');
+      plate = String(parseObj(vf.description).plate || tagOf(vf, 'plate') || vf.name);
+    }
+    const rec = Object.assign({ cid: c.id, name: c.name, vid, plate }, input, { at, by: user.email });
+    const dup = req.confirm === true ? [] : incomeDups(rec, '');
+    if (dup.length) return { dup };
+    const f = Drive.Files.create({ name: 'income.json', mimeType: 'application/json', parents: [incomeDir(true)], description: JSON.stringify(rec),
+      appProperties: { bimeyar: 'income', irq: req.reqId } }, Utilities.newBlob('{}', 'application/json', 'income.json'), { fields: FIELDS });
+    return { income: incomeOut(f) };
+  });
+}
+function incomeDelete(req, user) {
+  return withLock(() => {
+    const f = incomeFile(req.id), rec = parseObj(f.description);
+    if (isDel(f)) throw err('deleted', 'Income is deleted');
+    const h = histEntry('delete', 'income', { id: f.id, cid: rec.cid, label: incomeLabel(rec) }, [{ k: 'del', old: '', new: '1' }], {}, user);
+    histAppend(h, true);
+    softTag(f.id, h.id);
+    return { h: h.id };
+  });
+}
+/** Changes of ONE income record, newest first (an admin does not see the other history lines) */
+function incomeHist(req) {
+  const id = incomeFile(req.id).id, items = [];
+  histEach((f, a) => { a.forEach(h => { if (h.type === 'income' && h.target && h.target.id === id) items.push({ id: h.id, at: h.at, by: h.byName || h.by, kind: h.kind, changes: h.changes, undone: !!h.undone }); }); });
+  return { items: items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id)).slice(0, 60) };
+}
+/** Undo one edit / delete of an income record, for admins (histRestore itself stays owner-only) */
+function incomeUndo(req, user) {
+  return withLock(() => {
+    let h = null;
+    histEach((f, a) => { h = a.find(x => x.id === req.h) || null; return !!h; });
+    if (!h || h.type !== 'income' || (h.extra && h.extra.ops || []).some(o => o.type !== 'income')) throw err('not_found', 'History entry not found');
+    const f = incomeFile(h.target.id), back = h.changes.some(c => c.k === 'del' && !c.old);
+    if (back && req.confirm !== true) { const dup = incomeDups(parseObj(f.description), f.id); if (dup.length) return { dup }; }
+    const r = histRestore({ id: h.id, pick: req.pick }, user);
+    return r.conflict ? r : { income: incomeOut(incomeFile(f.id)), h: r.id };
+  });
+}
+
+/* ---------- prospects + quotations (ใบเสนอราคา) ----------
+   root/_app/prospects (tag 'prospects') → one file per person who may buy (tag 'prospect'), data = JSON in its description.
+   root/_app/quotes (tag 'quotes') → one file per quotation (tag 'quote', qtNo) + its last PDF (tag 'quotepdf', qid).
+   None of these tags is ever 'item': they can not appear in the customer list, the customer search or the customer numbers.
+   Numbers QT-<BE year>-0001 come from Script property QT_SEQ, never from BL_SEQ / INV_SEQ / PRB_SEQ, and are never reused.
+   A quotation belongs to a prospect (pid) or to a customer (cid). Its price rows are a JSON string (`items`), so every edit
+   can be undone from Trash & History. After a prospect became a customer its quotations keep `pid`; the prospect has `cid`. */
+const PROSPECT_FIELDS = { name: 120, phone: 40, lineId: 60, plate: 40, vehicle: 80, ptype: 12, start: 'date', note: 500, status: 10 };
+const QUOTE_FIELDS = { name: 200, address: 300, plate: 80, vehicle: 120, ptype: 12, start: 'date', issue: 'date', note: 600 };
+const QUOTE_KEYS = Object.keys(QUOTE_FIELDS).concat(['validDays', 'mode', 'items', 'status']);
+const DEAL_STATUS = ['waiting', 'bought', 'lost'];
+function moneyDir(kind, create) {
+  const root = create ? rootId() : prbAppRoot();
+  if (!root) return '';
+  const app = appChild(root, 'app', '_app', create);
+  return app ? appChild(app, kind, kind, create) : '';
+}
+function moneyFiles(folder, tag, deleted) {
+  const dir = moneyDir(folder, false);
+  return dir ? listAll("'" + dir + "' in parents and " + tagQuery(tag), true).filter(f => f.mimeType !== FOLDER && !f.trashed && (deleted || !isDel(f))) : [];
+}
+function moneyFile(folder, tag, id) {
+  const f = /^[\w-]{3,100}$/.test(String(id || '')) ? moneyFiles(folder, tag, true).find(x => x.id === id) : null;
+  if (!f) throw err('not_found', 'Not found');
+  if (isDel(f)) throw err('deleted', 'Item is deleted');
+  return f;
+}
+function moneyOut(f) { return Object.assign({}, parseObj(f.description), { id: f.id }); }
+function moneyReq(req) { if (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId)) throw err('bad_request', 'Invalid request id'); return req.reqId; }
+function moneyPick(x, caps) {
+  const out = {};
+  Object.keys(caps).forEach(k => { out[k] = caps[k] === 'date' ? moneyDate(x[k]) : k === 'note' || k === 'address' ? clean(x[k], caps[k]) : clean(x[k], caps[k]).replace(/\n/g, ' '); });
+  out.ptype = INCOME_TYPES.indexOf(out.ptype) >= 0 ? out.ptype : 'motor';
+  return out;
+}
+/** Staff never sees hidden fields, so on an edit the stored values stay (a NEW record keeps what Staff typed) */
+function moneyKeepHidden(next, old, user) {
+  if (old && roleOf(user.email) === 'staff') staffHide().forEach(k => { if (k in next) next[k] = old[k] || ''; });
+  return next;
+}
+/** One edit of a stored JSON record: history line first, then the merged data */
+function moneyUpdate(f, type, old, next, keys, label, user) {
+  const changes = histDiff(old, next, keys);
+  if (!changes.length) return moneyOut(f);
+  Object.assign(next, { upAt: new Date().toISOString(), upBy: user.email });
+  histAppend(histEntry('edit', type, { id: f.id, cid: old.cid || '', label }, changes, {}, user), true);
+  return moneyOut(Drive.Files.update({ description: JSON.stringify(next) }, f.id, null, { fields: FIELDS }));
+}
+function moneyCreate(folder, tag, name, rec, props, label, user) {
+  const f = Drive.Files.create({ name, mimeType: 'application/json', parents: [moneyDir(folder, true)], description: JSON.stringify(rec),
+    appProperties: Object.assign({ bimeyar: tag }, props) }, Utilities.newBlob('{}', 'application/json', name), { fields: FIELDS });
+  histRecord('create', tag, { id: f.id, cid: rec.cid || '', label }, [], { ops: [{ type: tag, id: f.id, cid: rec.cid || '', changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
+  return f;
+}
+function moneyDelete(folder, tag, id, labelOf, user) {
+  return withLock(() => {
+    const f = moneyFile(folder, tag, id), rec = parseObj(f.description);
+    const h = histEntry('delete', tag, { id: f.id, cid: rec.cid || '', label: labelOf(rec) }, [{ k: 'del', old: '', new: '1' }], {}, user);
+    histAppend(h, true); softTag(f.id, h.id);
+    return { h: h.id };
+  });
+}
+
+/** Everything for the quotations page. Quotations of a deleted prospect / customer are not sent (they come back with it). */
+function quoteData() {
+  const prospects = moneyFiles('prospects', 'prospect').map(moneyOut), ids = new Set(prospects.map(p => p.id));
+  let quotes = moneyFiles('quotes', 'quote').map(moneyOut);
+  if (quotes.some(q => q.cid)) {
+    const root = prbAppRoot();
+    listAll("'" + root + "' in parents and " + tagQuery('item')).forEach(f => { if (f.mimeType === FOLDER) ids.add(f.id); });
+  }
+  quotes = quotes.filter(q => ids.has(q.pid || q.cid));
+  return { prospects, quotes };
+}
+function prospectSave(req, user) {
+  const input = moneyPick(billSetObject(req.prospect), PROSPECT_FIELDS);
+  if (!input.name) throw err('bad_request', 'Name is required');
+  if (DEAL_STATUS.indexOf(input.status) < 0) input.status = 'waiting';
+  return withLock(() => {
+    if (req.id) {
+      const f = moneyFile('prospects', 'prospect', req.id), old = parseObj(f.description);
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Prospect was changed meanwhile');
+      return { prospect: moneyUpdate(f, 'prospect', old, moneyKeepHidden(Object.assign({}, old, input), old, user), Object.keys(PROSPECT_FIELDS), old.name, user) };
+    }
+    const rq = moneyReq(req), again = moneyFiles('prospects', 'prospect', true).find(f => tagOf(f, 'prq') === rq);
+    if (again) return { prospect: moneyOut(again) };   // the same click sent twice
+    const lid = lapseLid(req.prospect), rec = Object.assign(input, lid, { at: new Date().toISOString(), by: user.email });
+    return { prospect: moneyOut(moneyCreate('prospects', 'prospect', 'prospect.json', rec, { prq: rq }, rec.name, user)) };
+  });
+}
+/** Price rows: same rules as cleanItems() in js/quotes.js */
+function quoteItems(list) {
+  return (Array.isArray(list) ? list : []).slice(0, 10).map(r => {
+    r = billSetObject(r);
+    const m = v => { const a = incomeAmount(v); return a[0] === '-' ? '' : a; }, s = (v, n) => clean(v, n).replace(/\n/g, ' ');
+    return { insurer: s(r.insurer, 160), cls: s(r.cls, 60), cover: m(r.cover), ded: m(r.ded), price: m(r.price), remark: s(r.remark, 160) };
+  }).filter(r => Object.keys(r).some(k => r[k]));
+}
+function quoteClean(x) {
+  x = billSetObject(x);
+  const out = moneyPick(x, QUOTE_FIELDS), days = Number(x.validDays), items = quoteItems(x.items);
+  out.validDays = Number.isInteger(days) && days >= 1 && days <= 365 ? days : 30;
+  out.mode = x.mode === 'compare' ? 'compare' : 'single';
+  if (!out.name || !out.issue || !items.length || items.some(r => !r.price)) throw err('bad_request', 'Invalid quotation');
+  out.items = JSON.stringify(items);
+  return out;
+}
+/** Caller owns the script lock. Every quotation ever made counts, deleted and trashed ones too. */
+function nextQtNo(issue) {
+  const year = Number(issue.slice(0, 4)) + 543, seq = parseObj(PropertiesService.getScriptProperties().getProperty('QT_SEQ'));
+  const used = new Set(listAll("appProperties has { key='bimeyar' and value='quote' }", true).map(f => tagOf(f, 'qtNo')));
+  let n = Number(seq[year] || 0), no;
+  if (!Number.isSafeInteger(n) || n < 0) throw err('server', 'Invalid quotation sequence');
+  do { no = 'QT-' + year + '-' + String(++n).padStart(4, '0'); } while (used.has(no));
+  seq[year] = n;
+  return { no, seq };
+}
+function quoteSave(req, user) {
+  const input = quoteClean(req.quote), bytes = billPdfBytes(req.pdf == null ? '' : req.pdf);
+  return withLock(() => {
+    let f, rec;
+    if (req.id) {
+      f = moneyFile('quotes', 'quote', req.id); const old = parseObj(f.description);
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Quotation was changed meanwhile');
+      rec = moneyUpdate(f, 'quote', old, moneyKeepHidden(Object.assign({}, old, input), old, user), QUOTE_KEYS, old.no, user);
+    } else {
+      const rq = moneyReq(req), x = billSetObject(req.quote), again = moneyFiles('quotes', 'quote', true).find(q => tagOf(q, 'qrq') === rq);
+      if (again) { f = again; rec = moneyOut(again); }
+      else {
+        if (!!x.pid === !!x.cid) throw err('bad_request', 'A quotation needs one prospect or one customer');
+        const own = x.pid ? { pid: moneyFile('prospects', 'prospect', x.pid).id } : { cid: assertCustomer(String(x.cid)).id };
+        const next = nextQtNo(input.issue);
+        const data = Object.assign(own, input, lapseLid(x), { no: next.no, status: 'waiting', at: new Date().toISOString(), by: user.email });
+        f = moneyCreate('quotes', 'quote', 'quote_' + next.no + '.json', data, { qrq: rq, qtNo: next.no }, next.no, user);
+        PropertiesService.getScriptProperties().setProperty('QT_SEQ', JSON.stringify(next.seq));   // the record already holds its number if this fails
+        rec = moneyOut(f);
+      }
+    }
+    if (bytes) {
+      const name = rec.no + '.pdf', blob = Utilities.newBlob(bytes, 'application/pdf', name), dir = moneyDir('quotes', true);
+      const pdf = listAll("'" + dir + "' in parents and " + tagQuery('quotepdf') + " and appProperties has { key='qid' and value='" + f.id + "' }")[0];
+      if (pdf) Drive.Files.update({ name }, pdf.id, blob);
+      else Drive.Files.create({ name, mimeType: 'application/pdf', parents: [dir], appProperties: { bimeyar: 'quotepdf', qid: f.id } }, blob, { fields: 'id' });
+    }
+    return { quote: rec };
+  });
+}
+/** waiting / bought / lost of a quotation of an existing customer (a prospect has its own status) */
+function quoteStatus(req, user) {
+  if (DEAL_STATUS.indexOf(req.status) < 0) throw err('bad_request', 'Invalid status');
+  return withLock(() => {
+    const f = moneyFile('quotes', 'quote', req.id), old = parseObj(f.description);
+    return { quote: moneyUpdate(f, 'quote', old, Object.assign({}, old, { status: req.status }), ['status'], old.no, user) };
+  });
+}
+
+/** Customers that may be the same person: name, phone, LINE or plate (also the plates of their vehicles) */
+function prospectMatches(p) {
+  const name = s => String(s || '').toLowerCase().replace(/^(คุณ|นาย|นางสาว|นาง|บริษัท|บจก\.?|mrs?\.?\s|ms\.?\s)/, '').replace(/(จำกัด|\(มหาชน\)|co\.?,?\s*ltd\.?)/g, '').replace(/[\s.,\-]/g, '');
+  const phones = s => (String(s || '').match(/[\d+][\d\s\-]{7,}/g) || []).map(x => x.replace(/\D/g, '').slice(-9)).filter(x => x.length === 9);
+  const line = s => String(s || '').toLowerCase().replace(/[\s@]/g, '');
+  const live = cnoLive(), ids = {}, plates = {};
+  live.forEach(c => { ids[c.id] = c; plates[c.id] = [plateKey(c.d.plate)]; });
+  if (plateKey(p.plate)) vehicleTree(ids).vehicles.forEach(v => plates[v.customerId].push(plateKey(v.plate)));
+  return live.map(c => {
+    const why = [];
+    if (name(p.name) && name(p.name) === name(c.name)) why.push('name');
+    if (phones(p.phone).some(x => phones(c.d.phone).concat(phones(c.d.contact2)).indexOf(x) >= 0)) why.push('phone');
+    if (line(p.lineId) && line(p.lineId) === line(c.d.lineId)) why.push('lineId');
+    if (plateKey(p.plate) && plates[c.id].indexOf(plateKey(p.plate)) >= 0) why.push('plate');
+    return { id: c.id, name: c.name, no: c.no, why };
+  }).filter(c => c.why.length).sort((a, b) => b.why.length - a.why.length).slice(0, 10);
+}
+/** Motor, Non-Motor and พ.ร.บ. have separate dates (v6.1): `starts` = { motor, nonmotor, prb } as confirmed on the screen, else the prospect's own type + date */
+const START_KEY = { motor: 'policyStart', nonmotor: 'nmOtherStart', prb: 'prbStart' };
+function prospectVehicle(p, starts) {
+  const v = { plate: p.plate, model: p.vehicle }, s = starts == null ? { [p.ptype]: p.start } : billSetObject(starts);
+  INCOME_TYPES.forEach(k => { const d = moneyDate(s[k]); if (d) v[START_KEY[k]] = d; });
+  return vehicleFields(v);
+}
+/** Does this customer have this plate already (any month, any spelling, also "vehicle #1")? */
+function customerHasPlate(c, plate) {
+  const d = parseObj(c.description), k = plateKey(plate);
+  return (!d.legacyHidden && plateKey(d.plate) === k) || vehicleTree({ [c.id]: c }).vehicles.some(v => plateKey(v.plate) === k);
+}
+/**
+ * "Convert to customer". { id } → { dup: [...] } when a similar customer exists (nothing written), else a new customer.
+ * { id, cid } links to an existing customer (its data is not changed); when the plate is not in its file yet the answer is
+ * { askCar } (nothing written) and the app asks: car: true adds the vehicle, car: false only links. { id, confirm: true } makes a new one anyway.
+ * Never a half or a double customer: the new folder is created HIDDEN (tag del + cvp) and tagged with the prospect (cvq);
+ * its vehicle is made inside; one last write shows it. After an error the next try continues with the same folder.
+ */
+function prospectConvert(req, user) {
+  return withLock(() => {
+    const f = moneyFile('prospects', 'prospect', req.id), p = parseObj(f.description);
+    const alive = id => { try { return assertCustomer(id); } catch (e) { if (e.code === 'not_found' || e.code === 'deleted') return null; throw e; } };
+    const car = prospectVehicle(p, req.starts);   // checked before anything is written
+    const done = (c, vid) => {   // vid: '' = no vehicle made, null = made by an earlier try
+      if (p.cid !== c.id || p.status !== 'bought') moneyUpdate(f, 'prospect', p, Object.assign({}, p, { cid: c.id, status: 'bought' }), ['cid', 'status'], p.name, user);
+      return { customer: toCustomer(c), prospect: moneyOut(Drive.Files.get(f.id, { fields: FIELDS })), vehicleId: vid };
+    };
+    const linked = p.cid ? alive(p.cid) : null;
+    if (linked) return done(linked, null);
+    if (req.cid) {
+      const c = assertCustomer(String(req.cid));
+      if (!plateKey(car.plate) || customerHasPlate(c, car.plate)) return done(c, '');
+      if (typeof req.car !== 'boolean') return { askCar: { plate: car.plate, vehicle: car.model || '' } };
+      if (!req.car) return done(c, '');
+      const v = ACTIONS.saveVehicle.run({ vehicle: Object.assign({ customerId: c.id }, car) }, user);   // after an error the next try finds the plate: never two
+      histRecord('create', 'vehicle', { id: v.id, cid: c.id, label: v.plate }, [], { ops: [{ type: 'vehicle', id: v.id, cid: c.id, changes: [{ k: 'del', old: '1', new: '' }] }] }, user);
+      return done(c, v.id);
+    }
+    const root = rootId();
+    const mine = listAll("'" + root + "' in parents and " + tagQuery('item') + " and appProperties has { key='cvq' and value='" + f.id + "' }", true).filter(c => c.mimeType === FOLDER);
+    const ready = mine.find(c => !isDel(c));
+    if (ready) return done(ready, null);   // made by an earlier try that stopped before the prospect was marked
+    if (req.confirm !== true) { const dup = prospectMatches(p); if (dup.length) return { dup }; }
+    let c = mine.find(x => tagOf(x, 'cvp') === '1');
+    const d = { by: user.email };
+    ['phone', 'lineId', 'note'].forEach(k => { if (p[k]) d[k] = p[k]; });
+    if (!car.plate && p.vehicle) d.car = p.vehicle;   // without a plate there is no vehicle folder: the text stays with the customer
+    if (c) { const n = cnoOf(parseObj(c.description)); if (n) d.no = n; } else if (cnoSeq() !== null) d.no = cnoTop(cnoLive()) + 1;
+    const description = JSON.stringify(d);
+    if (c) c = Drive.Files.update({ name: p.name, description }, c.id, null, { fields: FIELDS });
+    else {
+      c = Drive.Files.create({ name: p.name, description, mimeType: FOLDER, parents: [root], appProperties: { bimeyar: 'item', kind: 'customer', by: user.email.slice(0, 100),
+        cvq: f.id, cvp: '1', del: '1', delAt: new Date().toISOString(), delH: 'convert' } }, null, { fields: FIELDS });
+      if (d.no) PropertiesService.getScriptProperties().setProperty('CNO_SEQ', String(d.no));
+    }
+    let vid = '';
+    if (car.plate) {
+      const v = vehicleMerge({}, car, user, false), ym = ymOf(v), mid = monthFolder(c.id, ym, true);
+      const old = listAll(tagQuery('vehicle') + " and appProperties has { key='cvq' and value='" + f.id + "' }", true).filter(x => !isDel(x) && x.mimeType === FOLDER);
+      const same = old.find(x => (x.parents || [])[0] === mid && plateKey(tagOf(x, 'plate')) === plateKey(v.plate));
+      old.filter(x => x !== same).forEach(x => softTag(x.id, 'convert'));   // the prospect was corrected between two tries
+      vid = same ? Drive.Files.update({ description: JSON.stringify(v) }, same.id).id : Drive.Files.create({ name: fileName(v.plate), mimeType: FOLDER, parents: [mid],
+        description: JSON.stringify(v), appProperties: { bimeyar: 'vehicle', plate: tagVal(v.plate), year: ym.slice(0, 4), month: ym.slice(5, 7), cvq: f.id } }, null, { fields: 'id' }).id;
+    }
+    histAppend(histEntry('create', 'customer', { id: c.id, cid: c.id, label: p.name }, [], { ops: [{ type: 'customer', id: c.id, cid: c.id, changes: [{ k: 'del', old: '1', new: '' }] }] }, user), true);
+    c = Drive.Files.update({ appProperties: { del: null, delAt: null, delH: null, cvp: null } }, c.id, null, { fields: FIELDS });   // from here on it is a normal customer
+    liveReset();
+    if (vid) try { vehicleSlots(vid, true); } catch (e) { console.error('convert: folders later', e && e.message); }   // an upload makes the missing ones
+    return done(c, vid);
+  });
+}
+
+/* ---------- "Not renewed" (تمدید نکرد) ----------
+   root/_app/lapses (tag 'lapses') → one small file per mark (tag 'lapse'), data = JSON in its description. A mark only points to
+   ONE insurance (kind + nm + end date) of one vehicle or of one row of the พ.ร.บ. section. The policy, its dates and its files are
+   NEVER written here. Which marks still count, the yearly reminder and "a newer policy ends the mark" are worked out in
+   js/lapses.js. Name, plate and vehicle are read from the records; no phone / LINE / address is ever copied. */
+const CMI_TEXT = /พ\s*\.?\s*ร\s*\.?\s*บ|ภาคบังคับ|compulsory|\bcmi\b/i;   // = CMI in js/vehicles.js
+const LAPSE_NM = ['carrier', 'cargo', 'fire', 'pa', 'liability', 'other'];
+function lapseLabel(r) { return [r.plate || r.name, r.end].filter(Boolean).join(' · '); }
+/** For the list: marks of a deleted customer are not sent (they come back with the customer) */
+function lapsesOf(files, ids) { return files.filter(f => f.mimeType !== FOLDER).map(moneyOut).filter(l => l.end && (!l.cid || ids[l.cid])); }
+/** The optional daily e-mail: is the end date in the Motor fields of this vehicle marked? (an old พ.ร.บ. can stand there) */
+function lapseMail(ids) {
+  let a = [];
+  try { a = lapsesOf(moneyFiles('lapses', 'lapse'), ids); } catch (e) { console.error('lapses', e && e.message); }
+  return (cid, v) => a.some(l => l.cid === cid && l.kind === (CMI_TEXT.test(String(v.policyType || '')) ? 'prb' : 'motor') && l.end >= v.policyExpiry &&
+    (l.vid === v.id || (!!plateKey(v.plate) && plateKey(l.plate) === plateKey(v.plate))));
+}
+function lapseList() {
+  const ids = {}, files = moneyFiles('lapses', 'lapse');
+  if (files.length) listAll("'" + prbAppRoot() + "' in parents and " + tagQuery('item')).forEach(f => { if (f.mimeType === FOLDER) ids[f.id] = f; });
+  return { lapses: lapsesOf(files, ids) };
+}
+/** A quotation / prospect made from a mark remembers it (optional, only when it exists) */
+function lapseLid(x) { const id = x && x.lid; return id && moneyFiles('lapses', 'lapse').some(f => f.id === id) ? { lid: String(id) } : {}; }
+/**
+ * New: { reqId, lapse: { cid, vid, rowId, kind, nm, end, no, insurer, note } } · edit: { id, was, note?, skip? }
+ * (skip = "still did not buy": the anniversary that needs no more reminder). The same policy is never marked twice.
+ */
+function lapseSave(req, user) {
+  const day = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  return withLock(() => {
+    if (req.id) {
+      const f = moneyFile('lapses', 'lapse', req.id), old = parseObj(f.description), next = Object.assign({}, old);
+      if (String(req.was || '') !== String(old.upAt || old.at || '')) throw err('changed', 'Changed meanwhile');
+      if (req.note !== undefined) next.note = clean(req.note, 500);
+      if (req.skip !== undefined) { next.skip = moneyDate(req.skip); if (req.skip && (!next.skip || next.skip > day(32))) throw err('bad_request', 'Invalid date'); }
+      ['note', 'skip'].forEach(k => { if (!next[k] && !old[k]) delete next[k]; });
+      return { lapse: moneyUpdate(f, 'lapse', old, moneyKeepHidden(next, old, user), ['note', 'skip'], lapseLabel(old), user) };
+    }
+    const rq = moneyReq(req), x = billSetObject(req.lapse), all = moneyFiles('lapses', 'lapse', true);
+    const again = all.find(f => tagOf(f, 'lrq') === rq);
+    if (again && !isDel(again)) return { lapse: moneyOut(again) };   // the same click sent twice
+    const line = (v, n) => clean(v, n).replace(/\n/g, ' '), rec = { kind: x.kind, nm: x.kind === 'nonmotor' ? String(x.nm || '') : '', end: moneyDate(x.end) };
+    if (INCOME_TYPES.indexOf(rec.kind) < 0 || (rec.kind === 'nonmotor' && LAPSE_NM.indexOf(rec.nm) < 0)) throw err('bad_request', 'Invalid insurance type');
+    if (!rec.end || rec.end > day(32)) throw err('bad_request', 'Only a policy that ended or ends within 30 days');
+    let row = null;
+    if (x.rowId) {
+      if (rec.kind !== 'prb') throw err('bad_request', 'Invalid insurance type');
+      const f = prbAssertFile(String(x.rowId), 'prb'); row = parseObj(f.description);
+      if (moneyDate(row.end) !== rec.end) throw err('changed', 'The policy was changed meanwhile');
+      const ins = prbToInsured(prbRead(f.parents[0]));
+      Object.assign(rec, { rowId: f.id, insuredId: ins.id, name: ins.name, plate: line(row.plate, 40), province: line(row.province, 60), vin: line(row.vin, 40), vehicle: line([row.brand, row.model].filter(Boolean).join(' '), 80) });
+    }
+    if (x.cid) {
+      const c = assertCustomer(String(x.cid)), vid = String(x.vid || ''); let v = null;
+      if (vid === 'L:' + c.id) v = parseObj(c.description);
+      else if (vid) {
+        const a = assertVehicle(vid); if (a.customer !== c.id) throw err('bad_request', 'Vehicle belongs to another customer');
+        v = Object.assign({ plate: tagOf(a.file, 'plate') }, parseObj(a.file.description));
+      }
+      Object.assign(rec, { cid: c.id, vid, name: c.name });
+      if (v) Object.assign(rec, { plate: line(v.plate, 40), province: line(v.province, 60), vin: line(v.vin, 40), vehicle: line([v.brand, v.model].filter(Boolean).join(' ') || v.car, 80) });
+    } else if (!row) throw err('bad_request', 'A customer or a พ.ร.บ. record is needed');
+    const live = all.filter(f => !isDel(f)).map(moneyOut).find(l => l.kind === rec.kind && (l.nm || '') === rec.nm && l.end === rec.end && (l.cid || '') === (rec.cid || '') &&
+      (rec.cid ? (l.vid || '') === rec.vid || (!!plateKey(rec.plate) && plateKey(l.plate) === plateKey(rec.plate)) : l.rowId === rec.rowId));
+    if (live) return { lapse: live };   // somebody else marked it a moment ago
+    Object.assign(rec, { no: line(x.no, 80), insurer: line(x.insurer, 160), note: clean(x.note, 500), at: new Date().toISOString(), by: user.email });
+    Object.keys(rec).forEach(k => { if (rec[k] === '') delete rec[k]; });
+    return { lapse: moneyOut(moneyCreate('lapses', 'lapse', 'lapse.json', rec, { lrq: rq }, lapseLabel(rec), user)) };
+  });
+}
+
+/** The owner's daily records backup */
+function moneyBackupItems(items, root) {
+  const app = appChild(root, 'app', '_app', false);
+  if (app) [['incomes', 'income', incomeLabel], ['prospects', 'prospect', r => r.name], ['quotes', 'quote', r => r.no], ['lapses', 'lapse', lapseLabel]].forEach(([folder, type, label]) => {
+    const dir = appChild(app, folder, folder, false);
+    if (dir) listAll("'" + dir + "' in parents and " + tagQuery(type), true).filter(f => f.mimeType !== FOLDER)
+      .forEach(f => { const json = parseObj(f.description); items.push({ type, id: f.id, cid: json.cid || '', name: label(json), json, del: tagOf(f, 'del') || '' }); });
+  });
+}
+
+Object.assign(ACTIONS, {
+  billDraftCheck: { need: 'editor', run: req => billDraftCheck(req) },
+  quoteData: { need: 'viewer', run: () => quoteData() },
+  prospectSave: { need: 'editor', run: (req, user) => prospectSave(req, user) },
+  prospectConvert: { need: 'editor', run: (req, user) => prospectConvert(req, user) },
+  prospectDelete: { need: 'admin', run: (req, user) => moneyDelete('prospects', 'prospect', req.id, r => r.name, user) },
+  quoteSave: { need: 'editor', run: (req, user) => quoteSave(req, user) },
+  quoteStatus: { need: 'editor', run: (req, user) => quoteStatus(req, user) },
+  quoteDelete: { need: 'admin', run: (req, user) => moneyDelete('quotes', 'quote', req.id, r => r.no, user) },
+  lapseList: { need: 'viewer', run: () => lapseList() },
+  lapseSave: { need: 'editor', run: (req, user) => lapseSave(req, user) },
+  lapseUndo: { need: 'editor', run: (req, user) => moneyDelete('lapses', 'lapse', req.id, lapseLabel, user) },   // takes back the mark only; soft, in History
+  incomeList: { need: 'admin', run: () => incomeList() },
+  incomeSave: { need: 'admin', run: (req, user) => incomeSave(req, user) },
+  incomeDelete: { need: 'admin', run: (req, user) => incomeDelete(req, user) },
+  incomeHist: { need: 'admin', run: req => incomeHist(req) },
+  incomeUndo: { need: 'admin', run: (req, user) => incomeUndo(req, user) },
+});

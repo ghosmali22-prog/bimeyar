@@ -27,10 +27,14 @@ import { canConvert } from './convert.js';
 import { setAiAsk } from './aiconsent.js';
 import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
-import { initBill, openBill, openSavedBill } from './billui.js';
+import { initBill, openBill, openSavedBill, billDrafts } from './billui.js';
+import { clearDrafts } from './billdraft.js';
+import { initIncome, incomeOn, incomeBox, incomePage, incomeAdd, resetIncome } from './incomeui.js';
+import { initQuotes, quotesOn, quoteCard, quotePage, quoteBox, quoteFor, resetQuotes, staleQuotes } from './quoteui.js';
 import { initBillSettings } from './billsetui.js';
 import { Saver, newUid, limiter } from './saver.js';
 import { applyNews, startLive, onKind } from './live.js';
+import { openLapses, lapseOf, lapseOfVehicle } from './lapses.js';
 import { initTrash, deleteVehicleSheet } from './trash.js';
 import { initBackups, backupChange } from './backupui.js';
 
@@ -96,7 +100,7 @@ const POLICY_TYPES = ['ชั้น 1', 'ชั้น 2+', 'ชั้น 2', '�
 
 /* ================= connect & load ================= */
 async function connect() {
-  resetPrb();
+  resetPrb(); resetIncome(); resetQuotes();
   S.store = null; S.gate = null;
   if (S.mode === 'local') {
     const l = new LocalStore();
@@ -156,26 +160,28 @@ async function googleGate(kind = 'signin') {
 /** Auto-lock (15 min without use) and the device locking for any other reason: data leaves the screen and memory. */
 function lockNow() {
   device.lock();
-  closeSheet();
+  closeSheet(); resetIncome(); resetQuotes();
   dropBg();
-  S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; S.pinLeft = null; S.pinMsg = '';
+  S.store = null; S.me = null; S.customers = []; S.files = []; S.invoices = []; S.lapses = []; S.lap = []; lapOwn.clear(); S.company = null; S.pinLeft = null; S.pinMsg = '';
   showGate('unlock');
 }
 device.watchIdle(() => { if (S.mode === 'cloud' && device.has()) lockNow(); });
 
 function showGate(g, email = '') {
   S.gate = g; S.denied = email || S.denied;
-  closeSheet(); mount(); drawTray();
+  closeSheet(); if (!S.store) { resetIncome(); resetQuotes(); } mount(); drawTray();
 }
 
 async function reload(remount = false) {
-  const { customers, files, invoices, vehicles, cno } = await S.store.loadAll();
+  const { customers, files, invoices, vehicles, cno, lapses } = await S.store.loadAll();
   S.customers = customers; sortCustomers();
   S.cno = cno || null;
   S.vehicles = vehicles || [];
   S.files = files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
   S.bills = null;   // v5.5 bills: loaded again when the Invoices page needs them
+  S.lapses = ownLapses(lapses || []);   // v6.2 "not renewed"
+  staleQuotes();   // v6.2
   S.gate = null;
   keepPending();
   computeStatus();
@@ -221,6 +227,7 @@ function loadPrbDash() {
   Promise.resolve().then(() => store.prbList()).then(data => {
     if (S.store !== store || request !== S.prbDashRequest) return;
     S.prbDash = data; S.prbDashErr = false;
+    if (S.lapses?.length) computeStatus();   // v6.2
     drawCharts(); if (S.view === 'exp') drawExp(); syncChrome();
   }).catch(() => {
     if (S.store === store && request === S.prbDashRequest) { S.prbDash = null; S.prbDashErr = true; drawDues(); drawStats(false); }
@@ -387,6 +394,21 @@ async function thenNews(fn) {
 
 /* ---- live updates: what other people saved ---- */
 let live = null, lastFull = 0;
+onKind.set('lapse', () => {   // v6.2 somebody marked / took back "not renewed"; Drive's search can be some seconds late: asked twice
+  const st = S.store, get = () => S.store === st && st.lapseList?.().then(l => { if (S.store === st) { S.lapses = ownLapses(l); softDraw(); } }).catch(() => { });
+  get(); setTimeout(get, 8000);
+});
+/** Own marks of the last minute stay on the screen while Drive's search is late. id → [record | null = taken back, time] */
+const lapOwn = new Map();
+function ownLapses(list) {
+  for (const [id, [r, at]] of lapOwn) if (Date.now() - at > 60000) lapOwn.delete(id); else if (!r) list = list.filter(l => l.id !== id); else if (!list.some(l => l.id === id)) list = [...list, r];
+  return list;
+}
+function lapsePut(id, r) {
+  lapOwn.set(id, [r, Date.now()]); S.lapses = (S.lapses || []).filter(l => l.id !== id).concat(r ? [r] : []);
+  computeStatus(); drawDues(); drawStats(false); drawResults(false); syncChrome();
+}
+onKind.set('quote', () => staleQuotes(true));   // v6.2 prospects + quotations of other people. Net income has no kind: nobody is told about it.
 function onNews(n) {
   const st = S.store; if (!st || S.gate) return;
   if (n.role && n.role !== S.role) return accessChanged();
@@ -447,10 +469,11 @@ function handleError(e) {
   if ((code === 'auth' || e?.auth) && e?.session === 'gone') {
     // the device session ended: 5 wrong passwords, signed out from another device, or 30 days passed
     S.store = null; S.pinMsg = S.pinLeft === 1 ? 'dv.tooMany' : 'dv.gone'; S.pinLeft = null;
+    setTimeout(clearDrafts);   // v6.2: this device was signed out
     auth.drop(); return googleGate('expired');
   }
   if (code === 'auth' || e?.auth) { auth.drop(); return showGate('expired'); }
-  if (code === 'forbidden') { S.store = null; return showGate('deny', e.email || auth.user()?.email || ''); }
+  if (code === 'forbidden') { S.store = null; setTimeout(clearDrafts); return showGate('deny', e.email || auth.user()?.email || ''); }
   if (code === 'sessions_full') return toast(t('dv.full'), 'err');
   const msgKey = e?.key || MSG_ERR[e?.message] || ERR[code];
   toast(msgKey ? t(msgKey) : e?.message || t('err.generic'), 'err');
@@ -474,20 +497,28 @@ const stOf = d => d == null ? 'none' : d < 0 ? 'expired' : d <= 30 ? 'soon' : 'a
 function computeStatus() {
   const legacy = {};
   for (const f of S.files) if (f.expiry && f.type === 'policy' && f.folder !== 'prev' && f.vslot !== '5.2' && !f.cslot && !f.invoice && (!legacy[f.customerId] || f.expiry > legacy[f.customerId])) legacy[f.customerId] = f.expiry;
+  S.lap = openLapses(S.lapses, { customers: S.customers, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), prbReady: !!S.prbDash && S.prbDashStore === S.store, legacy });   // v6.2
+  const off = v => v.policyExpiry && lapseOfVehicle(S.lap, v);
   S.exp = {}; S.vexp = {}; S.renew = [];
   for (const c of S.customers) {
     const all = vehOf(c), latest = latestOf(all);
     for (const v of all) {
       const d = v.policyExpiry ? daysLeft(v.policyExpiry) : null;
-      S.vexp[v.id] = { exp: v.policyExpiry || '', d, st: latest.includes(v) ? stOf(d) : 'old' };
+      S.vexp[v.id] = { exp: v.policyExpiry || '', d, st: latest.includes(v) ? off(v) ? 'lapsed' : stOf(d) : 'old' };
     }
-    let best = null;
-    for (const v of latest) if (v.policyExpiry) { const x = { c, v, exp: v.policyExpiry, d: daysLeft(v.policyExpiry) }; S.renew.push(x); if (!best || x.d < best.d) best = x; }
-    if (best) { S.exp[c.id] = { exp: best.exp, legacy: false, d: best.d, st: stOf(best.d), plate: best.v.plate }; continue; }
+    let best = null, gone = null;
+    for (const v of latest) if (v.policyExpiry) {
+      const x = { c, v, exp: v.policyExpiry, d: daysLeft(v.policyExpiry) };
+      if (off(v)) { if (!gone || x.d < gone.d) gone = x; continue; }   // v6.2 "not renewed": out of every list and counter
+      S.renew.push(x); if (!best || x.d < best.d) best = x;
+    }
+    const b = best || gone;
+    if (b) { S.exp[c.id] = { exp: b.exp, legacy: false, d: b.d, st: best ? stOf(b.d) : 'lapsed', plate: b.v.plate }; continue; }
     const exp = legacy[c.id] || '';
     const d = exp ? daysLeft(exp) : null;
-    if (exp) S.renew.push({ c, v: null, exp, d });
-    S.exp[c.id] = { exp, legacy: !!exp, d, st: stOf(d) };
+    const lap = exp && lapseOf(S.lap, { kind: 'motor', nm: '', cid: c.id, vid: '', exp });
+    if (exp && !lap) S.renew.push({ c, v: null, exp, d });
+    S.exp[c.id] = { exp, legacy: !!exp, d, st: lap ? 'lapsed' : stOf(d) };
   }
 }
 const ST_CLS = { expired: 'bad', soon: 'warn', active: 'ok', none: 'none' };
@@ -557,7 +588,7 @@ const VIEWS = {
   dash: () => `<section class="title-row hello" id="hello"></section>
     <section class="charts" id="charts"></section><div class="ch-dots" id="chartDots" aria-hidden="true"></div>
     <section class="panel" id="panel" data-glass="3"></section>`,
-  quotes: () => `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,
+  quotes: () => quotesOn() ? `${titleRow('quotes', `<button class="btn ghost" data-act="qt-pnew">${icon('userplus')}<span>${t('qt.pNew')}</span></button><button class="btn primary" data-act="qt-pick">${icon('plus')}<span>${t('qt.new')}</span></button>`)}<section id="qtpage"></section>` : `${titleRow('quotes')}${soonHtml('file', 'soon.quotes')}`,   // v6.2
   dues: () => `${titleRow('pd')}<section id="duespage"></section>`,
   // v5.0: own pages for the sections (the content of Motor / Non-Motor / Payment comes in v5.2)
   customers: () => `${titleRow('cu', `<button class="btn ghost" data-act="new-customer">${icon('userplus')}<span>${t('btn.newCustomer')}</span></button><button class="btn primary" data-act="smart">${icon('sparkle')}<span>${t('su.btn')}</span></button>`)}
@@ -566,7 +597,7 @@ const VIEWS = {
     <section class="sec" id="sec" data-kind="motor"></section>`,
   nonmotor: () => `${secTitle('nonmotor', `<button class="btn primary" data-act="smart">${icon('plus')}<span>${t('sec.addNm')}</span></button>`)}
     <section class="sec" id="sec" data-kind="nonmotor"></section>`,
-  payment: () => `${titleRow('payment')}${paySoon()}`,
+  payment: () => incomeOn() ? `${titleRow('payment', '', t('inc.sub'))}<section id="incpage"></section>` : `${titleRow('payment')}${paySoon()}`,   // v6.2: admins see their net income
   files: () => `${titleRow('files', `<button class="btn ghost" data-act="camera">${icon('camera')}<span>${t('btn.camera')}</span></button>${addBtn()}`)}
     <section class="filters" id="filters"></section>
     <section class="grid" id="grid"></section>`,
@@ -580,6 +611,7 @@ const VIEWS = {
       <div class="title-actions" data-need="edit"><button class="btn primary" id="invCreate" data-act="new-invoice" ${S.invTab === 'motor' ? '' : 'hidden style="display:none"'}>${icon('plus')}<span>${t('inv.create')}</span></button></div></section>
     <div class="itabs-row"><div class="itabs" id="invTabs" role="tablist" aria-label="${esc(t('inv.tabs'))}"></div></div>
     <section class="filters" id="filters"></section>
+    <section class="explist" id="invDrafts"></section>
     <section class="explist" id="invlist" role="tabpanel"></section>`;
   },
 };
@@ -638,6 +670,8 @@ function drawResults(anim) {
   if (S.view === 'exp') drawExp();
   if (S.view === 'dues') drawDuesPage();
   if (S.view === 'inv') drawInv();
+  if (S.view === 'payment') incomePage();
+  if (S.view === 'quotes') quotePage();
   loadThumbs();
 }
 
@@ -964,7 +998,9 @@ function staffSeen() {
 }
 const prbRowsNow = () => S.prbDash && S.prbDashStore === S.store ? S.prbDash.rows || [] : [];
 const allVeh = () => S.customers.flatMap(vehOf);
-const expNow = () => expiringAll({ renew: S.renew, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), today: isoToday() });
+const expNow = () => expiringAll({ renew: S.renew, vehicles: allVeh(), files: S.files, prbRows: prbRowsNow(), today: isoToday(), hide: S.lap?.length ? (x, v) => !!lapseOf(S.lap, x, v) : null });
+const rowKey = x => [x.kind, x.nm, x.cid, x.vid, x.row?.id, x.exp].join('|');
+const lapseOn = () => !!S.store?.lapseSave && (S.store.kind === 'local' || !!S.me?.lapse);
 const KIND_LABEL = { motor: 'Motor', nonmotor: 'Non‑Motor', prb: 'พ.ร.บ.' };
 const kindChip = k => `<em class="kchip k-${k}" ${k === 'prb' ? 'lang="th"' : ''}>${KIND_LABEL[k]}</em>`;
 function drawCharts() {
@@ -984,12 +1020,7 @@ function drawCharts() {
     ...bk.weeks.slice(0, 7).map(b => ({ ...b, label: `${fmtDay(b.start)} – ${fmtDay(b.end)}`, short: fmtDayShort(b.start), tone: '' }))]);
   const tot = Math.max(1, ex.soon.length), seg = k => ex.counts[k] ? `<i class="k-${k}" style="flex:${Math.max(ex.counts[k] / tot, .06)}"></i>` : '';
   el.innerHTML = `
-  <article data-glass="4" class="card chart c-quote" data-act="go" data-view="quotes" style="--i:0">
-    ${head('file', 'lime', t('ch.quotes'), lang === 'th' ? '' : 'ใบเสนอราคา', true)}
-    <div class="ch-big"><i class="ch-dash"></i><span>${t('ch.notSet')}</span><em class="soon-tag">${t('soon.tag')}</em></div>
-    <div class="ch-skel" aria-hidden="true"><i></i><i></i><i></i></div>
-    <p class="ch-foot">${t('ch.quotesFoot')}</p>
-  </article>
+  ${quoteCard(head('file', 'lime', t('ch.quotes'), lang === 'th' ? '' : 'ใบเสนอราคา', true))}
   <article data-glass="4" class="card chart c-pay" data-act="go" data-view="dues" style="--i:1">
     ${head('wallet', 'warn', t('pay.title'), t('ch.paySub'))}
     <div class="ch-big"><b>${num(month.length)}</b><span>${t('ch.payMonth')}</span>${overdue.length ? `<button type="button" class="pill bad dotted" data-act="dues-list" data-group="${duesGroup('pay', t('pay.overdue'), overdue)}">${esc(t('ch.overdue', { n: overdue.length }))}</button>` : ''}</div>
@@ -1029,7 +1060,7 @@ function expRow(x, i = 0) {
     <button class="emain" ${act}><b>${plate ? `<bdi dir="ltr">${esc(plate)}</bdi> · ` : ''}${esc(name)}</b><small>${kindOfRow(x)} ${esc([x.insurer, x.no].filter(Boolean).join(' · '))}</small></button>
     <span class="edate"><small>${t('e.expiry')}</small><b>${fmtDay(x.exp)}</b></span>
     <em class="pill st ${d < 0 ? 'bad' : d <= 30 ? 'warn' : 'ok'}">${daysText(d)}</em>
-    <span class="eacts">${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}" aria-label="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
+    <span class="eacts">${d <= 30 && lapseOn() && canEdit() ? `<button type="button" class="btn ghost sm lp-btn" data-act="lp-ask" data-key="${esc(rowKey(x))}">${t('lp.btn')}</button>` : ''}${c?.phone ? `<a class="icon-btn" href="tel:${esc(c.phone)}" title="${esc(t('e.call', { x: c.name }))}" aria-label="${esc(t('e.call', { x: c.name }))}">${icon('phone', 17)}</a>` : ''}
       <button class="icon-btn" ${act} title="${t('a.open')}" aria-label="${t('a.open')}">${icon('chev', 17)}</button></span></div>`;
 }
 const checkNow = () => datesToCheck({ vehicles: allVeh(), files: S.files, prbRows: prbRowsNow() });
@@ -1182,7 +1213,7 @@ function drawPanel(anim) {
   const hitIds = new Set(hits.map(h => h.c.id));
   const rowsHtml = (q && hits.length ? [...hits.map(h => ({ x: h.c, v: h.v })), ...list.filter(x => !hitIds.has(x.id)).map(x => ({ x }))] : list.map(x => ({ x }))).map(({ x, v }, i) => {
     const m = v ? S.vexp[v.id] || { st: 'none' } : S.exp[x.id] || { st: 'none' };
-    const pill = m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
+    const pill = m.st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
     const vs = vehOf(x), nv = vs.length;
     const sub = v ? `<bdi dir="ltr">${esc(v.plate || '—')}</bdi> · ${ymText(v.ym)}` : esc((nv > 1 ? [t('vh.count', { n: nv }), x.nick] : [vs[0]?.plate || x.car || x.phone, x.nick]).filter(Boolean).join(' · ') || t('p.noinfo'));
     const on = x.id === S.sel && (!v || v.id === S.openVeh);
@@ -1222,7 +1253,7 @@ function otherPolicies(v) {
   const list = policiesOf(v).filter(p => p.kind !== 'motor' && !p.old), today = isoToday();
   const row = list.some(p => p.kind === 'prb') ? null : prbLinks(prbRowsNow(), allVeh()).get(v.id);
   if (row) list.unshift({ kind: 'prb', nm: '', no: row.policyNo || row.prbNo || '', insurer: row.insurer || '', start: parseDate(row.start) || '', end: parseDate(row.end) || '', premium: '', section: true });
-  return list.map(p => { const st = stOfDays(daysTo(p.end, today));
+  return list.map(p => { const st = isLapsed({ kind: p.kind, nm: p.nm, cid: v.customerId, vid: v.id, exp: p.end }, v) ? 'lapsed' : stOfDays(daysTo(p.end, today));
     return `<div class="vk wide"><dt>${p.kind === 'prb' ? '<span lang="th">พ.ร.บ.</span>' : `${KIND_LABEL.nonmotor} · ${esc(t('nm.' + p.nm))}`}${p.section ? ` <small>${t('vh.fromSection')}</small>` : ''}</dt><dd>
       ${[p.insurer, p.no].some(Boolean) ? `<span class="vk-sub">${[esc(p.insurer), p.no ? `<bdi dir="ltr">${esc(p.no)}</bdi>` : ''].filter(Boolean).join(' · ')}</span>` : ''}
       <span class="vk-period"><bdi>${p.start ? fmtDay(p.start) : '…'}</bdi><span class="vk-to" aria-hidden="true">→</span><bdi>${p.end ? fmtDay(p.end) : '…'}</bdi>${p.end ? secPill(st) : ''}</span></dd></div>`; }).join('');
@@ -1243,7 +1274,7 @@ function vehicleCard(c, v, mine, i) {
   const files = mine.filter(f => f.vehicleId === v.id && f.vslot);
   const open = S.openVeh === v.id;
   const m = S.vexp[v.id] || { st: 'none' };
-  const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
+  const pill = m.st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : m.st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : m.st === 'expired' ? `<em class="pill bad">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok">${t('st.active')}</em>` : '';
   const what = [[v.brand, v.model].filter(Boolean).join(' '), v.insurer, v.policyExpiry ? t('vh.until', { d: fmtDay(v.policyExpiry) }) : ''].filter(Boolean).join(' · ');
   const has = s => files.some(f => f.vslot === s);
   const pk = new Set(policiesOf(v).map(p => p.kind));
@@ -1260,6 +1291,7 @@ function vehicleCard(c, v, mine, i) {
       <details class="vmore"><summary>${icon('info', 15)}<span>${t('vh.details')}</span></summary>
         <div class="vinfo">${infoRows(v, VEH_MORE) || `<p class="muted">${t('g.notFilled')}</p>`}</div>
         ${v.legacy ? `<p class="dnote">${icon('info', 15)}<span>${t('vh.legacyNote')}</span></p>` : ''}</details>
+      ${incomeBox(c, v)}
       <div class="vactions" data-need="edit">
         <button class="btn ghost sm" data-act="veh-edit" data-id="${esc(v.id)}">${icon('edit', 15)}<span>${t('vh.edit')}</span></button>
         <button class="btn ghost sm" data-act="new-invoice" data-id="${esc(c.id)}" data-veh="${esc(v.id)}">${icon('invoice', 15)}<span>${t('q.invoice')}</span></button>
@@ -1415,7 +1447,7 @@ function caseFile(c, mine) {
   const mchips = [['', t('p.all')], ...months.map(ym => ['m:' + ym, ymText(ym)]), ...(oldFiles.length ? [['old', t('vh.oldFolders')]] : [])]
     .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-act="tab" data-folder="${k}" aria-pressed="${tab === k}">${esc(l)}</button>`).join('');
   const nv = latestOf(all).length;
-  const stp = m.st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
+  const stp = m.st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : m.st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : m.st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : m.st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
   const cs = CSLOT[S.openCslot] ? S.openCslot : '';
   // files that are still in the old v3 folders / directly in the customer folder (v2)
   const oldSec = F => {
@@ -1462,6 +1494,7 @@ function caseFile(c, mine) {
           <div class="dinv">${invs.length ? invs.map(inv => `<button class="dinv-row" data-act="${inv.bill ? 'open-bill' : 'open-invoice'}" data-id="${esc(inv.id)}">
             <span class="cmain"><b dir="ltr">${esc(inv.no)}</b><small>${fmtDay(inv.issue)}${inv.veh?.plate ? ` · <bdi dir="ltr">${esc(inv.veh.plate)}</bdi>` : ''}</small></span><b class="amt">${baht(inv.t?.total || 0)}</b>${invPillDark(inv.status)}</button>`).join('') : `<p class="none">${t('inv.noneHere')}</p>`}</div>
         </section>
+        ${quoteBox(c)}
       </div>`;
 }
 const invPillDark = s => `<em class="pill ${INV_CLS[s] === 'ok' ? 'ok' : INV_CLS[s] === 'bad' ? 'bad' : 'warn'}">${t('is.' + s)}</em>`;
@@ -1503,12 +1536,16 @@ function drawExp() {
 /* ================= v5.2 section pages: Motor, Non-Motor, พ.ร.บ. (design-ref/4-motor-desktop.png) ================= */
 const NM_ICON = { carrier: 'truck2', cargo: 'truck', fire: 'shield', pa: 'users', liability: 'shield', other: 'file' };
 const worstSt = a => ['expired', 'soon', 'active'].find(s => a.includes(s)) || 'none';
-const secPill = st => st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
-const fileSt = f => stOfDays(daysTo(f.expiry, isoToday()));
+const secPill = st => st === 'lapsed' ? `<em class="pill">${t('lp.pill')}</em>` : st === 'old' ? `<em class="pill">${t('vh.renewed')}</em>` : st === 'expired' ? `<em class="pill bad dotted">${t('st.expired')}</em>` : st === 'soon' ? `<em class="pill warn dotted">${t('p.renew')}</em>` : st === 'active' ? `<em class="pill ok dotted">${t('st.active')}</em>` : '';
+/** v6.2: exactly this policy is marked "not renewed" (older policies of the same car stay "expired") */
+const isLapsed = (x, v) => !!x.exp && !!S.lap?.length && lapseOf(S.lap, x, v)?.end === parseDate(x.exp);
+const fileSt = f => isLapsed({ kind: kindOf(f), nm: nmKindOf(f), cid: f.customerId, vid: f.vehicleId || '', exp: f.expiry }, vehById(f.vehicleId)) ? 'lapsed' : stOfDays(daysTo(f.expiry, isoToday()));
+const rowSt = r => isLapsed({ kind: 'prb', nm: '', cid: '', vid: '', row: r, exp: r.end }) ? 'lapsed' : prbStatus(r);
 /** Motor policy status: the vehicle's expiry (incl. "renewed"), else the latest expiry of its policy files (v2 / v3) */
 function motorSt(p) {
   const m = p.v && S.vexp[p.v.id];
   if (m?.exp) return m.st;
+  if (!p.v && S.exp[p.files[0]?.customerId]?.st === 'lapsed') return 'lapsed';
   const exp = p.files.map(f => f.expiry || '').sort().pop();
   return exp ? stOfDays(daysTo(exp, isoToday())) : m?.st || 'none';
 }
@@ -1527,20 +1564,20 @@ function secPeople(kind, q = '') {
   if (kind === 'prb' && k && (pf || (prbData()?.rows || []).some(rowHit))) {
     return secPeople('prb').map(x => {
       const e = { ...x.e, rows: x.e.rows.filter(rowHit), files: x.e.files.filter(f => pf?.ids.has(f.vehicleId)) };
-      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      const sts = [...e.rows.map(rowSt), ...e.files.map(fileSt)];
       return { ...x, e, n: sts.length, sts, st: worstSt(sts) };
     }).filter(x => x.n);
   }
   if (kind !== 'prb' && pf) {
     return secPeople(kind).map(x => {
       const pol = x.pol.filter(p => pf.ids.has(kind === 'motor' ? p.v?.id : p.vid));
-      const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+      const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => fileSt(p.f));
       return { ...x, pol, n: pol.length, sts, st: worstSt(sts) };
     }).filter(x => x.n);
   }
   if (kind === 'prb') {
     return prbPeople(S.customers, S.files, prbData()).map(e => {
-      const sts = [...e.rows.map(r => prbStatus(r)), ...e.files.map(fileSt)];
+      const sts = [...e.rows.map(rowSt), ...e.files.map(fileSt)];
       return { key: e.key, name: e.name, c: e.c, e, n: e.rows.length + e.files.length, sts, st: worstSt(sts) };
     }).filter(x => !nq || norm([x.name, ...x.e.rows.flatMap(r => [r.plate, r.prbNo, r.vin, r.barcode, r.model]), ...x.e.files.map(f => `${f.name} ${vehById(f.vehicleId)?.plate || ''}`)].join(' ')).includes(nq))
       // v5.4: customers by their fixed number, then insured people who are not customers (no number) by name
@@ -1550,7 +1587,7 @@ function secPeople(kind, q = '') {
   return customersWith(kind, S.customers, c => vehOf(c), S.files).map(c => {
     const pol = kind === 'motor' ? motorOf(c.id, vehOf(c), S.files) : nonmotorOf(c.id, S.files).filter(p => !nm || p.nm === nm);
     if (!pol.length) return null;
-    const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => stOfDays(daysTo(p.f.expiry, today)));
+    const sts = kind === 'motor' ? pol.map(motorSt) : pol.map(p => fileSt(p.f));
     return { key: c.id, name: c.name, c, pol, n: pol.length, sts, st: worstSt(sts) };
   }).filter(Boolean).filter(x => !q || custMatch(x.c, q) || (kind === 'nonmotor' && x.pol.some(p => norm(p.f.name).includes(nq))));
 }
@@ -1663,7 +1700,7 @@ function secMain(kind, x) {
       const tot = prbTotals([r]);
       return pcard({ i, ic: 'shield',
         head: `<b dir="ltr">${esc(r.plate || '—')}</b><small>${esc([r.brand, r.model].filter(Boolean).join(' ') || r.vin || '')}</small>`,
-        pill: secPill(prbStatus(r)),
+        pill: secPill(rowSt(r)),
         meta: [[t('prb.prbNo'), r.prbNo ? `<bdi dir="ltr">${esc(r.prbNo)}</bdi>` : ''], [t('sec.period'), period(r.start, r.end)], [t('prb.total'), baht(tot.total)]],
         items: [{ id: r.id, name: r.name, mime: r.mime, pdf: /pdf/.test(r.mime || '') || /\.pdf$/i.test(r.name || ''), image: /^image\//.test(r.mime || ''), src: 'prb' }] });
     }).join('') + e.files.map((f, i) => {
@@ -1767,7 +1804,17 @@ function drawInv() {
     if (tab === 'nonmotor' && !counts.nonmotor) return `<div class="empty"><div class="gate-ico">${icon('truck2', 34)}</div><h3>${t('inv.nmNone')}</h3><p>${t('inv.nmHint')}</p></div>`;
     return `<div class="empty"><div class="gate-ico">${icon('invoice', 34)}</div><h3>${S.invoices.length ? t('inv.nomatch') : t('inv.none')}</h3><p>${S.invoices.length ? '' : t('inv.noneText')}</p></div>`;
   };
+  drawDrafts(tab === 'motor');
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
+}
+/** v6.2 unfinished bills on this device, above the list (its own box: the list never waits for it) */
+async function drawDrafts(show) {
+  const store = S.store, list = show && canEdit() ? await billDrafts().catch(() => []) : [];
+  const el = $('#invDrafts'); if (!el || S.store !== store) return;
+  el.innerHTML = list.map(d => `<div class="erow card inv-row dr-row"><span class="ft">${icon('history', 20)}</span>
+    <button class="emain" data-act="bl-dr-open" data-slot="${esc(d.slot)}"><b>${esc(t('dr.title'))}${d.no ? ` · <bdi dir="ltr">${esc(d.no)}</bdi>` : ''}</b><small><bdi>${esc(d.name || cust(d.cid)?.name || '—')}</bdi></small></button>
+    <button class="icon-btn danger" data-act="bl-dr-del" data-slot="${esc(d.slot)}" aria-label="${esc(t('dr.del'))}" title="${esc(t('dr.del'))}">${icon('trash', 17)}</button>
+    <button class="btn ghost sm" data-act="bl-dr-open" data-slot="${esc(d.slot)}">${t('dr.go')}</button></div>`).join('');
 }
 /** v5.8.1: delete a bill = admin only, and on the cloud only with backend Version 31 (me.bdel); Code.gs checks the role again */
 const billDelOk = () => isAdmin() && !!S.store?.billDelete && (S.store.kind === 'local' || !!S.me?.bdel);
@@ -3555,6 +3602,7 @@ async function loadPrb() {
       state.data = data; state.store = store;
       S.prbDashRequest++; // A completed PRB edit supersedes any older dashboard request.
       S.prbDash = data; S.prbDashStore = store;
+      if (S.lapses?.length) computeStatus();   // v6.2
       if (!data.insured.some(i => i.id === state.insured)) state.insured = data.insured[0]?.id || '';
     } catch (e) { if (state === P) { state.error = true; handleError(e); } }
     finally { state.loading = false; if (state === P && S.view === 'prb' && !S.gate) drawPrb(); }
@@ -4157,6 +4205,8 @@ const ACT = {
   picked(el) {
     const id = el.dataset.id;
     if (el.dataset.next === 'invoice') return openBill(cust(id));
+    if (el.dataset.next === 'income') return incomeAdd(id);
+    if (el.dataset.next === 'quote') return quoteFor(id);
     S.sel = id;
     sourceSheet(files => startUpload(files, { cid: id }));
   },
@@ -4243,6 +4293,8 @@ const ACT = {
     if (S.store?.kind !== 'local') return;
     if (!await confirmBox(t('wipe.q'), t('wipe.ok'))) return;
     for (const c of S.customers) await S.store.deleteCustomer(c.id);
+    try { for (const k of ['by_income', 'by_prospects', 'by_quotes', 'by_lapses']) localStorage.removeItem(k); } catch { }   // demo data of this device only
+    resetIncome(); resetQuotes();
     await reload(true); toast(t('t.wiped'));
   },
   async 'mode-local'() { setMode('local'); closeSheet(); S.company = null; await connect(); },
@@ -4252,14 +4304,14 @@ const ACT = {
     const c = device.current();
     if (c && S.store) await S.store.revokeSession(c.sid).catch(() => { });
     device.forget();
-    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); googleGate('signin');
+    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.lapses = []; S.lap = []; lapOwn.clear(); S.company = null; dropBg(); applyRole(); closeSheet(); resetIncome(); resetQuotes(); clearDrafts(); googleGate('signin');
   },
   async retry() {
     auth.drop();
     try { await auth.init(lang); } catch { return showGate('gis'); }
     const tok = await auth.getToken(); if (tok) enterCloud(); else showGate('signin');
   },
-  async 'switch-account'() { device.forget(); auth.signOut(); dropBg(); googleGate('signin'); },
+  async 'switch-account'() { device.forget(); auth.signOut(); dropBg(); googleGate('signin'); clearDrafts(); },
   devices: devicesSheet,
   'dv-set'() { closeSheet(); showGate('setpin'); },
   // v4.8: "Lock" (top bar and Settings): the password is needed on the next start; stay-unlocked time; optional auto-lock
@@ -4271,7 +4323,7 @@ const ACT = {
     if (!await confirmBox(t('dv.forgotQ'), t('dv.forgotOk'), false)) return;
     device.forgetForReset(); S.pinLeft = null; S.pinMsg = '';
     auth.signOut();   // a real Google sign-in is needed, not a silent one
-    googleGate('signin');
+    googleGate('signin'); clearDrafts();
   },
   async 'dv-revoke'(el) {
     const sid = el.dataset.sid, all = !!el.dataset.all;
@@ -4296,6 +4348,11 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
   allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids).then(r => { for (const [id, url] of Object.entries(r || {})) { const f = url && S.files.find(z => z.id === id); if (f) f.thumb = url; } return r; }) : Promise.resolve({}),
   preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id), convert: it => downloadAs(it), canConvert: convOk }); },
+  // v6.2 source files of a bill: docked next to it (host) or full screen with Back; files of this device come from memory
+  openFile: (items, i, o = {}) => { const store = S.store; openViewer({ host: o.host, back: o.back, index: i, onShow: o.onShow, onClose: o.onClose,
+    items: items.map(z => z.f ? fileItem(z.f) : fileItem({ id: z.id, name: z.name, mime: z.file.type, blob: z.file })),
+    load: async it => { if (it.f.blob) return it.f.blob; try { return await store.getBlob(it.id); } catch (e) { if (S.store === store && (e?.code === 'not_found' || e?.code === 'deleted')) o.onGone?.(it); throw e; } } }); },
+  closeFile: () => closeViewer(), who: () => S.mode === 'local' ? 'local' : S.me?.email || '',
   customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr, canDelete: billDelOk, delTip,
   realVid: async (vid, cid) => {
     if (!String(vid).startsWith('L:')) return vid;
@@ -4304,8 +4361,15 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
     if (r?.id && !S.vehicles.some(v => v.id === r.id)) S.vehicles.push(r);
     return r.id;
   },
-  }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
-    owner: isOwner, admin: isAdmin, staffOn: staffOk, staffSeen, fmtDay, ymText, handleError, reload: () => reload(), files: () => S.files, customers: () => S.customers,
+  }), initQuotes({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, canEdit, admin: isAdmin, hidden: staffHidden, delTip, download, fmtDay,
+    store: () => S.store, me: () => S.me, today: isoToday, customer: cid => cid ? cust(cid) : undefined, latest: cid => latestOf(vehOf(cust(cid))), reload: () => reload(), openCustomer: (id, vid) => openCustomer(id, vid), thenNews, softDraw,
+    lapses: () => S.lap || [], lapseOn, lapsePut, expRow: k => expNow().rows.find(r => rowKey(r) === k), insured: id => insuredOf(id), openInsured: id => ACT['dues-prb']({ dataset: { id } }), vehicle: id => id ? vehById(id) : undefined, kindOfRow,
+    redraw: () => { if (S.view === 'quotes') quotePage(); if (S.view === 'dash') drawCharts(); if (hasPanel() && S.sel) drawPanel(false); } }), initIncome({ t, esc, icon, sheet, toast, num, close: closeSheet, confirm: confirmBox, onClose: f => { sheetClose = f; }, handleError, admin: isAdmin, store: () => S.store, me: () => S.me,
+    customer: cid => cust(cid), vehiclesOf: cid => vehOf(cust(cid)), pickCustomer: () => pickCustomerSheet('income'), today: isoToday, fmtDay, ymText, be: () => dateFmt() === 'be',
+    monthText: i => new Intl.DateTimeFormat(lang === 'th' ? 'th-TH-u-ca-gregory' : lang === 'fa' ? 'fa-IR-u-ca-gregory' : 'en-GB', { month: 'long' }).format(new Date(2026, i, 15)),
+    vehicleGone: r => !!r.vid && !cust(r.cid) || !!r.vid && !vehOf(cust(r.cid)).some(v => v.id === r.vid || v.plate === r.plate),
+    redraw: () => { if (S.view === 'payment') incomePage(); else if (hasPanel() && S.sel) drawPanel(false); } }), initTrash({ t, esc, icon, sheet, toast, confirm: confirmBox, close: closeSheet, onClose: f => { sheetClose = f; }, store: () => S.store, prbStale: () => { P.data = null; S.prbDash = null; },
+    owner: isOwner, admin: isAdmin, staffOn: staffOk, staffSeen, fmtDay, ymText, handleError, reload: () => { lapOwn.clear(); return reload(); }, files: () => S.files, customers: () => S.customers,
     customer: cid => cust(cid), records: () => S.vehicles, vehiclesOf: cid => vehOf(cid), vehById,
     slotName: id => VSLOT[id]?.th || id || t('hs.noSlot'), fieldLabel }), initBackups({ t, esc, icon, sheet, toast, confirm: confirmBox, onClose: f => { sheetClose = f; },
     store: () => S.store, owner: isOwner, fmtDay, handleError, reload: () => reload(), fieldLabel }), initBillSettings({ t, esc, icon, sheet, toast, close: closeSheet, confirm: confirmBox, admin: isAdmin, store: () => S.store, onClose: f => { sheetClose = f; } }));
