@@ -205,8 +205,9 @@ to a production system. Talk to the owner (Pejman) in Persian.
 - **News**: prospects / quotations = kind `quote`, marks = kind `lapse`. Income actions are `NO_NEWS` in `CHANGES`; `newsOff()` keeps a
   history or backup restore of income silent. Never give income a kind.
 - Flags in `me`: `bdraft`, `qt`, `lapse`, `inc` (admin). With an older backend the new screens stay hidden.
-- Order: deploy the backend first (**Version 35**; the v6.1.1 app works completely with it: `node tests/compat-v611.test.mjs`),
-  then merge. `APP_VERSION` 6.2.0, SW cache `bimeyar-v6.2.0`. **Rollback**: tag **`v6.1.1-stable`** + backend **Version 34**; the new
+- **Status**: LIVE (PR #46 merged 25 Dec 2026 = `dc867f1`; backend **Version 35** DEPLOYED 25 Dec 2026, Code.gs from 0cfd010). The
+  v6.1.1 app also works completely with it (`node tests/compat-v611.test.mjs`). `APP_VERSION` 6.2.0, SW cache `bimeyar-v6.2.0`.
+  **Rollback**: frontend tag **`v6.1.1-stable`** first, then backend **Version 34**; the new
   folders in root/_app stay, unused, and nothing is lost (marked policies then show as expired again).
 
 ## v6.1: saving, live updates, separate policies (read this before adding a write action)
@@ -353,8 +354,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   upload review row (badge "AI"), saved only after Save. Order: frontend first (v5.3 works with Version 21, which still
   falls back silently and has no month move), then deploy Version 22. Rollback: tag `v5.2.0-stable` + Version 21.
   With Version 22, deleting `CLAUDE_API_KEY` no longer switches to Gemini silently: every request asks.
-- **Backend**: Apps Script deployment **Version 34** (v6.1.0, deployed 25 Dec 2026) live, same `/exec` URL.
-  Roll back: Manage deployments → edit → choose the version: Version 33 = v6.0.1, Version 32 = v6.0.0, Version 31 = v5.8.1 (`billDelete`), Version 30 = v5.8.0 (`convertFile`, 18 Dec 21:33),
+- **Backend**: Apps Script deployment **Version 35** (v6.2.0, deployed 25 Dec 2026) live, same `/exec` URL.
+  Roll back: Manage deployments → edit → choose the version: Version 34 = v6.1.0 (also v6.1.1), Version 33 = v6.0.1, Version 32 = v6.0.0, Version 31 = v5.8.1 (`billDelete`), Version 30 = v5.8.0 (`convertFile`, 18 Dec 21:33),
   Version 29 = v5.6.2 (also v5.7.0), Version 28 = v5.6.1, Version 27 = v5.6.0, Version 26 = v5.5.1 (optional insurer
   aliases), Version 25 = v5.5.0 bills + billAiRead, Version 24 = bills without billAiRead, Version 23 = v5.4.0,
   Version 22 = v5.3.0, Version 21 = v5.2.0, Version 20 = v5.1.1.
@@ -365,7 +366,8 @@ to a production system. Talk to the owner (Pejman) in Persian.
   Version 10 = v4.4.0 (Claude AI + Gemini fallback). Version 9 = v4.3.0 (Edit with AI; "Edit with AI" / "Undo AI edit" need Version 9+). Version 8 = v4.2.0 (restore original file names). Version 7 = v4.0.0 (vehicles, folders per month/plate, Smart upload, move tool). Version 6 = v3.3.0: roll back the
   frontend first; files already moved into the v4 folders stay in Drive but the v3 app does not show them.
   Version 5 = v3.2.0 (incl. the v3.1.2 AI fixes), Version 2 = v3.0.0, Version 1 = the v2 backend.
-- **Frontend**: `main` = v6.1.0 after PR #47 (tag `v6.1.0-stable`). Rollback: tag **`v6.0.1-stable`** + backend **Version 33**. Older rollback: tag **`v5.8.0-stable`** (= v5.8.0, `3a35da1`) + Version 30;
+- **Frontend**: `main` = v6.2.0 after PR #46 (tag `v6.2.0-stable`). Rollback: tag **`v6.1.1-stable`** first, then backend **Version 34**.
+  Older rollback: tag **`v6.0.1-stable`** + Version 33; tag **`v5.8.0-stable`** (= v5.8.0, `3a35da1`) + Version 30;
   tag **`v5.7.0-stable`** (= v5.7.0) +
   Version 29; tag **`v5.6.2-stable`** (= v5.6.2) + Version 29; tag
   **`v5.6.1-stable`** (= v5.6.1) + backend **Version 28**; tag **`v5.6.0-stable`** (= v5.6.0) + Version 27;
