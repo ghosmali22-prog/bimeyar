@@ -1,14 +1,22 @@
 // Cloud storage through the Apps Script backend. Files live in the owner's Google Drive.
 // Requests are POST with Content-Type text/plain and a JSON body, so the browser sends no CORS preflight.
 import { API_URL, MAX_UPLOAD_MB } from './config.js';
-import { getToken, drop } from './auth.js';
+import { getToken, drop, peekToken } from './auth.js';
 import * as device from './device.js';
 import { VFIELDS } from './vehicles.js';
 import { withConsent } from './aiconsent.js';
+import { Revs } from './live.js';
 
 export class ApiError extends Error {
   constructor(code, message, extra = {}) { super(message); this.code = code; this.extra = extra; Object.assign(this, extra); if (code === 'auth') this.auth = true; }
 }
+
+/**
+ * v6.1: saves whose answer the app puts on the screen itself. Their change number counts as known; after every other
+ * save the next light check brings the changed records.
+ */
+const OWN = new Set(['saveCustomer', 'saveVehicle', 'upload', 'updateFile', 'moveFile', 'deleteFile']);
+let onRev = null;
 
 function post(body, onProgress, timeout = 300000) {
   return new Promise((res, rej) => {
@@ -21,7 +29,7 @@ function post(body, onProgress, timeout = 300000) {
     x.onload = () => {
       let j;
       try { j = JSON.parse(x.responseText); } catch { return rej(new ApiError('network', `HTTP ${x.status}`)); }
-      if (j.ok) { onProgress?.(1); res(j.data); } else rej(new ApiError(j.error, j.message, { email: j.email, left: j.left, session: j.session, old: j.old, new: j.new, parent: j.parent, conflict: j.conflict }));
+      if (j.ok) { onProgress?.(1); if (j.rev && OWN.has(body.action)) onRev?.(j.rev); res(j.data); } else rej(new ApiError(j.error, j.message, { email: j.email, left: j.left, session: j.session, old: j.old, new: j.new, parent: j.parent, conflict: j.conflict, fields: j.fields, by: j.by }));
     };
     x.onerror = () => rej(new ApiError(navigator.onLine === false ? 'offline' : 'network', 'network'));
     x.ontimeout = () => rej(new ApiError('timeout', 'timeout'));
@@ -80,11 +88,32 @@ export class ApiStore {
   thumbCache = new Map();
   blobCache = new Map();
 
-  async init() { this.me = await call('me'); return this.me; }
+  /** The last change number this app knows (js/live.js) */
+  get revs() { return this._revs ||= new Revs(); }
+  /** v6.1: sign-in and list in ONE request (`boot`); a backend before Version 34 does not know it: `me` as before */
+  async init() {
+    onRev = n => this.revs.own(n);
+    try { const r = await call('boot'); this.me = r.me; this.first = { list: r.list, at: Date.now() }; }
+    catch (e) { if (e.code !== 'bad_request') throw e; this.me = await call('me'); }
+    return this.me;
+  }
+  /** Backend Version 34 or newer: conflict check, safe repeat, light check */
+  get fast() { return !!this.me?.sync; }
+  /** The light check: null = cannot ask now (locked, or Google would have to open a window). Never counts as "in use". */
+  async sync(rev, recheck = false) {
+    if (!this.fast) return null;
+    const body = { action: 'sync', rev, ...(recheck ? { recheck: 1 } : {}) };
+    if (device.has()) { const c = device.current(); return c ? post({ dev: { sid: c.sid, key: c.key }, ...body }, null, 60000) : null; }
+    const token = peekToken();
+    return token ? post({ token, ...body }, null, 60000) : null;
+  }
+  async refreshMe() { this.me = await call('me'); return this.me; }
   get aiReady() { return !!this.me?.ai; }
 
   async loadAll() {
-    const r = await call('list');
+    const first = this.first; this.first = null;
+    const r = first && Date.now() - first.at < 60000 ? first.list : await call('list');
+    this.revs.reset(r.rev); this.soon = r.soon ?? null;
     this.quotaInfo = r.quota || null;
     const liveIds = new Set(r.files.map(f => f.id));
     for (const id of this.fileIds || []) if (!liveIds.has(id)) { this.blobCache.delete(id); this.thumbCache.delete(id); }
@@ -98,18 +127,20 @@ export class ApiStore {
   cnoSwap(id, to, from, other) { return call('cnoSwap', { id, to, from, other: other || '' }); }
   cnoUndo() { return call('cnoUndo'); }
   /** Only the keys present in `c` are sent, so fields the form does not show are never cleared. */
-  saveCustomer(c) {
+  saveCustomer(c, { base, uid, retry } = {}) {
     const out = {};
     for (const k of ['id', ...CUSTOMER_KEYS]) if (c[k] !== undefined) out[k] = c[k];
-    return call('saveCustomer', { customer: out });
+    return call('saveCustomer', { customer: out, ...(base ? { base } : {}), ...(uid ? { uid, retry: !!retry } : {}) });
   }
   async deleteCustomer(id) { const r = await call('deleteCustomer', { id }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
   // Vehicles (v4): data in the plate folder's description, MERGED by the backend (only the keys sent change)
-  saveVehicle(v, { confirmPlate = false, fromLegacy = false } = {}) {
+  /** v6.1: base = the values the form showed (the server compares), lite = do not wait for the vehicle's folders */
+  saveVehicle(v, { confirmPlate = false, fromLegacy = false, base, lite = false } = {}) {
     const out = {};
     for (const k of ['id', 'customerId', 'ym', ...VFIELDS]) if (v[k] !== undefined) out[k] = v[k];
-    return call('saveVehicle', { vehicle: out, confirmPlate, fromLegacy });
+    return call('saveVehicle', { vehicle: out, confirmPlate, fromLegacy, ...(base ? { base } : {}), ...(lite && this.fast ? { lite: true } : {}) });
   }
+  vehicleFolders(id) { return this.fast ? call('vehicleFolders', { id }) : Promise.resolve(true); }
   async deleteVehicle(id) { const r = await call('deleteVehicle', { id }); this.blobCache.clear(); this.thumbCache.clear(); return r; }
   histList(q = '', before = '', role = '') { return call('histList', { q, before, ...(role ? { role } : {}) }); }
   staffHideGet() { return call('staffHideGet'); }
@@ -125,14 +156,14 @@ export class ApiStore {
   async addFile(blob, meta, onProgress) {
     if (blob.size > MAX_UPLOAD_MB * 1048576) throw new ApiError('too_big', 'too_big');
     const data = await b64(blob);
-    return call('upload', { data, meta: { name: meta.name, orig: meta.orig || '', customerId: meta.customerId, type: meta.type, expiry: meta.expiry, note: meta.note, folder: meta.folder || '', vehicleId: meta.vehicleId || '', slot: meta.slot || '', cslot: meta.cslot || '', ptype: meta.ptype || '', nmtype: meta.nmtype || '', mime: blob.type || 'application/octet-stream' } }, onProgress);
+    return call('upload', { data, meta: { ...(meta.uid && this.fast ? { uid: meta.uid, retry: !!meta.retry } : {}), name: meta.name, orig: meta.orig || '', customerId: meta.customerId, type: meta.type, expiry: meta.expiry, note: meta.note, folder: meta.folder || '', vehicleId: meta.vehicleId || '', slot: meta.slot || '', cslot: meta.cslot || '', ptype: meta.ptype || '', nmtype: meta.nmtype || '', mime: blob.type || 'application/octet-stream' } }, onProgress);
   }
   /** v5.2: ptype / nmtype are sent only when given ('' = back to the type of the folder) */
-  updateFile(f) {
+  updateFile(f, { base } = {}) {
     const file = { id: f.id, name: f.name, type: f.type, expiry: f.expiry, note: f.note };
     if (f.ptype !== undefined) file.ptype = f.ptype;
     if (f.nmtype !== undefined) file.nmtype = f.nmtype;
-    return call('updateFile', { file });
+    return call('updateFile', { file, ...(base ? { base } : {}) });
   }
   /** to = a v3 folder ('policy'…), { vehicleId, slot } (v4), or { cslot } */
   moveFile(id, to) { return call('moveFile', typeof to === 'string' ? { id, folder: to } : 'cslot' in to ? { id, cslot: to.cslot } : { id, vehicleId: to.vehicleId, slot: to.slot }); }

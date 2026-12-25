@@ -476,6 +476,8 @@ export class LocalStore {
     return { settings };
   }
   kind = 'local';
+  fast = true;   // v6.1: saves send only what changed (same way as the cloud store)
+  vehicleFolders() { return Promise.resolve(true); }
   /** No AI in "this device" mode. Automated tests may set globalThis.BIMEYAR_TEST_AI (a fake reader) before the app starts. */
   get aiReady() { return typeof globalThis.BIMEYAR_TEST_AI === 'function'; }
   aiExtract(files) { return withConsent(extra => globalThis.BIMEYAR_TEST_AI(files, extra)); }
@@ -643,7 +645,7 @@ export class LocalStore {
     const f = { id: uid(), createdAt: new Date().toISOString(), size: blob.size, mime: blob.type || 'application/octet-stream', folder: '', ...meta, cslot };
     if (cslot) { f.folder = ''; f.vehicleId = ''; f.vslot = ''; }
     if (meta.vehicleId) { f.vslot = meta.slot; f.folder = ''; }
-    delete f.slot;
+    delete f.slot; delete f.uid; delete f.retry;
     await this._destination(f);
     f.name = uniqueIn(f.name, await this.taken(f));
     await rq(this.s('blobs', 'readwrite').put(blob, f.id));

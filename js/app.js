@@ -29,6 +29,8 @@ import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
 import { initBill, openBill, openSavedBill } from './billui.js';
 import { initBillSettings } from './billsetui.js';
+import { Saver, newUid, limiter } from './saver.js';
+import { applyNews, startLive, onKind } from './live.js';
 import { initTrash, deleteVehicleSheet } from './trash.js';
 import { initBackups, backupChange } from './backupui.js';
 
@@ -163,7 +165,7 @@ device.watchIdle(() => { if (S.mode === 'cloud' && device.has()) lockNow(); });
 
 function showGate(g, email = '') {
   S.gate = g; S.denied = email || S.denied;
-  closeSheet(); mount();
+  closeSheet(); mount(); drawTray();
 }
 
 async function reload(remount = false) {
@@ -175,6 +177,7 @@ async function reload(remount = false) {
   S.invoices = (invoices || []).sort((a, b) => String(b.no).localeCompare(String(a.no)));
   S.bills = null;   // v5.5 bills: loaded again when the Invoices page needs them
   S.gate = null;
+  keepPending();
   computeStatus();
   if (!cust(S.sel)) S.sel = S.customers[0]?.id || null;
   if (S.filters.customer && !cust(S.filters.customer)) S.filters.customer = '';
@@ -184,6 +187,7 @@ async function reload(remount = false) {
   if (remount) mount(); else drawAll(false);
   loadPrbDash();
   cnoNumberAll();
+  goLive(); drawTray();
 }
 
 /**
@@ -222,6 +226,210 @@ function loadPrbDash() {
     if (S.store === store && request === S.prbDashRequest) { S.prbDash = null; S.prbDashErr = true; drawDues(); drawStats(false); }
   });
 }
+
+/* ================= v6.1 saving in the background, live updates ================= */
+/**
+ * A change is on the screen at once, marked "saving…"; only the server's answer makes it "saved". If the save fails the
+ * old values come back, a card at the bottom keeps what was typed ("Try again" / "Open the form").
+ * PEND: record id -> { srv: the record as the server knows it, jobs: running saves whose values lie on top }.
+ */
+const SV = new Saver(job => { drawTray(); if (job.state === 'done') softDraw(); });
+const PEND = new Map(), REC_LIST = { customer: 'customers', vehicle: 'vehicles', file: 'files' };
+const who = () => S.mode === 'cloud' ? S.me?.email || '' : 'local';
+const sheetOpen = () => !!$('#sheet-root .overlay.in');
+function showRec(kind, id) {
+  const p = PEND.get(id); if (!p) return;
+  const list = S[REC_LIST[kind]], i = list.findIndex(x => x.id === id), rec = { ...p.srv };
+  for (const j of p.jobs) Object.assign(rec, j.patch);
+  if (p.jobs.size) rec._saving = true; else { delete rec._saving; PEND.delete(id); }
+  if (i >= 0) list[i] = rec;
+}
+/** News about a record that is being saved: remembered below the values on their way (see applyNews) */
+const holdNews = (kind, rec) => { const p = PEND.get(rec.id); if (!p) return false; p.srv = { ...p.srv, ...rec }; showRec(kind, rec.id); return true; };
+/** After the list was loaded again: running saves stay on top of the fresh records */
+function keepPending() {
+  for (const [id, p] of PEND) for (const kind of Object.keys(REC_LIST)) {
+    const rec = S[REC_LIST[kind]].find(x => x.id === id);
+    if (rec) { p.srv = rec; showRec(kind, id); }
+  }
+}
+/** One record from a server answer into the lists */
+function putRec(kind, rec) { applyNews(S, { [REC_LIST[kind]]: [rec] }, holdNews); if (kind === 'customer') sortCustomers(); }
+
+/** Draws again after a change that did not come from a click: never while a form, an open file or a text field is in use */
+let dirty = false;
+function inUse() {
+  const a = document.activeElement;
+  return sheetOpen() || viewerOpen() || !!(a?.closest('#view') && a.matches('input, textarea, select, [contenteditable]') && a.dataset.f !== 'q')
+    || (!getSelection()?.isCollapsed && !!getSelection()?.anchorNode?.parentElement?.closest('#view'));
+}
+function softDraw() {
+  if (S.gate || !S.store) return;
+  computeStatus();
+  if (!cust(S.sel)) S.sel = S.customers[0]?.id || null;
+  if (inUse()) { dirty = true; return; }
+  dirty = false;
+  drawDues(); drawStats(false); drawFilters(false); drawResults(false); syncChrome();
+}
+setInterval(() => { if (dirty && !document.hidden && !inUse()) softDraw(); }, 700);
+
+const FILE_KEYS = ['name', 'type', 'expiry', 'note', 'ptype', 'nmtype'];
+const AUTH_CODES = ['auth', 'locked', 'bad_pin', 'forbidden'];
+const errText = e => { const k = e?.key || MSG_ERR[e?.message] || ERR[e?.code] || (e?.code === 'busy' ? 'sv.busy' : ''); return k ? t(k) : e?.message || t('err.generic'); };
+const theStore = () => { if (!S.store) throw Object.assign(new Error('locked'), { code: 'locked' }); return S.store; };
+const SEND = {
+  customer: j => theStore().saveCustomer({ id: j.rid, ...(theStore().fast ? {} : { name: cust(j.rid)?.name }), ...j.patch }, { base: j.base }),
+  vehicle: j => theStore().saveVehicle({ id: j.rid, ...j.patch }, { ...j.opts, base: j.base, lite: true }),
+  file: j => theStore().updateFile({ ...S.files.find(f => f.id === j.rid), ...j.patch, id: j.rid }, { base: j.base }),
+};
+/**
+ * Saves changed fields of ONE existing record. patch = only the changed fields, was = the record as the form showed it.
+ * o = { label, opts, form (to open it again), done(answer) }
+ */
+function saveEdit(kind, id, patch, was, o = {}) {
+  return SV.add({
+    kind, rid: id, key: id, who: who(), patch, base: Object.fromEntries((kind === 'file' ? FILE_KEYS : Object.keys(patch)).map(k => [k, was?.[k] ?? ''])),   // a file is sent whole: the server keeps the fields this form did not touch
+    label: o.label || '', opts: o.opts || {}, form: o.form,
+    start(j) {
+      let p = PEND.get(id);
+      if (!p) { const rec = S[REC_LIST[kind]].find(x => x.id === id); if (!rec) return; PEND.set(id, p = { srv: rec, jobs: new Set() }); }
+      p.jobs.add(j); showRec(kind, id); softDraw();
+    },
+    run: j => SEND[kind](j),
+    done(r, j) {
+      const p = PEND.get(id);
+      if (p) { p.srv = { ...p.srv, ...r, ...(kind === 'vehicle' ? { folders: p.srv.folders } : {}), ...(kind === 'file' ? { thumb: p.srv.thumb } : {}) }; p.jobs.delete(j); showRec(kind, id); }
+      if (kind === 'customer') sortCustomers();
+      if (S.gate || who() !== j.who) return;
+      if (o.done) o.done(r); else toast(t('t.saved'));
+    },
+    fail(e, j) {
+      const p = PEND.get(id); if (p) { p.jobs.delete(j); showRec(kind, id); }
+      saveFailed(e, j);
+    },
+  });
+}
+function saveFailed(e, j) {
+  if (kindOfErr(e) === 'conflict') j.ask = 'conflict';
+  else if (e.code === 'plate_confirm') j.ask = 'plate';
+  if (AUTH_CODES.includes(e.code) || e.auth) return S.store ? handleError(e) : undefined;
+  if (['not_found', 'deleted'].includes(e.code) && S.store) reload().catch(() => { });   // the record is gone: show what is really there
+  softDraw();
+  if (j.ask && !sheetOpen()) return askJob(j);
+  toast(j.ask ? t('sv.needYou', { x: j.label }) : t('sv.failedT', { x: j.label, y: errText(e) }), 'err');
+}
+const kindOfErr = e => e?.code === 'edit_conflict' && e.fields?.length ? 'conflict' : '';
+/** A new record: nothing is on the screen before the server confirmed it, only the card "saving…" */
+function saveNew(o) { return SV.add({ who: who(), fail: saveFailed, ...o }); }
+const unsaved = () => [...SV.jobs, ...UPS].some(x => !who() || x.who === who());
+addEventListener('beforeunload', e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
+
+/** The card(s) at the bottom: running saves, failed saves, uploads */
+function drawTray() {
+  const el = $('#tray'); if (!el) return;
+  const me = who(), jobs = S.gate ? [] : SV.jobs.filter(j => j.who === me), ups = S.gate ? [] : UPS.filter(u => u.who === me);
+  el.innerHTML = jobs.map(j => j.state === 'busy'
+    ? `<div class="tr" role="status"><span class="spin sm"></span><span class="tr-t">${t('sv.saving', { x: `<bdi>${esc(j.label)}</bdi>` })}</span></div>`
+    : `<div class="tr err" role="alert">${icon('alert', 17)}<span class="tr-t"><b>${t(j.ask ? 'sv.needYou' : 'sv.failed', { x: `<bdi>${esc(j.label)}</bdi>` })}</b>${j.ask ? '' : `<small>${esc(errText(j.err))}</small>`}</span>
+      <span class="tr-b">${j.ask ? `<button class="btn primary sm" data-act="sv-ask" data-id="${j.id}">${t('sv.show')}</button>` : `<button class="btn primary sm" data-act="sv-retry" data-id="${j.id}">${t('sv.retry')}</button>${j.form ? `<button class="btn ghost sm" data-act="sv-form" data-id="${j.id}">${t('sv.form')}</button>` : ''}`}
+      <button class="icon-btn sm" data-act="sv-drop" data-id="${j.id}" aria-label="${t('sv.drop')}">${icon('x', 15)}</button></span></div>`).join('') + ups.map(upCard).join('');
+}
+async function dropJob(j) {
+  if (!j || j.state === 'busy') return;
+  if (await confirmBox(t('sv.dropQ', { x: `<b><bdi>${esc(j.label)}</bdi></b>` }), t('sv.drop'))) SV.drop(j);
+}
+/** Opens the form again with everything that was typed */
+function openJobForm(j) {
+  if (!j?.form || j.state === 'busy') return;
+  SV.drop(j); j.form();
+}
+/** The save needs an answer: somebody else changed the same field, or the server saw another plate */
+async function askJob(j) {
+  if (!j?.ask) return;
+  if (j.ask === 'plate') {
+    const e = j.err;
+    if (!await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(e.old || '')}</b>`, b: `<b dir="ltr">${esc(e.new || j.patch.plate || '')}</b>` }), t('vh.plateOk'), false)) return;
+    j.ask = ''; j.opts.confirmPlate = true; return void SV.go(j);
+  }
+  const show = (k, v) => k === 'type' ? esc(typeLabel(v)) : v ? esc(fmtVal(k, v)) : `<i>${t('sv.empty')}</i>`;
+  const lab = k => ({ type: t('fl.type'), expiry: t('fl.expiry'), ptype: t('fl.ptype'), nmtype: t('fl.nmtype') })[k] || (j.kind === 'file' && k === 'name' ? t('u.fileName') : fieldLabel(k));
+  CFL = j;
+  sheet({ title: t('sv.confT'), sub: `<bdi>${esc(j.label)}</bdi>`, cls: 'wide', body: `<p class="note warn">${icon('alert', 15)}<span>${t('sv.confTip', { x: `<bdi>${esc(j.err.by || t('sv.someone'))}</bdi>` })}</span></p>
+    <form id="cflForm">${j.err.fields.map(f => `<fieldset class="fgroup cfl"><legend>${esc(lab(f.k))}</legend>
+      <label class="cfl-o"><input type="radio" name="${esc(f.k)}" value="now" checked><span><small>${t('sv.now')}</small><b><bdi>${show(f.k, f.now)}</bdi></b></span></label>
+      <label class="cfl-o"><input type="radio" name="${esc(f.k)}" value="mine"><span><small>${t('sv.mine')}</small><b><bdi>${show(f.k, f.mine)}</bdi></b></span></label></fieldset>`).join('')}</form>`,
+    foot: `<span class="sp"></span><button class="btn ghost" data-act="close-sheet">${t('sv.later')}</button><button class="btn primary" data-act="sv-pick">${t('btn.save')}</button>` });
+  sheetClose = () => { CFL = null; };
+}
+let CFL = null;
+function pickConflict() {
+  const j = CFL, form = $('#cflForm'); if (!j || !form) return;
+  for (const f of j.err.fields) {
+    if (form.elements[f.k].value === 'mine') j.base[f.k] = f.now; else { delete j.patch[f.k]; delete j.base[f.k]; }
+  }
+  // the other person's values are the ones to show from now on
+  const p = S[REC_LIST[j.kind]].find(x => x.id === j.rid);
+  if (p) putRec(j.kind, { id: j.rid, ...Object.fromEntries(j.err.fields.map(f => [f.k, f.now])) });
+  j.ask = ''; closeSheet();
+  if (Object.keys(j.patch).length) return void SV.go(j);
+  SV.drop(j); softDraw(); toast(t('sv.keptOther'));
+}
+/** Runs a save that has its own code path, then fetches only what it changed (no full reload) */
+async function thenNews(fn) {
+  const st = S.store, from = st.revs?.n;
+  const out = await fn();
+  if (S.store !== st) return out;
+  const news = st.fast && st.sync && from != null ? await st.sync(from).catch(() => null) : null;
+  if (!news || news.full) await reload().catch(() => { });
+  else { onNews(news); }
+  return out;
+}
+
+/* ---- live updates: what other people saved ---- */
+let live = null, lastFull = 0;
+function onNews(n) {
+  const st = S.store; if (!st || S.gate) return;
+  if (n.role && n.role !== S.role) return accessChanged();
+  if (n.full) return void reload().catch(e => console.warn('live reload', e?.code || e));
+  const kinds = new Set(n.kinds || []);
+  if (applyNews(S, n, holdNews)) { sortCustomers(); sortFiles(); softDraw(); }
+  if (n.rev > st.revs.n) st.revs.reset(n.rev);
+  if (kinds.has('prb')) { if (S.view === 'prb' && P.data && !sheetOpen()) loadPrb(); else loadPrbDash(); }
+  if (kinds.has('bill')) { if (S.view === 'inv' && !sheetOpen()) loadBills(true); else S.bills = null; }
+  if (kinds.has('avatar')) loadAvatars();
+  if (kinds.has('settings')) st.getSettings().then(c => { S.company = c; }).catch(() => { });
+  if (kinds.has('access') && isStaff()) st.refreshMe().then(me => { S.me = me; return reload(); }).catch(() => { });
+  for (const k of kinds) onKind.get(k)?.(n);
+}
+/** The owner changed this person's role: start again with the new rights (after open forms are finished) */
+function accessChanged() {
+  if (sheetOpen() || unsaved()) return;   // asked again by the next check
+  toast(t('lv.role')); enterCloud();
+}
+function goLive() {
+  lastFull = Date.now();
+  live ||= startLive({
+    who: () => S.mode === 'cloud' && !S.gate && S.store?.fast && S.me ? S.me.email + '|' + S.role : '',
+    rev: () => S.store?.revs?.n ?? 0,
+    ask: async () => {
+      // changes made directly in Google Drive have no change number: the whole list again every 30 minutes
+      if (Date.now() - lastFull > 30 * 60000 && !unsaved()) { await reload(); return null; }
+      return S.store.sync(S.store.revs.n);
+    },
+    news: onNews,
+    error: e => {
+      if (AUTH_CODES.includes(e?.code) || e?.auth) handleError(e);
+      return false;
+    },
+  });
+  // Drive's search can be some seconds late right after a change: the newest records are read once more, one by one
+  const st = S.store;
+  if (st?.fast && st.soon != null) setTimeout(() => { if (S.store === st && !S.gate) st.sync(st.soon, true).then(n => { if (n && !n.full) onNews({ ...n, rev: 0 }); }).catch(() => { }); }, 4000);
+}
+const sortFiles = () => {
+  S.files.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  S.invoices.sort((a, b) => String(b.no).localeCompare(String(a.no)));
+};
 
 function applyRole() {
   document.body.classList.toggle('ro', !canEdit());
@@ -868,8 +1076,9 @@ async function duesPaid(el) {
   el.disabled = true;
   try {
     const real = await realVehicle(v, v.customerId);
-    await S.store.saveVehicle({ id: real.id, paid: '1', paidDate: isoToday() });
-    closeSheet(); await reload();
+    if (v.legacy) putRec('vehicle', real);
+    closeSheet();
+    saveEdit('vehicle', real.id, { paid: '1', paidDate: isoToday() }, real, { label: v.plate });
   } finally { el.disabled = false; }
 }
 
@@ -1069,7 +1278,7 @@ function vehicleCard(c, v, mine, i) {
     <button class="vcard-h" data-act="veh-open" data-id="${esc(v.id)}" aria-expanded="${open}">
       <span class="fico vtype" title="${esc(t('vc.t.' + look.guessType(v)))}">${icon(look.guessType(v), 20)}</span>
       <span class="cmain"><span class="vplate"><b dir="ltr">${esc(v.plate || t('vh.noPlate'))}</b>${kinds.map(kindChip).join('')}</span><small>${esc(what) || t('g.notFilled')}</small></span>
-      ${pill}${icon('chev', 18)}</button>${body}</article>`;
+      ${v._saving ? `<em class="sv-mini"><span class="spin sm"></span>${t('sv.mini')}</em>` : ''}${pill}${icon('chev', 18)}</button>${body}</article>`;
 }
 /**
  * v5.1.3 smooth open / close of vehicle cards without re-rendering the case file: the closing card's body shrinks
@@ -1746,7 +1955,7 @@ const fieldset = (legend, keys, v, opts = {}) => `<fieldset class="fgroup"><lege
 
 let CF = null;   // customer form state
 function customerSheet(c = {}) {
-  CF = { id: c.id || '', v: { ...c } };
+  CF = { id: c.id || '', v: { ...c }, was: { ...c } };
   drawCustomerSheet();
 }
 /** v4: the customer form has only the customer's own details; vehicles and policies are on the vehicles. */
@@ -1796,25 +2005,41 @@ async function saveCustomerForm(form) {
   // only the fields the form shows are sent; the backend merges them into the saved details (old vehicle fields stay)
   const payload = { id: CF.id || undefined, name: v.name };
   for (const k of CUSTOMER_FORM_KEYS) if (k in v && !(CF.id && staffHidden(k))) payload[k] = v[k];
-  const isNew = !CF.id;
-  const c = await S.store.saveCustomer(payload);
-  CF = null; closeSheet(); await reload();
-  toast(t(isNew ? 't.customerAdded' : 't.customerUpdated'));
-  openCustomer(c.id);
-  if (isNew && canEdit()) vehicleSheet(c.id);   // the first vehicle right away
+  const form0 = CF, id = CF.id, was = CF.was || {};
+  const again = () => { CF = form0; drawCustomerSheet(); };
+  CF = null; closeSheet();
+  if (id) {
+    const patch = {};
+    for (const k of ['name', ...CUSTOMER_FORM_KEYS]) if (k in payload && (payload[k] || '') !== (was[k] || '')) patch[k] = payload[k];
+    if (Object.keys(patch).length) saveEdit('customer', id, patch, was, { label: v.name, form: again, done: () => toast(t('t.customerUpdated')) });
+    else toast(t('sv.same'));
+    return openCustomer(id);
+  }
+  // v6.1 a new customer: the form for the first vehicle opens at once; its save waits until the customer is saved
+  const sel = S.sel, uid = newUid();
+  const job = saveNew({ label: v.name, form: again,
+    run: j => theStore().saveCustomer(payload, { uid, retry: j.tries > 1 }),
+    done: c => {
+      putRec('customer', c);
+      if (VF?.cjob === job) { VF.cid = c.id; VF.cjob = null; }
+      if (S.gate) return;
+      toast(t('t.customerAdded'));
+      if (S.sel === sel) { S.sel = c.id; if (!sheetOpen()) openCustomer(c.id); }
+    } });
+  if (canEdit()) vehicleSheet('', null, job);
 }
 
 /* ---------- vehicle form (v4): add / edit / remove ---------- */
 let VF = null;
 /** v = a vehicle record, a legacy vehicle ("L:…": saving makes a real record, the customer details stay) or nothing (new) */
-function vehicleSheet(cid, v = null) {
-  VF = { cid, id: v && !v.legacy ? v.id : '', legacy: !!v?.legacy, v: { ...(v || {}) }, was: { ...(v || {}) } };
+function vehicleSheet(cid, v = null, cjob = null) {
+  VF = { cid, cjob, id: v && !v.legacy ? v.id : '', legacy: !!v?.legacy, v: { ...(v || {}) }, was: { ...(v || {}) } };
   drawVehicleSheet();
 }
 function drawVehicleSheet(errors = {}) {
   const v = VF.v, c = cust(VF.cid);
   const ym = VF.id ? v.ym : v.ym || ymForVehicle(v, todayIso());
-  sheet({ title: t(VF.id ? 'vh.edit' : 'vh.new'), sub: esc(c?.name || ''), cls: 'wide',
+  sheet({ title: t(VF.id ? 'vh.edit' : 'vh.new'), sub: esc(c?.name || VF.cjob?.label || ''), cls: 'wide',
     body: `<form class="form" data-form="vehicle" id="vform" novalidate>
       ${VF.legacy ? `<p class="note">${icon('info', 15)}<span>${t('vh.legacyEdit')}</span></p>` : ''}
       ${fieldset(t('g.vehicle'), VGROUPS.vehicle, v, { errors, plateReq: true, notes: Object.fromEntries(BASICS.filter(k => basicFrom(v, k)).map(k => [k, 'vh.from.' + basicFrom(v, k)])) })}
@@ -1873,44 +2098,56 @@ async function saveVehicleForm(form) {
   VF.v = v;
   if (form.ym?.value) VF.v.ym = form.ym.value;
   if (Object.keys(errors).length) { drawVehicleSheet(errors); return toast(t('v.fix'), 'err'); }
-  const payload = { id: VF.id || undefined, customerId: VF.cid };
-  for (const k of VFIELDS) payload[k] = v[k] || '';
+  const payload = { customerId: VF.cid }, was = VF.was || {};
+  // v6.1: an existing vehicle sends only what changed in this form
+  for (const k of VFIELDS) if (!VF.id || (v[k] || '') !== (was[k] || '')) payload[k] = v[k] || '';
   if (!VF.id) payload.ym = form.ym?.value || ymForVehicle(v, todayIso());
   const cid = VF.cid, keep = VF, old = VF.id ? vehById(VF.id) : null;
   const opts = { fromLegacy: VF.legacy || undefined };
   // v5.6: a changed plate renames ONLY the plate folder (never the files), after the user confirms
-  if (old && plateKey(old.plate) !== plateKey(payload.plate)) {
+  if (old && payload.plate !== undefined && plateKey(old.plate) !== plateKey(payload.plate)) {
     sheetClose = null;
     const ok = await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(old.plate)}</b>`, b: `<b dir="ltr">${esc(payload.plate)}</b>` }), t('vh.plateOk'), false);
     VF = keep;
     if (!ok) return drawVehicleSheet();
     opts.confirmPlate = true;
   }
-  let x;
-  const st = S.store;
-  try { x = await S.store.saveVehicle(payload, opts); }
-  catch (e) {
-    VF = keep;
-    if (e.code !== 'plate_confirm' || opts.confirmPlate) throw e;
-    // the server saw a plate change the app did not (spelling): ask once, then save with the confirmation
-    sheetClose = null;
-    const ok = await confirmBox(t('vh.plateQ', { a: `<b dir="ltr">${esc(e.old || old?.plate || '')}</b>`, b: `<b dir="ltr">${esc(e.new || payload.plate)}</b>` }), t('vh.plateOk'), false);
-    VF = keep;
-    if (!ok) return drawVehicleSheet();
-    x = await S.store.saveVehicle(payload, { ...opts, confirmPlate: true });
-  }
-  if (S.store !== st) return;   // v5.6.2: locked meanwhile
+  // v6.1: the save runs in the background (js/saver.js); a failure keeps the form's values
+  const again = () => { VF = keep; drawVehicleSheet(); };
   sheetClose = null; VF = null; closeSheet();
-  await reload();
-  toast(t('vh.saved'));
-  openCustomer(cid, x.id);
-  // v5.6: the corrected start date belongs to another month: ask before moving the SAME folder (files untouched, undo)
+  if (old) {
+    delete payload.customerId;
+    if (!Object.keys(payload).length) { toast(t('sv.same')); return openCustomer(cid, old.id); }
+    saveEdit('vehicle', old.id, payload, was, { label: v.plate, opts, form: again, done: x => { toast(t('vh.saved')); monthAsk(x, cid); } });
+    return openCustomer(cid, old.id);
+  }
+  const cjob = keep.cjob, sel = S.sel, fromLegacy = !!opts.fromLegacy;
+  saveNew({ label: v.plate, form: again,
+    run: async () => {
+      const id = cid || cjob?.result?.id || (await cjob.promise.catch(() => { throw Object.assign(new Error('sv.waitCust'), { key: 'sv.waitCust' }); })).id;
+      keep.cid = id; keep.cjob = null;
+      return theStore().saveVehicle({ ...payload, customerId: id }, { ...opts, lite: true });
+    },
+    done: async x => {
+      const { monthMove, ...rec } = x;
+      putRec('vehicle', rec);
+      theStore().vehicleFolders(x.id).catch(e => console.warn('vehicle folders', e?.code || e));   // also made by the first upload if this fails
+      if (fromLegacy) await reload().catch(() => { });
+      if (S.gate) return;
+      toast(t('vh.saved'));
+      if (!sheetOpen() && (S.sel === sel || S.sel === x.customerId)) openCustomer(x.customerId, x.id);
+      monthAsk(x, x.customerId);
+    } });
+}
+/** v5.6: the corrected start date belongs to another month: ask before moving the SAME folder (files untouched, undo) */
+async function monthAsk(x, cid) {
   const mm = x.monthMove;
   if (mm?.to && mm.to !== mm.from) {
+    if (sheetOpen()) return;   // v6.1: another form is open by now; the month tool in Settings shows this vehicle too
     if (!isAdmin() || !S.store.vehicleMonthMove) return toast(t('vh.monthAskAdmin', { x: ymText(mm.to) }));
     const go = await confirmBox(t('vh.monthQ', { x: `<b dir="ltr">${esc(x.plate || '')}</b>`, a: `<b>${esc(ymText(mm.from))}</b>`, b: `<b>${esc(ymText(mm.to))}</b>` }), t('mc.move'), false);
     if (!go) return;
-    try { await S.store.vehicleMonthMove(x.id, mm.to); await reload(); toast(t('mc.moved', { x: ymText(mm.to) }), 'ok'); openCustomer(cid, x.id); }
+    try { await thenNews(() => S.store.vehicleMonthMove(x.id, mm.to)); toast(t('mc.moved', { x: ymText(mm.to) }), 'ok'); openCustomer(cid, x.id); }
     catch (e) { if (e.code === 'conflict') toast(t('mc.conflict', { x: ymText(mm.to) }), 'err'); else handleError(e); }
   }
 }
@@ -1920,7 +2157,9 @@ async function realVehicle(v, cid) {
   const data = { customerId: cid, ym: v.ym };
   for (const k of VFIELDS) if (v[k]) data[k] = v[k];
   if (!data.plate) throw Object.assign(new Error('vh.needPlate'), { key: 'vh.needPlate' });
-  return S.store.saveVehicle(data, { fromLegacy: true });   // v5.6: the customer gets legacyHidden = this record (no second "vehicle #1")
+  const x = await S.store.saveVehicle(data, { fromLegacy: true, lite: true }), c = cust(cid);
+  if (c) c.legacyHidden = x.id;
+  return x;   // v5.6: the customer gets legacyHidden = this record (no second "vehicle #1")
 }
 
 /* ---------- upload: normal (inside a customer) and Smart upload (v4) ---------- */
@@ -2151,7 +2390,7 @@ function rowPick(it, k, val) {
   drawUpload();
 }
 
-async function doUpload(btn) {
+function doUpload() {
   if (!U || U.busy) return;
   if (U.items.some(it => it.ai === 'busy' || it.ai === 'wait')) return toast(t('ai.reading'));
   const prbItems = U.items.filter(it => !it.done && it.prbRoute).map(it => ({ file: it.file, n: it.n, ...rowFromAi(it.n) }));
@@ -2166,82 +2405,141 @@ async function doUpload(btn) {
   if (nv.some(n => !plateOnly(n.data.plate))) return toast(t('vh.needPlate'), 'err');
   const u = U;
   for (const it of u.items) if (it.ai === 'wait') it.ai = 'skip';   // save now; files not read yet are saved without AI
-  u.busy = true; drawUpload();
-  u.made ||= {};   // key -> real id, so "Save" again after an error never makes anything twice
-  let done = 0, failed = null, firstCid = '', firstVid = '';
-  // what the user saw and ticked, before any row is marked as saved (kept for "Save" again after an error)
-  const ch = u.ch = Object.values(Object.fromEntries([...(u.ch || []), ...uploadDiff().filter(x => x.on)].map(x => [x.k, x])));
-  try {
-    for (const n of nc) if (!u.made['C:' + n.key]) {
-      btn.textContent = t('su.making');
-      const c = await S.store.saveCustomer({ ...tidy({ ...n.data }) });
-      u.made['C:' + n.key] = c.id;
-      S.customers.push({ ...c });
-    }
-    const realCid = id => u.made[id] || id;
-    const vehOfRow = async it => {
-      if (u.made[it.vkey]) return u.made[it.vkey];
-      const cid = realCid(it.cid);
-      let v;
-      if (it.vkey.startsWith('N:')) {
-        const n = u.newVeh[it.vkey.slice(2)];
-        v = await S.store.saveVehicle({ customerId: cid, ym: n.ym, ...n.data, plate: plateOnly(n.data.plate) });
-      } else if (it.vkey.startsWith('L:')) v = await realVehicle(vehById(it.vkey), cid);
-      else v = vehById(it.vkey);
-      u.made[it.vkey] = v.id;
-      if (!S.vehicles.some(x => x.id === v.id)) S.vehicles.push(v);
-      return v.id;
-    };
-    for (const [i, it] of u.items.entries()) {
-      if (it.done || it.prbRoute) continue;
-      btn.textContent = t('su.making');
-      const cs = isC(it.slot), vid = cs ? '' : await vehOfRow(it), cid = realCid(it.cid);
-      let blob = it.file;
-      if (compressible(blob)) { btn.textContent = t('u.compressing'); blob = await compressImage(blob); }
-      if (blob.size > MAX) { toast(t('u.tooBig', { x: it.file.name, n: MAX_UPLOAD_MB }), 'err'); continue; }
-      btn.textContent = t('u.saving');
-      const vals = it.n?.values || {};
-      // v4.4.1: the file's expiry is the date the user saw and corrected on the review card (same as the vehicle header);
-      // a doubtful AI date (end not after start, or years later: BE/CE mix-up) is not used for the file
-      const nv = !cs && it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
-      let exp = it.n?.notes?.policyExpiry ? '' : vals.policyExpiry || '';
-      if (nv && docKind(it.n, it.slot, it).kind === 'motor' && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
-      const note = it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '';
-      // v5.1: customer-level folder (ID card, company certificate, Non-Motor of the customer): no vehicle
-      const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
-        : { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
-        expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note };
-      // v5.3: the insurance type the user saw (AI suggestion or own choice) on this row; '' = the folder decides
-      if (rowHasType(it) && PTYPES.includes(it.ptype)) { meta.ptype = it.ptype; if (it.ptype === 'nonmotor' && NMTYPES.includes(it.nmtype)) meta.nmtype = it.nmtype; }
-      const thumb = await makeThumb(blob);
-      if (S.store.kind === 'local') meta.thumb = thumb;
-      const bar = $(`.up-row[data-i="${i}"] .prog i`);
-      const f = await S.store.addFile(blob, meta, p => { if (bar) bar.style.width = p * 100 + '%'; });
-      if (thumb && S.store.thumbCache) S.store.thumbCache.set(f.id, thumb);
-      it.done = true; done++;
-      firstCid ||= cid; firstVid ||= vid;
-      if (U === u) drawUpload();
-    }
-    // the ticked "old -> new" changes: merged into the vehicle / customer by the backend
-    const upd = {};
-    for (const x of ch) { const [kind, id, key] = x.k.split('|'), g = upd[kind + '|' + id] ||= { kind, id, v: {}, rows: [] }; g.v[key] = x.new; g.rows.push(x); }
-    for (const g of Object.values(upd)) if (g.kind === 'V') g.v = fieldsToSave(vehById(g.id), g.rows);
-    for (const g of Object.values(upd)) {
-      if (g.kind === 'V') { const id = u.made[g.id] || g.id; if (!id.startsWith('L:')) await S.store.saveVehicle({ id, ...g.v }); }
-      else { const c = cust(g.id); const chk = checkCustomer({ ...c, ...g.v }); if (!Object.keys(chk.errors).length) await S.store.saveCustomer({ id: c.id, name: c.name, ...g.v }); else toast(t('diff.invalid'), 'err'); }
-    }
-    u.ch = [];
-  } catch (e) { failed = e; }
-  finally {
-    u.busy = false;
-    if (done || !failed) await reload().catch(() => { });
-    if (U === u) drawUpload();
-  }
-  if (failed) throw failed;
-  closeSheet();
+  // what the user saw and ticked, before any row is marked as saved
+  u.ch = uploadDiff().filter(x => x.on);
+  Object.assign(u, { id: newUid(), who: who(), made: {}, prbLater: prbItems, first: '', sel: S.sel });
+  for (const it of todo) it.st = 'wait';
+  for (const n of nc) n.uid = newUid();
+  UPS.push(u);
+  sheetClose = null; U = null; closeSheet();
+  upRun(u);
   if (prbItems.length) { S.view = 'prb'; mount(); routeSet(); return prbStart(prbItems); }
-  toast(t('u.done', { n: done }));
-  if (firstCid) openCustomer(firstCid, firstVid);
+  const f0 = todo[0];
+  if (f0 && cust(f0.cid)) openCustomer(f0.cid, vehById(f0.vkey)?.id || '');
+}
+
+/* ---------- v6.1 uploads in the background: 3 at a time, each file with its own state and its own "Try again" ---------- */
+const UPS = [];   // running uploads and uploads with failed files
+const upSlot = limiter(3);
+const upRows = u => u.items.filter(it => it.st);
+function upCard(u) {
+  const rows = upRows(u), done = rows.filter(it => it.st === 'done').length, bad = rows.filter(it => it.st === 'err'), busy = u.busy;
+  return `<div class="tr up ${bad.length && !busy ? 'err' : ''}" role="${bad.length && !busy ? 'alert' : 'status'}"><div class="tr-h">${busy ? '<span class="spin sm"></span>' : icon('alert', 17)}
+      <span class="tr-t"><b>${busy ? t('up.run', { n: done, m: num(rows.length) }) : t('up.bad', { n: bad.length })}</b></span>
+      <span class="tr-b">${bad.length && !busy ? `<button class="btn primary sm" data-act="up-again" data-id="${u.id}">${t('sv.retry')}</button>` : ''}
+        <button class="icon-btn sm" data-act="up-more-info" data-id="${u.id}" aria-expanded="${!!u.open}" aria-label="${t('up.info')}">${icon('chev', 16)}</button>
+        ${busy ? '' : `<button class="icon-btn sm" data-act="up-drop" data-id="${u.id}" aria-label="${t('sv.drop')}">${icon('x', 15)}</button>`}</span></div>
+    <div class="prog"><i style="width:${rows.length ? Math.round(done / rows.length * 100) : 0}%"></i></div>
+    ${u.open || bad.length ? `<ul class="tr-l">${u.items.map((it, i) => !it.st || (!u.open && it.st !== 'err') ? '' : `<li class="${it.st}"><bdi>${esc(it.file.name)}</bdi><small>${it.st === 'err' ? esc(it.why) : t('up.st.' + it.st)}</small>${it.st === 'err' && !busy && bad.length > 1 ? `<button class="link" data-act="up-again" data-id="${u.id}" data-i="${i}">${t('sv.retry')}</button>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
+}
+/** A customer / vehicle needed by several files is made once; after a failure the next try makes it (or finds the saved one) */
+function upMake(u, key, make) {
+  return u.made[key] ||= make().catch(e => { delete u.made[key]; throw e; });
+}
+const upCust = (u, key) => !key.startsWith('C:') ? key : upMake(u, key, async () => {
+  const n = u.newCust[key.slice(2)], retry = !!n.sent; n.sent = true;
+  const c = await theStore().saveCustomer({ ...tidy({ ...n.data }) }, { uid: n.uid, retry });
+  putRec('customer', c); return c.id;
+});
+const upVeh = (u, it) => upMake(u, it.vkey, async () => {
+  const cid = await upCust(u, it.cid);
+  if (it.vkey.startsWith('N:')) {
+    const n = u.newVeh[it.vkey.slice(2)];
+    const { monthMove, ...v } = await theStore().saveVehicle({ customerId: cid, ym: n.ym, ...n.data, plate: plateOnly(n.data.plate) }, { lite: true });
+    putRec('vehicle', v); return v.id;
+  }
+  const v = vehById(it.vkey);
+  if (!v) return it.vkey;   // already a real record
+  if (!v.legacy) return v.id;
+  const { monthMove, ...real } = await realVehicle(v, cid);
+  putRec('vehicle', real); return real.id;
+});
+async function upFile(u, it) {
+  const st = s => { it.st = s; drawTray(); };
+  try {
+    st('prep');
+    const cs = isC(it.slot), cid = await upCust(u, it.cid), vid = cs ? '' : await upVeh(u, it);
+    let blob = it.file;
+    if (compressible(blob)) blob = it.small ||= await compressImage(blob);
+    if (blob.size > MAX) throw Object.assign(new Error('too_big'), { code: 'too_big' });
+    const vals = it.n?.values || {};
+    // v4.4.1: the file's expiry is the date the user saw and corrected on the review card (same as the vehicle header);
+    // a doubtful AI date (end not after start, or years later: BE/CE mix-up) is not used for the file
+    const nv = !cs && it.vkey.startsWith('N:') ? u.newVeh[it.vkey.slice(2)] : null;
+    let exp = it.n?.notes?.policyExpiry ? '' : vals.policyExpiry || '';
+    if (nv && docKind(it.n, it.slot, it).kind === 'motor' && nv.data.policyExpiry && (!vals.policyStart || nv.data.policyStart === vals.policyStart || !exp)) exp = nv.data.policyExpiry;
+    const note = it.n ? fileNote(it.n, it.slot === '5.4' ? 'pay' : it.slot === '5.2' ? 'prev' : 'policy') : '';
+    // v5.1: customer-level folder (ID card, company certificate, Non-Motor of the customer): no vehicle
+    const meta = cs ? { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, cslot: it.slot.slice(2), type: CSLOT[it.slot.slice(2)].type, expiry: it.slot === 'c:nm' ? exp : '', note }
+      : { name: saveName(it.name, it.file, blob), orig: it.file.name, customerId: cid, vehicleId: vid, slot: it.slot, type: VSLOT[it.slot].type,
+        expiry: ['1', '2', '3'].includes(it.slot) ? exp : '', note };
+    // v5.3: the insurance type the user saw (AI suggestion or own choice) on this row; '' = the folder decides
+    if (rowHasType(it) && PTYPES.includes(it.ptype)) { meta.ptype = it.ptype; if (it.ptype === 'nonmotor' && NMTYPES.includes(it.nmtype)) meta.nmtype = it.nmtype; }
+    const thumb = it.thumb ??= await makeThumb(blob) || '';
+    const store = theStore();
+    if (store.kind === 'local') meta.thumb = thumb;
+    meta.uid = it.uid ||= newUid();   // the same file sent again is never saved twice
+    let f = null;
+    for (let n = 0; !f; n++) {
+      st(n || it.sent ? 'check' : 'send');
+      meta.retry = !!it.sent; it.sent = true;
+      try { f = await store.addFile(blob, meta); }
+      catch (e) {
+        // still being saved by the first request, or the answer was lost: ask again (only with a backend that knows the uid)
+        if (!store.fast || store.kind !== 'cloud' || S.store !== store || !(e.code === 'busy' ? n < 40 : e.code === 'network' && n < 1)) throw e;
+        await new Promise(r => setTimeout(r, e.code === 'busy' ? 9000 : 2500));
+      }
+    }
+    if (thumb && store.thumbCache) store.thumbCache.set(f.id, thumb);
+    if (S.store === store || !S.store) { if (S.store) { putRec('file', { ...f, thumb: thumb || f.thumb || '' }); sortFiles(); } }
+    it.done = true; it.small = null; u.first ||= cid; u.firstVid ||= vid;
+    st('done'); softDraw();
+  } catch (e) {
+    it.why = errText(e); st('err');
+    if (AUTH_CODES.includes(e?.code) || e?.auth) { if (S.store) handleError(e); } else console.error(e);
+  }
+}
+/** Uploads the files that are not saved yet (only = one row). Everything else in the app stays usable. */
+async function upRun(u, only = null) {
+  if (u.busy) return;
+  u.busy = true;
+  const list = u.items.filter((it, i) => it.st && it.st !== 'done' && (only === null || i === only));
+  for (const it of list) it.st = 'wait';
+  drawTray();
+  // the ticked "old -> new" changes are saved on their own (each with its own "Try again")
+  await Promise.all([upChanges(u), ...list.map(it => upSlot(() => upFile(u, it)))]);
+  u.busy = false;
+  const rows = upRows(u), done = rows.filter(it => it.st === 'done').length;
+  if (done === rows.length) {
+    UPS.splice(UPS.indexOf(u), 1); drawTray();
+    if (S.gate || who() !== u.who || !done) return;
+    toast(t('u.done', { n: done }));
+    if (u.first && S.sel === u.sel && !u.prbLater.length && !inUse() && S.sel !== u.first) openCustomer(u.first, u.firstVid);
+  } else { drawTray(); if (!S.gate) toast(t('up.bad', { n: rows.length - done }), 'err'); }
+}
+/** The ticked "old -> new" changes: merged into the vehicle / customer by the backend, once */
+async function upChanges(u) {
+  const ch = u.ch || []; u.ch = [];
+  const upd = {};
+  for (const x of ch) { const [kind, id, key] = x.k.split('|'), g = upd[kind + '|' + id] ||= { kind, id, v: {}, was: {}, rows: [] }; g.v[key] = x.new; g.was[key] = x.old; g.rows.push(x); }
+  for (const g of Object.values(upd)) {
+    if (g.kind === 'V') {
+      const v = vehById(g.id), patch = fieldsToSave(v, g.rows), it = u.items.find(x => x.vkey === g.id);
+      let id = g.id;
+      if (id.startsWith('L:')) { try { id = await upVeh(u, it); } catch { u.ch = u.ch.concat(g.rows); continue; } }   // "vehicle #1" becomes a record first; tried again with its files
+      saveEdit('vehicle', id, patch, { ...v, ...g.was }, { label: v.plate, done: () => { } });
+    } else {
+      const c = cust(g.id), chk = checkCustomer({ ...c, ...g.v });
+      if (!Object.keys(chk.errors).length) saveEdit('customer', c.id, g.v, { ...c, ...g.was }, { label: c.name, done: () => { } }); else toast(t('diff.invalid'), 'err');
+    }
+  }
+}
+async function upDrop(u) {
+  if (!u || u.busy) return;
+  const n = upRows(u).filter(it => it.st === 'err').length;
+  if (!await confirmBox(t('up.dropQ', { n }), t('sv.drop'))) return;
+  const i = UPS.indexOf(u); if (i >= 0) UPS.splice(i, 1);
+  drawTray();
 }
 
 /* ---------- file preview, edit & move ---------- */
@@ -2313,9 +2611,10 @@ async function moveCur(slot) {
   if (!v) return toast(t('su.pick'), 'err');
   if (f.vehicleId === v.id && f.vslot === slot) return;
   if (!await confirmBox(t('fo.moveQ', { x: esc(f.name), y: `${esc(vehLabel(v))} · ${slotName(slot)}` }), t('fo.move'), false)) return;
-  v = await realVehicle(v, f.customerId);
-  await S.store.moveFile(f.id, { vehicleId: v.id, slot });
-  await reload(); toast(t('fo.moved', { x: slotName(slot) }));
+  const real = await realVehicle(v, f.customerId);
+  if (v.legacy) putRec('vehicle', real);
+  putRec('file', await S.store.moveFile(f.id, { vehicleId: real.id, slot }));
+  softDraw(); toast(t('fo.moved', { x: slotName(slot) }));
 }
 function download(blob, name) {
   const a = document.createElement('a'); a.href = objUrl(blob); a.download = name; document.body.append(a); a.click(); a.remove();
@@ -2745,7 +3044,7 @@ function drawMonthCheck() {
   const { rows, done } = MC;
   const pill = (ym, cls = '') => `<em class="${cls}">${esc(ymText(ym))}</em>`;
   sheet({ title: t('mc.title'), sub: t('mc.sub'), cls: 'wide', body: `<p class="note">${icon('info', 15)}<span>${t('mc.explain')}</span></p>
-    ${rows.length ? `<div class="rn-bar"><b>${t('mc.count', { n: num(rows.filter(r => !done[r.vid]).length) })}</b></div>
+    ${rows.length ? `<div class="rn-bar"><b>${t('mc.count', { n: rows.filter(r => !done[r.vid]).length })}</b></div>
     <div class="mc-list">${rows.map(r => { const d = done[r.vid]; return `<div class="mc-row ${d ? 'done' : ''}">
       <div class="mc-who"><b dir="ltr">${esc(r.plate || '—')}</b><small>${esc(cust(r.cid)?.name || r.cname || '—')}</small></div>
       <div class="mc-ym"><span>${t('mc.now')}</span>${pill(d ? r.want : r.ym)}${d ? '' : `<span class="arr">${icon('chev', 14)}</span><span>${t('mc.want')}</span>${pill(r.want, 'want')}`}</div>
@@ -3724,6 +4023,14 @@ const ACT = {
     S.view = 'prb'; closeSheet(); mount(); routeSet();
   },
   go(el) { goView(el.dataset.view); },
+  'sv-retry'(el) { const j = SV.get(el.dataset.id); if (j) SV.go(j); },
+  'sv-form'(el) { openJobForm(SV.get(el.dataset.id)); },
+  'sv-drop'(el) { return dropJob(SV.get(el.dataset.id)); },
+  'sv-ask'(el) { return askJob(SV.get(el.dataset.id)); },
+  'sv-pick': pickConflict,
+  'up-again'(el) { const u = UPS.find(x => x.id === el.dataset.id); if (u) return upRun(u, el.dataset.i === undefined ? null : +el.dataset.i); },
+  'up-drop'(el) { return upDrop(UPS.find(x => x.id === el.dataset.id)); },
+  'up-more-info'(el) { const u = UPS.find(x => x.id === el.dataset.id); if (u) { u.open = !u.open; drawTray(); } },
   'close-sheet': closeSheet,
   'close-overlay'(el, e) { if (e.target === el) closeSheet(); },
   'confirm-yes'() { const r = confirmRes; confirmRes = null; closeSheet(); r?.(true); },
@@ -3906,13 +4213,15 @@ const ACT = {
     if (!isAdmin()) return toast(t('err.role'), 'err');
     const f = S.files.find(x => x.id === el.dataset.id);
     if (!await confirmBox(t('del.file', { x: esc(f.name) }) + delTip())) return;
-    await S.store.deleteFile(f.id); await reload(); toast(t('t.fileDeleted'));
+    toast(t('sv.deleting')); await S.store.deleteFile(f.id);
+    applyNews(S, { gone: [f.id] }); softDraw(); toast(t('t.fileDeleted'));
   },
   async 'del-customer'(el) {
     if (!isAdmin()) return toast(t('err.role'), 'err');
     const c = cust(el.dataset.id), n = S.files.filter(f => f.customerId === c.id).length;
     if (!await confirmBox((n ? t('del.customerN', { x: esc(c.name), n }) : t('del.customer', { x: esc(c.name) })) + delTip())) return;
-    await S.store.deleteCustomer(c.id); S.mobileDetail = false; await reload(); toast(t('t.customerDeleted'));
+    toast(t('sv.deleting')); await S.store.deleteCustomer(c.id); S.mobileDetail = false;
+    applyNews(S, { gone: [c.id] }); sortCustomers(); softDraw(); toast(t('t.customerDeleted'));
   },
   'open-bill'(el) { return openSavedBill(el.dataset.id); },
   'new-invoice'(el) { const id = el.dataset.id || (caseOnScreen() ? S.sel : hasPanel() ? '' : S.filters.customer); if (!cust(id)) return pickCustomerSheet('invoice'); openBill(cust(id), el.dataset.veh || ''); },
@@ -3921,8 +4230,8 @@ const ACT = {
     const inv = S.invoices.find(i => i.id === el.dataset.id);
     if (!await confirmBox(t('inv.paidQ', { x: esc(inv.no), y: baht(inv.t?.total || 0) }), t('inv.markPaid'), false)) return;
     toast(t('inv.making'));
-    const x = await S.store.updateInvoice(inv.id, { paid: inv.t.total }, dfmt());
-    await reload(); toast(t('inv.paidDone')); invoiceSheet(x.id);
+    const x = await thenNews(() => S.store.updateInvoice(inv.id, { paid: inv.t.total }, dfmt()));
+    toast(t('inv.paidDone')); invoiceSheet(x.id);
   },
   'inv-share'() { if (curInv?.blob) return shareBlob(curInv.blob, (S.invoices.find(i => i.id === curInv.id)?.no || 'invoice') + '.pdf'); },
   'inv-print'(el) { const inv = S.invoices.find(i => i.id === el.dataset.id); if (inv) printInvoice(inv); },
@@ -4071,10 +4380,14 @@ document.addEventListener('submit', e => {
       else if (kind === 'file') {
         const d = Object.fromEntries(new FormData(form));
         const f = S.files.find(x => x.id === form.dataset.id);
-        const r = await S.store.updateFile({ ...f, name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: (d.note ?? f.note ?? '').trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' });
-        // a backend before Version 21 saves the rest but not the insurance type: say so instead of "Saved"
-        const lost = (d.ptype || d.nmtype || f.ptype || f.nmtype) && r && typeof r === 'object' && !('ptype' in r);
-        closeSheet(); await reload(); toast(t(lost ? 'fl.tagsOld' : 't.saved'), lost ? 'err' : '');
+        const next = { name: d.name.trim() || f.name, type: d.type, expiry: d.expiry || '', note: (d.note ?? f.note ?? '').trim(), ptype: d.ptype || '', nmtype: d.nmtype || '' };
+        const patch = Object.fromEntries(Object.entries(next).filter(([k, x]) => x !== (f[k] || '')));
+        closeSheet();
+        if (!Object.keys(patch).length) return toast(t('sv.same'));
+        saveEdit('file', f.id, patch, f, { label: next.name,
+          form: () => run(async () => { await openFile(f.id); const g = $('#fform'); if (g) for (const [k, x] of Object.entries(patch)) if (g.elements[k]) g.elements[k].value = x; }),
+          // a backend before Version 21 saves the rest but not the insurance type: say so instead of "Saved"
+          done: r => { const lost = (patch.ptype || patch.nmtype) && r && typeof r === 'object' && !('ptype' in r); toast(t(lost ? 'fl.tagsOld' : 't.saved'), lost ? 'err' : ''); } });
       }
     } finally { if (btn?.isConnected) btn.disabled = false; }
   });
@@ -4283,7 +4596,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   const hadController = !!navigator.serviceWorker.controller, openedAt = Date.now();
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController && !reloaded && Date.now() - openedAt < 20000) { reloaded = true; location.reload(); }
+    if (hadController && !reloaded && Date.now() - openedAt < 20000 && !unsaved()) { reloaded = true; location.reload(); }
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
 }

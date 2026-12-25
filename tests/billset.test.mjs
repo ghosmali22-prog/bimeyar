@@ -85,7 +85,7 @@ for (let rev = 0; rev < 5; rev++) {
   eq(result.data.settings.rev, rev + 1, 'revision increments');
   eq(get().settings.creditDays, rev, 'updated blob is read');
 }
-eq(locks, 5, 'one lock per save');
+eq(locks, 10, 'per save: one lock for the save, one for the change marker (v6.1)');
 const all = Object.values(Drive.files), file = all.find(f => f.appProperties.bimeyar === 'billset');
 const dir = all.find(f => f.appProperties.bimeyar === 'bills'), app = all.find(f => f.appProperties.bimeyar === 'app');
 eq([file.name, file.parents, dir.name, dir.parents, app.name, app.parents], ['settings.json', [dir.id], 'bills', [app.id], '_app', [root]], 'storage root chain');
