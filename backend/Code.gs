@@ -477,7 +477,7 @@ const ACTIONS = {
   prbImport: { need: 'admin', run: (req, user) => prbImport(req, user) },
   prbInvoice: { need: 'editor', run: (req, user) => prbInvoice(req, user) },
 
-  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, sync: 1, ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
+  me: { need: 'viewer', run: (req, user, role) => ({ email: user.email, name: user.name, role, owner: ownerEmail() === user.email, root: role === 'admin' ? rootId() : '', ai: !!(claudeKey() || aiKey()), v: 4, conv: 1, bdel: 1, staff: 1, sync: 1, ...moneyFlags(role), ...(role === 'staff' ? { hide: staffHide() } : {}), ...(ownerEmail() === user.email ? { staffLast: PropertiesService.getScriptProperties().getProperty('STAFF_LAST') || '' } : {}), dev: !!user.sid, devExp: user.sid && user.x ? new Date(user.x).toISOString() : '' }) },
 
   /* ---------- device sign-in (v3.3) ---------- */
   // Only with a Google ID token. Returns the secret once; only its SHA-256 is stored.
@@ -4676,6 +4676,8 @@ function billClean(x) {
     for (const k of Object.keys(layout.text)) layout.text[k] = clean(billLayOwn(billLayOwn(input, 'text'), k), 400);
     rec.layouts[type] = layout;
   }
+  const src = billSrcClean(x.src);
+  if (src.length) rec.src = src;   // v6.2 optional; a bill without it is saved exactly as before
   const totals = blTotals(rec.rows, rec);
   rec.t = Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'payable'].map(k => [k, totals[k]]));
   rec.dues = rec.n > 1 ? Array.from({ length: rec.n }, (_, i) => rec.inst[i] ? rec.inst[i].due : '') : [rec.due];
@@ -4906,3 +4908,41 @@ function billBaht(satang) {
   const n = blAmount(satang), a = blSafe(Math.abs(n));
   return (n < 0 ? '-' : '') + String(blDiv(a, 100)) + '.' + String(blSafe(a % 100)).padStart(2, '0');
 }
+
+/* =====================================================================================================================
+   v6.2 MONEY SECTION (own block, add-only): bill source files + draft check, net income, prospects and quotations.
+   The actions are added to ACTIONS at the end of this block. Shared code above calls only: billSrcClean, moneyFlags.
+   ===================================================================================================================== */
+
+/** What the app may show (feature flags only, never data) */
+function moneyFlags(role) { return { bdraft: 1 }; }
+
+/* ---------- bill: the saved files it was made from (ids + names only; a file is opened through getFile, which checks it) ---------- */
+function billSrcClean(list) {
+  return (Array.isArray(list) ? list : []).slice(0, 40).map(s => {
+    s = billSetObject(s);
+    const row = Number(s.row);
+    return { id: clean(s.id, 100), name: clean(s.name, 200), row: Number.isInteger(row) && row >= -2 && row < 200 ? row : -2 };
+  }).filter(s => /^[\w-]{3,100}$/.test(s.id));
+}
+/** A draft is continued: does this bill already have a number? Read only. state: free | saved | deleted */
+function billDraftCheck(req) {
+  const id = String(req.id || ''), reqId = String(req.reqId || ''), cid = String(req.cid || '');
+  assertCustomer(cid);
+  let f = null;
+  if (id) {
+    if (!/^[\w-]{3,100}$/.test(id)) throw err('bad_request', 'Invalid bill id');
+    f = billRecordsAll().find(x => x.id === id) || null;
+    if (!f) return { state: 'deleted', no: '' };
+  } else if (/^[A-Za-z0-9_-]{8,64}$/.test(reqId)) f = billRecordsAll().find(x => tagOf(x, 'brq') === reqId) || null;
+  if (!f) return { state: 'free' };
+  if (tagOf(f, 'cid') !== cid) throw err('bad_request', 'Bill customer cannot change');
+  const no = tagOf(f, 'blNo');
+  if (isDel(f) || f.trashed) return { state: 'deleted', no };
+  const pdf = billSetObject(parseObj(f.description).pdf);
+  return { state: 'saved', id: f.id, no, issued: Object.keys(pdf).some(k => !!pdf[k]) };
+}
+
+Object.assign(ACTIONS, {
+  billDraftCheck: { need: 'editor', run: req => billDraftCheck(req) },
+});

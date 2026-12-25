@@ -256,6 +256,14 @@ export class LocalStore {
     await this._assert('customer', bill.customerId);
     return { id, bill };
   }
+  async billDraftCheck({ id = '', reqId = '', cid = '' }) {
+    await this._assert('customer', cid);
+    const { records, requests } = this._billRead(), key = id || (Object.hasOwn(requests, reqId) ? requests[reqId].id : '');
+    const b = key && Object.hasOwn(records, key) ? records[key] : null;
+    if (!b) return id ? { state: 'deleted', no: '' } : { state: 'free' };
+    if (b.customerId !== cid) throw this._billError('bad_request');
+    return b.del === '1' ? { state: 'deleted', no: b.no } : { state: 'saved', id: key, no: b.no, issued: Object.values(b.pdf || {}).some(Boolean) };
+  }
   async billSave(req) {
     const rec = await this._billClean(req.bill), view = String(req.view || '');
     if (!/^(main|[1-6])$/.test(view) || (!req.id && (typeof req.reqId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(req.reqId)))) throw this._billError('bad_request');
@@ -413,6 +421,8 @@ export class LocalStore {
       for (const k of Object.keys(layout.text)) layout.text[k] = clean(billLayOwn(billLayOwn(input, 'text'), k), 400);
       rec.layouts[type] = layout;
     }
+    const src = (Array.isArray(x.src) ? x.src : []).slice(0, 40).map(s => ({ id: clean(billSetObject(s).id, 100), name: clean(billSetObject(s).name, 200), row: Number.isInteger(Number(billSetObject(s).row)) && +s.row >= -2 && +s.row < 200 ? +s.row : -2 })).filter(s => /^[\w-]{3,100}$/.test(s.id));
+    if (src.length) rec.src = src;   // v6.2, optional
     let totals;
     try { totals = blTotals(rec.rows, rec); } catch { throw err('bad_request', 'Invalid bill amount'); }
     rec.t = Object.fromEntries(['net', 'stamp', 'vat', 'total', 'wht', 'payable'].map(k => [k, totals[k]]));

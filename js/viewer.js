@@ -55,7 +55,7 @@ export function closeViewer(silent = false) { V?.close(silent); }
 /**
  * opts: { host?: Element (docked inside the page; else full screen), items: [{ id, name, mime, pdf, image, sub }],
  *         index, load(item) -> Promise<Blob>, share?(item), details?(item), canShare?(item), convert?(item, button),
- *         canConvert?(item), onClose?() }
+ *         canConvert?(item), onClose?(), back?: text of a visible Back button (v6.2) }
  */
 export function openViewer(opts) {
   if (V && V.host === (opts.host || null) && V.host) return V.reuse(opts);
@@ -91,7 +91,7 @@ class Viewer {
   reuse(o) { this.o = o; this.items = o.items; this.show(Math.max(0, Math.min(o.index || 0, o.items.length - 1))); return this; }
   shell() {
     const b = (k, ic, label, cls = '') => `<button type="button" class="vw-b ${cls}" data-vw="${k}" title="${esc(label)}" aria-label="${esc(label)}">${icon(ic, 18)}</button>`;
-    return `<header class="vw-bar">
+    return `<header class="vw-bar">${this.o.back ? `<button type="button" class="btn ghost sm vw-back" data-vw="close">${icon('chev', 16)}<span>${esc(this.o.back)}</span></button>` : ''}
         <div class="vw-title"><b></b><small></small></div>
         <div class="vw-ctrl">
           <div class="vw-grp vw-pg">${b('pprev', 'chev', t('vw.prevPage'), 'flip')}<span class="vw-pn" aria-live="polite"></span>${b('pnext', 'chev', t('vw.nextPage'))}</div>

@@ -1,3 +1,4 @@
+import { MONEY_TEXT } from './i18n-money.js';
 // Languages: English (default), Thai, Persian.
 export const LANGS = { en: 'English', th: 'ไทย', fa: 'فارسی' };
 export const LOCALE = { en: 'en-GB', th: 'th-TH', fa: 'fa-IR' };
@@ -1465,6 +1466,7 @@ const V61_TEXT = {
 Object.assign(V5_TEXT, V61_TEXT);
 Object.assign(V5_TEXT, CV_TEXT);
 Object.assign(V5_TEXT, V53_TEXT);
+Object.assign(V5_TEXT, MONEY_TEXT);   // v6.2: js/i18n-money.js
 for (const [key, values] of Object.entries(V5_TEXT)) {
   for (const l of Object.keys(D)) {
     D[l][key] = l === 'th' ? values[1] : (l === 'fa' ? values[2] : values[0]);

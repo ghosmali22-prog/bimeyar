@@ -27,7 +27,8 @@ import { canConvert } from './convert.js';
 import { setAiAsk } from './aiconsent.js';
 import { askClaudeFailed } from './aiask.js';
 import { noOf, sortByNo, custNos, nextFreeInfo } from './custno.js';
-import { initBill, openBill, openSavedBill } from './billui.js';
+import { initBill, openBill, openSavedBill, billDrafts } from './billui.js';
+import { clearDrafts } from './billdraft.js';
 import { initBillSettings } from './billsetui.js';
 import { Saver, newUid, limiter } from './saver.js';
 import { applyNews, startLive, onKind } from './live.js';
@@ -447,10 +448,11 @@ function handleError(e) {
   if ((code === 'auth' || e?.auth) && e?.session === 'gone') {
     // the device session ended: 5 wrong passwords, signed out from another device, or 30 days passed
     S.store = null; S.pinMsg = S.pinLeft === 1 ? 'dv.tooMany' : 'dv.gone'; S.pinLeft = null;
+    setTimeout(clearDrafts);   // v6.2: this device was signed out
     auth.drop(); return googleGate('expired');
   }
   if (code === 'auth' || e?.auth) { auth.drop(); return showGate('expired'); }
-  if (code === 'forbidden') { S.store = null; return showGate('deny', e.email || auth.user()?.email || ''); }
+  if (code === 'forbidden') { S.store = null; setTimeout(clearDrafts); return showGate('deny', e.email || auth.user()?.email || ''); }
   if (code === 'sessions_full') return toast(t('dv.full'), 'err');
   const msgKey = e?.key || MSG_ERR[e?.message] || ERR[code];
   toast(msgKey ? t(msgKey) : e?.message || t('err.generic'), 'err');
@@ -580,6 +582,7 @@ const VIEWS = {
       <div class="title-actions" data-need="edit"><button class="btn primary" id="invCreate" data-act="new-invoice" ${S.invTab === 'motor' ? '' : 'hidden style="display:none"'}>${icon('plus')}<span>${t('inv.create')}</span></button></div></section>
     <div class="itabs-row"><div class="itabs" id="invTabs" role="tablist" aria-label="${esc(t('inv.tabs'))}"></div></div>
     <section class="filters" id="filters"></section>
+    <section class="explist" id="invDrafts"></section>
     <section class="explist" id="invlist" role="tabpanel"></section>`;
   },
 };
@@ -1767,7 +1770,17 @@ function drawInv() {
     if (tab === 'nonmotor' && !counts.nonmotor) return `<div class="empty"><div class="gate-ico">${icon('truck2', 34)}</div><h3>${t('inv.nmNone')}</h3><p>${t('inv.nmHint')}</p></div>`;
     return `<div class="empty"><div class="gate-ico">${icon('invoice', 34)}</div><h3>${S.invoices.length ? t('inv.nomatch') : t('inv.none')}</h3><p>${S.invoices.length ? '' : t('inv.noneText')}</p></div>`;
   };
+  drawDrafts(tab === 'motor');
   el.innerHTML = rows || (tab === 'prb' && !prbData() && !P.error ? `<div class="set-card"><span class="spin sm"></span> ${t('team.loading')}</div>` : empty());
+}
+/** v6.2 unfinished bills on this device, above the list (its own box: the list never waits for it) */
+async function drawDrafts(show) {
+  const store = S.store, list = show && canEdit() ? await billDrafts().catch(() => []) : [];
+  const el = $('#invDrafts'); if (!el || S.store !== store) return;
+  el.innerHTML = list.map(d => `<div class="erow card inv-row dr-row"><span class="ft">${icon('history', 20)}</span>
+    <button class="emain" data-act="bl-dr-open" data-slot="${esc(d.slot)}"><b>${esc(t('dr.title'))}${d.no ? ` · <bdi dir="ltr">${esc(d.no)}</bdi>` : ''}</b><small><bdi>${esc(d.name || cust(d.cid)?.name || '—')}</bdi></small></button>
+    <button class="icon-btn danger" data-act="bl-dr-del" data-slot="${esc(d.slot)}" aria-label="${esc(t('dr.del'))}" title="${esc(t('dr.del'))}">${icon('trash', 17)}</button>
+    <button class="btn ghost sm" data-act="bl-dr-open" data-slot="${esc(d.slot)}">${t('dr.go')}</button></div>`).join('');
 }
 /** v5.8.1: delete a bill = admin only, and on the cloud only with backend Version 31 (me.bdel); Code.gs checks the role again */
 const billDelOk = () => isAdmin() && !!S.store?.billDelete && (S.store.kind === 'local' || !!S.me?.bdel);
@@ -4252,14 +4265,14 @@ const ACT = {
     const c = device.current();
     if (c && S.store) await S.store.revokeSession(c.sid).catch(() => { });
     device.forget();
-    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); googleGate('signin');
+    auth.signOut(); S.me = null; S.store = null; S.customers = []; S.files = []; S.invoices = []; S.company = null; dropBg(); applyRole(); closeSheet(); clearDrafts(); googleGate('signin');
   },
   async retry() {
     auth.drop();
     try { await auth.init(lang); } catch { return showGate('gis'); }
     const tok = await auth.getToken(); if (tok) enterCloud(); else showGate('signin');
   },
-  async 'switch-account'() { device.forget(); auth.signOut(); dropBg(); googleGate('signin'); },
+  async 'switch-account'() { device.forget(); auth.signOut(); dropBg(); googleGate('signin'); clearDrafts(); },
   devices: devicesSheet,
   'dv-set'() { closeSheet(); showGate('setpin'); },
   // v4.8: "Lock" (top bar and Settings): the password is needed on the next start; stay-unlocked time; optional auto-lock
@@ -4271,7 +4284,7 @@ const ACT = {
     if (!await confirmBox(t('dv.forgotQ'), t('dv.forgotOk'), false)) return;
     device.forgetForReset(); S.pinLeft = null; S.pinMsg = '';
     auth.signOut();   // a real Google sign-in is needed, not a silent one
-    googleGate('signin');
+    googleGate('signin'); clearDrafts();
   },
   async 'dv-revoke'(el) {
     const sid = el.dataset.sid, all = !!el.dataset.all;
@@ -4296,6 +4309,11 @@ Object.assign(ACT, initBill({ t, esc, icon, sheet, toast, vehLabel, store: () =>
   // v5.7 saved-file picker: every vehicle of the customer (all months + vehicle #1), thumbnails, full-screen preview
   allVehicles: cid => vehOf(cid), thumbs: ids => S.store?.kind === 'cloud' && S.store.thumbs ? S.store.thumbs(ids).then(r => { for (const [id, url] of Object.entries(r || {})) { const f = url && S.files.find(z => z.id === id); if (f) f.thumb = url; } return r; }) : Promise.resolve({}),
   preview: (list, i) => { const store = S.store; openViewer({ items: list.map(fileItem), index: i, load: it => store.getBlob(it.id), convert: it => downloadAs(it), canConvert: convOk }); },
+  // v6.2 source files of a bill: docked next to it (host) or full screen with Back; files of this device come from memory
+  openFile: (items, i, o = {}) => { const store = S.store; openViewer({ host: o.host, back: o.back, index: i, onShow: o.onShow, onClose: o.onClose,
+    items: items.map(z => z.f ? fileItem(z.f) : fileItem({ id: z.id, name: z.name, mime: z.file.type, blob: z.file })),
+    load: async it => { if (it.f.blob) return it.f.blob; try { return await store.getBlob(it.id); } catch (e) { if (S.store === store && (e?.code === 'not_found' || e?.code === 'deleted')) o.onGone?.(it); throw e; } } }); },
+  closeFile: () => closeViewer(), who: () => S.mode === 'local' ? 'local' : S.me?.email || '',
   customer: cid => cust(cid), download, changed: () => { S.bills = null; loadBills(true); if (S.view === 'inv') drawInv(); }, canEdit, admin: isAdmin, fmtDay, aiErr, canDelete: billDelOk, delTip,
   realVid: async (vid, cid) => {
     if (!String(vid).startsWith('L:')) return vid;

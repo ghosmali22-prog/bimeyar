@@ -229,6 +229,11 @@ export class ApiStore {
   }
   billList(cid) { return call('billList', { cid }); }
   billGet(id) { return call('billGet', { id }); }
+  /** v6.2: has the bill of this draft a number already? A backend without the check: the request id still prevents a second number. */
+  async billDraftCheck(q) {
+    try { return await call('billDraftCheck', q); }
+    catch (e) { if (e.code === 'bad_request' && e.message === 'Unknown action') return q.id ? { state: 'saved', id: q.id, no: '', issued: true } : { state: 'free' }; throw e; }
+  }
   async billStatus(id, paid) {
     const r = await call('billStatus', { id, paid });
     for (const pdfId of Object.values(r.pdf || {})) { this.blobCache.delete(pdfId); this.thumbCache.delete(pdfId); }

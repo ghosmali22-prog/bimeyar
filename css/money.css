@@ -1,0 +1,47 @@
+/* v6.2: bill source files + drafts, net income, prospects + quotations. App tokens only (js/i18n-money.js holds the texts). */
+
+/* ---------- files of a bill: a bar above the form; an open file is a column next to the bill ---------- */
+.bl-src { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 12px; }
+.bl-src[hidden] { display: none; }
+.bl-src-t { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.bl-src-l { display: flex; gap: 8px; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; padding: 3px; scrollbar-width: thin; }
+.bl-chip { flex: none; display: inline-flex; align-items: center; gap: 7px; max-width: 280px; min-height: 36px; padding: 0 12px; border-radius: var(--r-pill); background: var(--s2); border: 1px solid var(--line); color: var(--ink); font-size: 13px; }
+.bl-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bl-chip > .ico { flex: none; color: var(--ink-2); }
+.bl-chip.on { background: var(--acc-soft); border-color: var(--acc); }
+.bl-chip.on > .ico { color: var(--acc-text); }
+.bl-chip.lost { max-width: 420px; border-style: dashed; color: var(--ink-2); padding-inline-end: 4px; }
+.bl-chip.lost > .ico { color: var(--warn); }
+.bl-chip.lost .btn { flex: none; min-height: 28px; padding: 0 10px; }
+.bl-chip.lost .icon-btn { flex: none; width: 28px; height: 28px; min-height: 28px; }
+.bl-fileslot { display: none; min-width: 0; min-height: 0; }
+.bl-file { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.bl-file .vw-foot { display: none; }
+.bl-file .vw-bar { flex-wrap: wrap; }
+.vw-back { flex: none; }
+.vw-back .ico { transform: scaleX(-1); }
+[dir=rtl] .vw-back .ico { transform: none; }
+@media (min-width: 901px) {
+  .sheet.bill:has(.bl-file.has-vw) { width: min(1880px, 100%); }
+  .bl-cols:has(.bl-file.has-vw) { grid-template-columns: minmax(330px, 390px) minmax(0, 1fr) minmax(0, 1fr); }
+  .bl-cols:has(.bl-file.has-vw) .bl-fileslot { display: flex; }
+}
+@media (min-width: 901px) and (max-width: 1399px) {
+  /* two columns: the file next to the form or next to the paper (the Edit / Preview tabs choose) */
+  .sheet.bill:has(.bl-file.has-vw) .bl-tabs { display: flex; }
+  .bl-cols:has(.bl-file.has-vw) { grid-template-columns: minmax(330px, 1fr) minmax(0, 1.25fr); }
+  .bl-cols:has(.bl-file.has-vw)[data-tab=pv] .bl-fileslot { order: 2; }
+  .bl-cols:has(.bl-file.has-vw)[data-tab=edit] .bl-pv, .bl-cols:has(.bl-file.has-vw)[data-tab=pv] .bl-form { display: none; }
+}
+@media (max-width: 900px) {
+  .bl-src { flex-direction: column; align-items: stretch; gap: 6px; }
+  .bl-chip { min-height: 44px; }
+  .bl-chip.lost .btn, .bl-chip.lost .icon-btn { min-height: 40px; }
+  .vw-full .vw-back { min-height: 44px; }
+}
+.dr-ask { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; color: var(--ink); }
+.dr-ask > .ico { flex: none; color: var(--acc-text); }
+.dr-ask > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.dr-ask small { color: var(--ink-2); }
+#invDrafts:empty { display: none; }
+#invDrafts { margin-bottom: 10px; }
